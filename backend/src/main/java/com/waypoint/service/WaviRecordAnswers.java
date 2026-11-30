@@ -84,6 +84,28 @@ interface WaviRecordAnswers {
         return null;
     }
 
+    /** Hours for a period in the metric the message names (recorded, submitted or approved). */
+    default MyHrChatResponse timesheetHours(VerifiedMyHrActor actor, MyHrConversationIntents.TimesheetRange range,
+                                            String message) {
+        return timesheetHours(actor, range);
+    }
+
+    /** The document types the user can request on Request Documents, or whether a named one is available. */
+    default String requestableDocuments(VerifiedMyHrActor actor, String message, String typeId) {
+        return null;
+    }
+
+    /** Team hours by work date in a window, from records the reviewer may already see; HR and Company Admin only. */
+    default String teamHours(VerifiedMyHrActor actor, WaviTools.HoursWindow window, WaviTools.HoursAnalysis analysis,
+                             Integer threshold, String message) {
+        return null;
+    }
+
+    /** A summary, priorities or approval breakdown composed from existing reviewer summaries. */
+    default String organizationOverview(VerifiedMyHrActor actor, WaviTools.OverviewFocus focus) {
+        return null;
+    }
+
     /** Timesheets of people in the reviewer's review scope, optionally one named person and one status. */
     MyHrChatResponse teamTimesheets(VerifiedMyHrActor actor, String status, String message);
 

@@ -110,6 +110,10 @@ class WaviToolLayerTest {
         SAMPLES.put(WaviTools.GET_PEOPLE_SUMMARY, List.of(Map.of()));
         SAMPLES.put(WaviTools.GET_PAYROLL_READINESS, List.of(Map.of(), Map.of("ask", "NOT_READY")));
         SAMPLES.put(WaviTools.FIND_PEOPLE, List.of(Map.of(), Map.of("filter", "MISSING_DETAILS")));
+        SAMPLES.put(WaviTools.ANALYZE_TEAM_HOURS, List.of(Map.of(),
+                Map.of("window", "LAST_WEEK", "analysis", "BELOW", "threshold", 40)));
+        SAMPLES.put(WaviTools.GET_ORGANIZATION_OVERVIEW, List.of(Map.of(), Map.of("focus", "PRIORITIES")));
+        SAMPLES.put(WaviTools.GET_REQUESTABLE_DOCUMENTS, List.of(Map.of()));
         SAMPLES.put(WaviTools.GET_TEAM_MEMBER, List.of(Map.of("field", "JOB_TITLE"), Map.of("ordinal", 2)));
         SAMPLES.put(WaviTools.GET_TEAM_TIMESHEETS, List.of(Map.of(), Map.of("status", "REJECTED")));
         SAMPLES.put(WaviTools.LIST_MY_TIMESHEETS, List.of(Map.of("status", "NEEDS_ACTION")));
@@ -341,7 +345,9 @@ class WaviToolLayerTest {
                     // already let that reviewer see. Every other tool, and every tool for an Employee, shows none.
                     boolean peopleTool = entry.getKey().equals(WaviTools.GET_TEAM_MEMBER)
                             || entry.getKey().equals(WaviTools.GET_TEAM_TIMESHEETS)
-                            || entry.getKey().equals(WaviTools.FIND_PEOPLE);
+                            || entry.getKey().equals(WaviTools.FIND_PEOPLE)
+                            || entry.getKey().equals(WaviTools.ANALYZE_TEAM_HOURS)
+                            || entry.getKey().equals(WaviTools.GET_ORGANIZATION_OVERVIEW);
                     boolean reviewer = person != WaviEvaluationWorld.EMPLOYEE;
                     if (!(peopleTool && reviewer)) {
                         assertThat(text).as(label).doesNotContain(WaviEvaluationWorld.COLLEAGUE.employeeId());

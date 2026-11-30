@@ -50,15 +50,23 @@ final class WaviSpelling {
     }
 
     /** Very short function words with common misspellings; too short for edit distance to be safe. */
-    private static final java.util.Map<String, String> SHORT_FORMS = java.util.Map.of(
-            "wat", "what", "wht", "what", "whta", "what", "teh", "the", "hw", "how", "cna", "can", "wich", "which",
-            "whn", "when", "whr", "where", "pls", "please");
+    private static final java.util.Map<String, String> SHORT_FORMS = java.util.Map.ofEntries(
+            java.util.Map.entry("wat", "what"), java.util.Map.entry("wht", "what"), java.util.Map.entry("whta", "what"),
+            java.util.Map.entry("teh", "the"), java.util.Map.entry("hw", "how"), java.util.Map.entry("cna", "can"),
+            java.util.Map.entry("wich", "which"), java.util.Map.entry("whn", "when"), java.util.Map.entry("whr", "where"),
+            java.util.Map.entry("pls", "please"),
+            // Chat shorthand: "how r u doing", "what r ur hours".
+            java.util.Map.entry("r", "are"), java.util.Map.entry("u", "you"), java.util.Map.entry("ur", "your"),
+            // The assistant's name as users spell it: "Hi Wavy, how are you?" addresses Wavi.
+            java.util.Map.entry("wavy", "wavi"));
 
     private static final int MIN_LENGTH = 5;
 
     /** Short question and pronoun words a doubled keystroke can hide ("wwho", "whhat", "myy"). */
     private static final Set<String> SHORT_WORDS = Set.of("who", "whom", "whose", "what", "when", "where", "which",
-            "why", "how", "my", "me", "is", "are", "can", "the", "please");
+            "why", "how", "my", "me", "is", "are", "can", "the", "please", "show", "list",
+            // Third-person pronouns: "hiss phone number" must still be read as someone else's.
+            "he", "his", "him", "her", "hers", "she", "they", "their", "them");
 
     /** {@code normalized} (lower case) with each misspelled domain word replaced by the word it is one edit from. */
     static String correct(String normalized) {
@@ -104,9 +112,10 @@ final class WaviSpelling {
             int end = index;
             while (end < normalized.length() && Character.isLetter(normalized.charAt(end))) end++;
             // A token glued to digits or an apostrophe ("wpt1002", "ravi's") is an identifier or a possessive: kept.
+            // A hyphenated part ("u-lee", "e-mail") belongs to its word: never corrected or expanded on its own.
             boolean glued = end < normalized.length() && (Character.isDigit(normalized.charAt(end))
-                    || normalized.charAt(end) == '\'' || normalized.charAt(end) == '’')
-                    || (index > 0 && Character.isDigit(normalized.charAt(index - 1)));
+                    || normalized.charAt(end) == '\'' || normalized.charAt(end) == '’' || normalized.charAt(end) == '-')
+                    || (index > 0 && (Character.isDigit(normalized.charAt(index - 1)) || normalized.charAt(index - 1) == '-'));
             String token = normalized.substring(index, end);
             out.append(glued ? token : correctToken(token));
             index = end;

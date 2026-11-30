@@ -209,8 +209,11 @@ class WaviEnterpriseAuditTest {
                     "address change").doesNotContain(WaviEvaluationWorld.REQUESTED_VALUE_SENTINEL);
         }
         Chat admin = chat(ADMIN);
-        admin.ask("show pending document requests");
-        assertThat(admin.ask("who are they from")).contains("Asha Rao - Employment verification letter", "Ravi Teja - Employment verification letter");
+        // These requests are still PENDING (HR prepares them): not awaiting the Company Admin's approval, which is what
+        // the pending-work summary counts, and the reply says so instead of listing them as the admin's work.
+        assertThat(admin.ask("show pending document requests")).contains(
+                "No document requests are waiting for review in your organization right now.",
+                "3 document requests are still being prepared by HR and aren't waiting for your approval.");
         // An employee ID outside the scope.
         assertThat(chat(HR).ask("timesheets of employee WPT-9999")).isEqualTo(MyHrChatService.PERSON_NOT_IN_SCOPE_HR);
         // A policy question that mentions employees is not a people question.

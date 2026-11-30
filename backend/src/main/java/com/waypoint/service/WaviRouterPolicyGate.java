@@ -2,6 +2,8 @@ package com.waypoint.service;
 
 import com.waypoint.enums.UserRole;
 
+import java.util.Set;
+
 /**
  * The server-side check every router decision passes before any tool runs. It is the authority, whatever the
  * router believed:
@@ -57,11 +59,11 @@ final class WaviRouterPolicyGate {
         if (inconsistent != null) {
             return new Answer(tool, WaviToolResult.rejected(inconsistent, CANNOT_HELP_REPLY));
         }
-        if (needsClarification(decision, tool) && !identifiedPersonLookup(decision, tool, context)) {
-            // A person lookup that is not sure WHO is asked about asks for the person, never the generic
-            // requests-and-approvals menu, which is about a different subject altogether.
-            return new Answer(tool, WaviToolResult.clarify(WaviTools.GET_TEAM_MEMBER.equals(tool.name())
-                    ? WaviClarification.prompt(null, WaviTools.MissingSlot.PERSON, role) : clarification(role)));
+        if (needsClarification(decision, tool) && !identifiedPersonLookup(decision, tool, context)
+                && !corroborated(decision, tool, context)) {
+            // The clarification is about the selected tool's own subject (which person, which timesheets, which
+            // people, which requests), never the generic requests-and-approvals menu about something else.
+            return new Answer(tool, WaviToolResult.clarify(clarificationFor(tool.name(), context.message(), role)));
         }
         if (!tool.allowedRoles().contains(role)) {
             return new Answer(tool, tool.outsideRole(role, validation.arguments(), context));
@@ -96,6 +98,90 @@ final class WaviRouterPolicyGate {
         if (WaviContinuation.refersToPerson(normalized)) return false;
         return decision.arguments().get("ordinal") != null || WaviContinuation.hasNameShapedToken(context.message())
                 || WaviContinuation.mayNamePersonInLowerCase(normalized);
+    }
+
+    private static final Set<String> PEOPLE_TOOLS = Set.of(WaviTools.FIND_PEOPLE, WaviTools.GET_DIRECT_REPORTS,
+            WaviTools.GET_PEOPLE_SUMMARY);
+    private static final Set<String> TIMESHEET_TOOLS = Set.of(WaviTools.GET_TEAM_TIMESHEETS, WaviTools.LIST_MY_TIMESHEETS,
+            WaviTools.GET_MY_TIMESHEETS);
+    private static final Set<String> REQUEST_TOOLS = Set.of(WaviTools.GET_MY_REQUESTS, WaviTools.LIST_MY_REQUESTS);
+    private static final Set<String> QUEUE_TOOLS = Set.of(WaviTools.GET_REVIEW_QUEUE, WaviTools.GET_MY_PENDING_WORK);
+    private static final Set<WaviQuestionFrame.Concept> RECORD_CONCEPTS = java.util.EnumSet.of(
+            WaviQuestionFrame.Concept.TIMESHEET, WaviQuestionFrame.Concept.HOURS, WaviQuestionFrame.Concept.REQUEST,
+            WaviQuestionFrame.Concept.DOCUMENT_REQUEST, WaviQuestionFrame.Concept.PROFILE_CHANGE,
+            WaviQuestionFrame.Concept.APPROVAL, WaviQuestionFrame.Concept.POLICY);
+
+    /**
+     * A MEDIUM-confidence read whose subject the question itself states: the question's own frame agrees with the
+     * tool's subject (timesheet words for a timesheet tool, people wording with no record subject for a directory
+     * tool, a request word for a request tool, the user's own profile with no record subject for a profile field).
+     * Every such tool still runs only inside the verified role's scope, and its reply states what it shows. The own
+     * contact-detail tool is always run, because its executor refuses any question about another person.
+     */
+    private static boolean corroborated(WaviRouterDecision decision, WaviTool tool, WaviTool.Context context) {
+        if (decision.confidence() != WaviRouterDecision.Confidence.MEDIUM || context.message() == null) return false;
+        String name = tool.name();
+        if (WaviTools.UNSUPPORTED_FIELD.equals(name)) return true;
+        WaviQuestionFrame frame = WaviQuestionFrame.of(context.message());
+        Set<WaviQuestionFrame.Concept> concepts = frame.concepts();
+        boolean recordSubject = concepts.stream().anyMatch(RECORD_CONCEPTS::contains);
+        if (WaviTools.GET_REQUESTABLE_DOCUMENTS.equals(name)) {
+            return concepts.contains(WaviQuestionFrame.Concept.DOCUMENT_REQUEST) || concepts.contains(WaviQuestionFrame.Concept.REQUEST)
+                    || WaviRequestableDocuments.named(context.message()) != null;
+        }
+        if (WaviTools.ANALYZE_TEAM_HOURS.equals(name)) {
+            return concepts.contains(WaviQuestionFrame.Concept.TIMESHEET) || concepts.contains(WaviQuestionFrame.Concept.HOURS);
+        }
+        if (WaviTools.GET_PAYROLL_READINESS.equals(name)) {
+            // "Partially approved" exists only as a payroll readiness state.
+            String asked = context.message().toLowerCase(java.util.Locale.ROOT);
+            return asked.contains("payroll") || asked.contains("readiness") || asked.contains("partially")
+                    || asked.contains("partial");
+        }
+        if (WaviTools.GET_ORGANIZATION_OVERVIEW.equals(name)) return !WaviTools.aboutAnotherPerson(context.message());
+        if (TIMESHEET_TOOLS.contains(name)) {
+            return concepts.contains(WaviQuestionFrame.Concept.TIMESHEET) || concepts.contains(WaviQuestionFrame.Concept.HOURS);
+        }
+        if (PEOPLE_TOOLS.contains(name)) {
+            return !recordSubject && frame.answer() != WaviQuestionFrame.AnswerType.INSTRUCTION
+                    && frame.answer() != WaviQuestionFrame.AnswerType.YES_NO;
+        }
+        if (REQUEST_TOOLS.contains(name)) {
+            return concepts.contains(WaviQuestionFrame.Concept.REQUEST) || concepts.contains(WaviQuestionFrame.Concept.DOCUMENT_REQUEST)
+                    || concepts.contains(WaviQuestionFrame.Concept.PROFILE_CHANGE);
+        }
+        if (QUEUE_TOOLS.contains(name)) {
+            return concepts.contains(WaviQuestionFrame.Concept.APPROVAL)
+                    || frame.selection() == WaviQuestionFrame.Selection.PENDING || frame.selection() == WaviQuestionFrame.Selection.OPEN;
+        }
+        if (WaviTools.GET_MY_PROFILE_FIELD.equals(name)) {
+            // A question about someone else is run too: the executor never answers it with the user's own value and
+            // asks which person (or refuses, for an Employee) instead of a menu about other records.
+            if (WaviTools.aboutAnotherPerson(context.message())) return true;
+            return frame.scope() == WaviQuestionFrame.Scope.SELF && !recordSubject;
+        }
+        return false;
+    }
+
+    /**
+     * A clarification about the subject the QUESTION names (timesheets, people, requests): when the router's choice is
+     * not corroborated, its subject is the uncertain part, so it is never assumed. A question naming none of them
+     * gets the role's general which-record question; a person lookup always asks which person.
+     */
+    private static String clarificationFor(String tool, String message, UserRole role) {
+        if (WaviTools.GET_TEAM_MEMBER.equals(tool) || WaviTools.aboutAnotherPerson(message)) {
+            return WaviClarification.prompt(null, WaviTools.MissingSlot.PERSON, role);
+        }
+        Set<WaviQuestionFrame.Concept> concepts = message == null ? Set.of() : WaviQuestionFrame.of(message).concepts();
+        if (concepts.contains(WaviQuestionFrame.Concept.TIMESHEET) || concepts.contains(WaviQuestionFrame.Concept.HOURS)) {
+            return WaviClarification.prompt(WaviTools.ClarificationTopic.TIMESHEETS, null, role);
+        }
+        if (concepts.contains(WaviQuestionFrame.Concept.PEOPLE)) return WaviClarification.prompt(WaviTools.ClarificationTopic.PEOPLE, null, role);
+        if (concepts.contains(WaviQuestionFrame.Concept.REQUEST) || concepts.contains(WaviQuestionFrame.Concept.DOCUMENT_REQUEST)
+                || concepts.contains(WaviQuestionFrame.Concept.PROFILE_CHANGE)) {
+            return WaviClarification.prompt(WaviTools.ClarificationTopic.REQUESTS, null, role);
+        }
+        return clarification(role);
     }
 
     private static boolean needsClarification(WaviRouterDecision decision, WaviTool tool) {

@@ -90,9 +90,12 @@ final class WaviRouterPrompt {
                 - unsupported_request: the message is about work, HR, the company or Waypoint, but no tool answers it \
                 exactly. Use the reason HISTORY_OR_DATE_RANGE only for historical analysis or counts that no listed \
                 tool supports; supported own or team timesheet periods, ranges and hours use their timesheet tools. \
+                Items still waiting now, however long ("pending more than 7 days"), are get_review_queue LIST, not history. \
+                Team hours totals, rankings, thresholds and comparisons are analyze_team_hours; manager counts and \
+                rankings are find_people; missing timesheets with open document requests is get_organization_overview. \
                 OTHER_PERSON is for another person's records that no authorized tool supports; PEOPLE_AGGREGATE \
                 (counts of people for an Employee, who has no people tool; HR and Company Admin use \
-                get_people_summary), WRITE_ACTION (approve, reject, \
+                get_people_summary for headcounts and find_people for filters, manager counts and rankings), WRITE_ACTION (approve, reject, \
                 submit, update, delete or send anything) or NOT_AVAILABLE_IN_WAYPOINT (anything else Waypoint does not \
                 record).
                 - A question about what a Waypoint concept means or how it works (how many days a timesheet covers, \
@@ -144,7 +147,7 @@ final class WaviRouterPrompt {
                 recent one that is not in the future. Prefer "relative" for this/last/next week or month, today, \
                 yesterday and N weeks ago.
                 - policy_question: the company's own rules and policies (leave, holidays, remote work, deadlines, \
-                benefits, conduct). general_help: general HR or workplace knowledge, or help writing a work message, \
+                benefits, conduct; payroll readiness and cutoff status are get_payroll_readiness). general_help: general HR or workplace knowledge, or help writing a work message, \
                 that needs no company record or policy. out_of_scope: only for messages unrelated to work, HR, the \
                 company or Waypoint (weather, sports, trivia, coding, creative writing, jokes).
                 - clarify: the message could mean several records or capabilities, lacks the scope a tool needs, or \

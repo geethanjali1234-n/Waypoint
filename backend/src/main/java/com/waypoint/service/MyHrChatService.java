@@ -564,12 +564,27 @@ public class MyHrChatService {
         return respond(message, history, actor.userId(), actor, session);
     }
 
+    /**
+     * The question being answered on this request's thread, so record builders deep in the pipeline (the review
+     * queue's period and age conditions) apply what was asked instead of dropping it; and a short id that ties this
+     * request's log lines together. Set at the start of {@link #respond} and always cleared at its end.
+     */
+    private static final ThreadLocal<String> REQUEST_QUESTION = new ThreadLocal<>();
+    private static final ThreadLocal<String> REQUEST_ID = new ThreadLocal<>();
+
+    static String requestId() {
+        String id = REQUEST_ID.get();
+        return id == null ? "-" : id;
+    }
+
     private MyHrChatResponse respond(String message, List<MyHrChatHistoryMessage> history,
                                      String authenticatedUserId, VerifiedMyHrActor actor,
                                      MyHrChatHistoryProvenance.Session session) {
         long startedAtNanos = System.nanoTime();
         String outcome = "completed";
         Turn turn = new Turn();
+        REQUEST_QUESTION.set(message);
+        REQUEST_ID.set(Long.toHexString(java.util.concurrent.ThreadLocalRandom.current().nextLong() & 0xffffffffL));
         try {
             Conversation conversation = conversation(history, actor, session);
             if (dialogueStore != null && actor != null) {
@@ -594,8 +609,12 @@ public class MyHrChatService {
             outcome = "failed:" + failure.getClass().getSimpleName();
             throw failure;
         } finally {
-            log.info("{} outcome={} latencyMs={} stage={}", RESPONSE_LATENCY_MARKER, outcome,
-                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos), turn.stage.code());
+            // The established fields first (consumers read them in this order); the request id and role appended.
+            log.info("{} outcome={} latencyMs={} stage={} request={} role={}", RESPONSE_LATENCY_MARKER, outcome,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos), turn.stage.code(), requestId(),
+                    actor == null ? "none" : actor.role());
+            REQUEST_QUESTION.remove();
+            REQUEST_ID.remove();
         }
     }
 
@@ -854,8 +873,9 @@ public class MyHrChatService {
         if (dialogueStore != null && turn.dialogueRevision >= 0) {
             WaviClarification pending = answered != null && WaviTools.CLARIFY.equals(answered.tool())
                     ? (turn.previousState != null && turn.previousState.pending() != null
-                       && turn.previousState.pending().isSlotAnswer(message)
-                       ? turn.previousState.pending().merge(message) : WaviClarification.from(message, answered.arguments())) : null;
+                       && (turn.previousState.pending().isSlotAnswer(message) || answered.arguments().containsKey("attempt"))
+                       ? (answered.arguments().containsKey("attempt") ? turn.previousState.pending()
+                          : turn.previousState.pending().merge(message)) : WaviClarification.from(message, answered.arguments())) : null;
             // Server-side only, bound to this stamped turn; never sent to or accepted from the browser.
             boolean saved = dialogueStore.recordIfUnchanged(actor, session, new WaviDialogueStore.State(turnId,
                     answered == null ? WaviDialogueStore.NO_STATE : answered.tool(),
@@ -879,15 +899,26 @@ public class MyHrChatService {
     String payrollReadinessReply(VerifiedMyHrActor actor, WaviTools.PayrollReadinessAsk ask, java.time.YearMonth month) {
         if (!isReviewer(actor)) return PAYROLL_REVIEWERS_ONLY;
         if (payrollReadinessService == null) return PAYROLL_UNAVAILABLE;
-        boolean list = ask == WaviTools.PayrollReadinessAsk.NOT_READY;
+        boolean analysis = ask == WaviTools.PayrollReadinessAsk.PERCENT || ask == WaviTools.PayrollReadinessAsk.EXPLAIN
+                || ask == WaviTools.PayrollReadinessAsk.ACTIONS || ask == WaviTools.PayrollReadinessAsk.PARTIAL;
+        boolean list = ask == WaviTools.PayrollReadinessAsk.NOT_READY || analysis;
         var data = payrollReadinessService.getReadiness(actor.userId(), month == null ? null : month.atDay(1), null, null,
                 "ALL", null, null, "EMPLOYEE_ASC", 0, list ? 100 : 1);
         log.info("{} provider=none payroll-readiness={}", PROVIDER_USED_MARKER, ask);
         if (data == null || data.period() == null) return PAYROLL_UNAVAILABLE;
+        if (analysis) return payrollAnalysisReply(actor, ask, data);
         String label = data.period().payrollMonthLabel() == null ? "the current period" : data.period().payrollMonthLabel();
         if (ask == WaviTools.PayrollReadinessAsk.CUTOFF) {
-            return data.period().payrollCutoffDate() == null ? "No payroll cutoff date is set for " + label + "."
-                    : "The payroll cutoff for " + label + " is " + data.period().payrollCutoffDate() + ".";
+            LocalDate cutoffDate = data.period().payrollCutoffDate();
+            if (cutoffDate == null) return "No payroll cutoff date is set for " + label + ".";
+            String status = cutoffStatus(cutoffDate);
+            // "Is the cutoff already past?" / "is it still open?": answered yes or no, from the date and today.
+            Boolean asksPassed = cutoffYesNo(REQUEST_QUESTION.get());
+            if (asksPassed != null) {
+                boolean passed = cutoffDate.isBefore(LocalDate.now(clock));
+                return (asksPassed == passed ? "Yes." : "No.") + status;
+            }
+            return "Payroll readiness for " + label + ":" + status;
         }
         if (list) {
             List<com.waypoint.dto.myhr.PayrollReadinessRowResponse> notReady = (data.content() == null
@@ -922,6 +953,451 @@ public class MyHrChatService {
         return reply.toString();
     }
 
+    /**
+     * For a yes/no question about the cutoff: TRUE when it asks whether the cutoff has passed ("already past?", "is it
+     * over?"), FALSE when it asks whether it is still ahead ("still open?", "not yet?"), null for any other question.
+     */
+    private static Boolean cutoffYesNo(String message) {
+        if (message == null) return null;
+        WaviQuestionFrame frame = WaviQuestionFrame.of(message);
+        if (frame.answer() != WaviQuestionFrame.AnswerType.YES_NO) return null;
+        List<String> tokens = List.of(WaviSpelling.correct(message.toLowerCase(Locale.ROOT)).split("[^a-z]+"));
+        if (tokens.stream().anyMatch(Set.of("past", "passed", "over", "gone", "missed", "expired", "closed")::contains)) return Boolean.TRUE;
+        if (tokens.stream().anyMatch(Set.of("open", "upcoming", "ahead", "before", "remaining", "left")::contains)) return Boolean.FALSE;
+        return null;
+    }
+
+    /** " The cutoff is D (N days away)." / " The cutoff is today (D)." / " The cutoff was D (N days ago)."; "" if none. */
+    private String cutoffStatus(LocalDate cutoff) {
+        if (cutoff == null) return "";
+        long days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(clock), cutoff);
+        if (days > 0) return " The cutoff is " + cutoff + " (" + days + (days == 1 ? " day" : " days") + " away).";
+        if (days == 0) return " The cutoff is today (" + cutoff + ").";
+        return " The cutoff was " + cutoff + " (" + -days + (days == -1 ? " day" : " days") + " ago).";
+    }
+
+    /** "in your organization" (Company Admin) or "for you and your active direct reports" (HR): the readiness scope. */
+    private static String readinessScope(VerifiedMyHrActor actor) {
+        return actor.role() == UserRole.HR ? "for you and your active direct reports" : "in your organization";
+    }
+
+    private static String readinessStateLabel(com.waypoint.enums.PayrollReadinessState state) {
+        if (state == null) return "Status not recorded";
+        return switch (state) {
+            case READY -> "Ready";
+            case PARTIALLY_APPROVED -> "Partially approved (only part of the required period is approved)";
+            case MISSING_TIMESHEET -> "Missing timesheet (required dates not covered)";
+            case INCOMPLETE_TIMESHEET -> "Incomplete timesheet";
+            case AWAITING_APPROVAL -> "Awaiting approval (submitted, not yet approved)";
+            case CORRECTION_REQUIRED -> "Correction required (part of the period was rejected)";
+        };
+    }
+
+    /**
+     * Percentage, explanation, action plan or the partially-approved list, computed here from the readiness service's
+     * own rows (its states, reasons and responsibilities). Nothing is changed; no rule, amount or deadline is invented.
+     */
+    private String payrollAnalysisReply(VerifiedMyHrActor actor, WaviTools.PayrollReadinessAsk ask,
+                                        com.waypoint.dto.myhr.PayrollReadinessResponse data) {
+        String label = data.period().payrollMonthLabel() == null ? "the current period" : data.period().payrollMonthLabel();
+        String scope = readinessScope(actor);
+        String cutoff = cutoffStatus(data.period().payrollCutoffDate());
+        boolean cutoffPassed = data.period().payrollCutoffDate() != null
+                && data.period().payrollCutoffDate().isBefore(LocalDate.now(clock));
+        List<com.waypoint.dto.myhr.PayrollReadinessRowResponse> rows = data.content() == null ? List.of()
+                : data.content().stream().filter(java.util.Objects::nonNull).toList();
+        long total = data.summary() != null ? data.summary().totalEmployees() : rows.size();
+        long ready = data.summary() != null ? data.summary().readyForPayroll()
+                : rows.stream().filter(row -> row.readinessState() == com.waypoint.enums.PayrollReadinessState.READY).count();
+        List<com.waypoint.dto.myhr.PayrollReadinessRowResponse> notReady = rows.stream()
+                .filter(row -> row.readinessState() != com.waypoint.enums.PayrollReadinessState.READY).toList();
+        switch (ask) {
+            case PERCENT -> {
+                if (total == 0) return "No employees are in payroll readiness scope " + scope + " for " + label + ", so there is no percentage.";
+                String percent = java.math.BigDecimal.valueOf(ready * 100.0 / total).setScale(1, java.math.RoundingMode.HALF_UP)
+                        .stripTrailingZeros().toPlainString();
+                return "Payroll readiness for " + label + " " + scope + ": " + percent + "% (" + ready + " of " + total
+                        + " employees are ready)." + cutoff;
+            }
+            case PARTIAL -> {
+                List<com.waypoint.dto.myhr.PayrollReadinessRowResponse> partial = rows.stream()
+                        .filter(row -> row.readinessState() == com.waypoint.enums.PayrollReadinessState.PARTIALLY_APPROVED).toList();
+                String note = "Waypoint has no \"partially approved\" timesheet status: a timesheet is draft, submitted, approved "
+                        + "or rejected. Payroll Readiness calls an employee partially approved when only part of the required "
+                        + "period for " + label + " is approved.";
+                if (partial.isEmpty()) return note + " No one " + scope + " is in that state.";
+                StringBuilder reply = new StringBuilder(note).append(' ').append(partial.size())
+                        .append(partial.size() == 1 ? " employee is" : " employees are").append(" in that state ").append(scope).append(':');
+                for (var row : partial.subList(0, Math.min(10, partial.size()))) {
+                    reply.append("\n- ").append(displayName(row.employeeName())).append(": ").append(row.approvedCoveredDays())
+                            .append(" of ").append(row.requiredDays()).append(" required days approved");
+                }
+                return reply.toString();
+            }
+            case EXPLAIN -> {
+                if (notReady.isEmpty()) return "Everyone " + scope + " is ready for payroll for " + label + "." + cutoff;
+                Map<com.waypoint.enums.PayrollReadinessState, List<com.waypoint.dto.myhr.PayrollReadinessRowResponse>> byState =
+                        new java.util.EnumMap<>(com.waypoint.enums.PayrollReadinessState.class);
+                notReady.forEach(row -> byState.computeIfAbsent(row.readinessState() == null
+                        ? com.waypoint.enums.PayrollReadinessState.INCOMPLETE_TIMESHEET : row.readinessState(),
+                        ignored -> new ArrayList<>()).add(row));
+                StringBuilder reply = new StringBuilder().append(notReady.size()).append(" of ").append(total)
+                        .append(" employees ").append(scope).append(" are not ready for payroll for ").append(label)
+                        .append(". Reasons, as Payroll Readiness records them:");
+                byState.forEach((state, list) -> {
+                    reply.append("\n- ").append(readinessStateLabel(state)).append(": ").append(list.size()).append(" (")
+                            .append(String.join(", ", list.stream().limit(5).map(row -> displayName(row.employeeName())).toList()))
+                            .append(list.size() > 5 ? ", ..." : "").append(')');
+                    String reason = list.getFirst().reason();
+                    if (!isBlank(reason)) reply.append(" - for example: ").append(reason.strip());
+                });
+                return reply.append(cutoff).toString();
+            }
+            case ACTIONS -> {
+                if (notReady.isEmpty()) return "Everyone " + scope + " is already ready for payroll for " + label + "; no action is needed." + cutoff;
+                // HR is in their own readiness scope: their own timesheet is theirs to fix, not someone to remind.
+                com.waypoint.dto.myhr.PayrollReadinessRowResponse own = notReady.stream()
+                        .filter(row -> actor.userId().equals(row.employeeUserId())).findFirst().orElse(null);
+                List<com.waypoint.dto.myhr.PayrollReadinessRowResponse> others = notReady.stream()
+                        .filter(row -> !actor.userId().equals(row.employeeUserId())).toList();
+                long employeeAction = others.stream().filter(row -> row.responsibility()
+                        == com.waypoint.enums.PayrollReadinessResponsibility.EMPLOYEE_ACTION_REQUIRED).count();
+                long reviewerAction = others.stream().filter(row -> row.responsibility()
+                        == com.waypoint.enums.PayrollReadinessResponsibility.HR_ADMIN_FOLLOW_UP).count();
+                long reminders = others.stream().filter(com.waypoint.dto.myhr.PayrollReadinessRowResponse::reminderEligible).count();
+                StringBuilder reply = new StringBuilder(cutoffPassed ? "The payroll cutoff for " + label + " has passed."
+                        + cutoff + " Waypoint doesn't record how late timesheets or approvals are handled after the cutoff, "
+                        + "so confirm that with whoever runs payroll before relying on them. What Payroll Readiness still shows "
+                        + scope + " (" + ready + " of " + total + " ready):"
+                        : "To reach 100% payroll readiness for " + label + " " + scope + " (now " + ready + " of " + total
+                        + " ready), based on what Payroll Readiness records:");
+                int step = 1;
+                if (own != null) {
+                    reply.append("\n").append(step++).append(". Your own timesheet is not ready (")
+                            .append(readinessStateLabel(own.readinessState())).append("): complete or correct it on Timesheets.");
+                }
+                if (reviewerAction > 0) {
+                    reply.append("\n").append(step++).append(". Review and approve or reject the submitted timesheets of ")
+                            .append(reviewerAction).append(reviewerAction == 1 ? " employee" : " employees")
+                            .append(" awaiting approval (Timesheets). This is HR/Company Admin follow-up; approval helps only "
+                                    + "when the approved timesheet covers the required period.");
+                }
+                if (employeeAction > 0) {
+                    reply.append("\n").append(step++).append(". ").append(employeeAction).append(employeeAction == 1 ? " employee needs"
+                            : " employees need").append(" to act themselves: submit missing dates, complete incomplete "
+                            + "timesheets, or correct and resubmit rejected ones. You can't do this for them.");
+                }
+                if (reminders > 0) {
+                    reply.append("\n").append(step++).append(". Payroll Readiness shows ").append(reminders)
+                            .append(reminders == 1 ? " employee" : " employees").append(" eligible for a reminder; you can send "
+                            + "reminders with Send Reminder on that page.");
+                }
+                reply.append("\n").append(step).append(cutoffPassed ? ". Check Payroll Readiness again once these are resolved."
+                        : ". Check Payroll Readiness again before the cutoff.").append(cutoffPassed ? "" : cutoff)
+                        .append(" Approvals and reminders don't by themselves make anyone ready; I can't change any record or send "
+                                + "reminders myself.");
+                return reply.toString();
+            }
+            default -> {
+                return null;
+            }
+        }
+    }
+
+    // --- Requestable document types (get_requestable_documents) -------------------------------------------------
+
+    /**
+     * Which document types the signed-in user can request, or whether one named type is available to them: from the
+     * form's own type list, the user's role (Employees and HR request; a Company Admin approves) and whether an
+     * active reporting manager is recorded (the request goes to that manager). Nothing is created or changed.
+     */
+    String requestableDocumentsReply(VerifiedMyHrActor actor, String message) {
+        return requestableDocumentsReply(actor, message, null);
+    }
+
+    /** As above; {@code typeId}, a form type the router named, wins over the message's wording. */
+    String requestableDocumentsReply(VerifiedMyHrActor actor, String message, String typeId) {
+        String list = WaviRequestableDocuments.labels();
+        WaviRequestableDocuments.DocumentType named = typeId == null ? WaviRequestableDocuments.named(message)
+                : WaviRequestableDocuments.TYPES.stream().filter(type -> type.id().equals(typeId)).findFirst().orElse(null);
+        String normalized = normalizeQuestion(message == null ? "" : message);
+        boolean listQuestion = java.util.Set.of("what", "which", "list", "all", "types", "kinds", "available", "options")
+                .stream().anyMatch(word -> (" " + normalized + " ").contains(" " + word + " ")) && named == null;
+        log.info("{} provider=none requestable-documents named={} list={}", PROVIDER_USED_MARKER, named != null, listQuestion);
+        if (actor.role() == UserRole.COMPANY_ADMIN) {
+            return "Company Admin accounts don't request documents through Request Documents. Employees and HR request "
+                    + "them there (" + list + "), and you approve the documents HR submits on Document Approvals.";
+        }
+        MyHrOwnProfileResponse profile = employeeManagementService.getOwnDetail(actor.userId());
+        boolean hasManager = profile != null && profile.reportingManager() != null && !isBlank(profile.reportingManager().name());
+        String eligibility = hasManager ? "" : " You don't have an active reporting manager recorded, and a request needs "
+                + "one to go to, so please contact HR before submitting.";
+        if (named != null) {
+            return "Yes - " + named.label() + " is one of the document types on the Request Documents form. " + named.afterRequest()
+                    + " Your request goes to your reporting manager." + eligibility;
+        }
+        if (!listQuestion && (normalized.contains("request") || normalized.contains("get") || normalized.contains("ask"))) {
+            // A specific document was asked about, and it is not one of the form's types: say so, never guess a workflow.
+            return "That isn't one of the document types on the Request Documents form, so I can't say Waypoint supports "
+                    + "it. The form offers: " + list + ". For something else you can choose Other Employment Document and "
+                    + "describe what you need." + eligibility;
+        }
+        return "You can request these document types on Request Documents: " + list + ". Each request goes to your "
+                + "reporting manager, and you can follow it on Request Documents." + eligibility;
+    }
+
+    // --- Team hours analysis (analyze_team_hours): hours by work date, from records the reviewer may already see --
+
+    /** The absolute dates of a named window, weeks Monday to Sunday; the current week and month end today. */
+    private LocalDate[] hoursWindow(WaviTools.HoursWindow window) {
+        LocalDate today = LocalDate.now(clock);
+        LocalDate monday = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
+        return switch (window == null ? WaviTools.HoursWindow.THIS_WEEK : window) {
+            case THIS_WEEK -> new LocalDate[] {monday, today};
+            case LAST_WEEK -> new LocalDate[] {monday.minusWeeks(1), monday.minusDays(1)};
+            case THIS_MONTH -> new LocalDate[] {today.withDayOfMonth(1), today};
+            case LAST_MONTH -> new LocalDate[] {today.minusMonths(1).withDayOfMonth(1), today.withDayOfMonth(1).minusDays(1)};
+        };
+    }
+
+    private record PersonHours(String name, java.math.BigDecimal total, java.math.BigDecimal awaitingApproval, int days,
+                               java.math.BigDecimal approved) { }
+
+    /** Effective hours (the Hours Overview rule) for each person in the reviewer's scope, between two dates. */
+    private List<PersonHours> scopedHours(VerifiedMyHrActor actor, LocalDate from, LocalDate to) {
+        List<com.waypoint.dto.myhr.TimesheetResponse> visible = timesheetService.listForUser(actor.userId());
+        Map<String, List<com.waypoint.dto.myhr.TimesheetResponse>> byPerson = new java.util.HashMap<>();
+        for (var record : visible == null ? List.<com.waypoint.dto.myhr.TimesheetResponse>of() : visible) {
+            // Submitted records only: a draft is not submitted hours.
+            if (record == null || record.employeeUserId() == null || record.status() == TimesheetStatus.DRAFT) continue;
+            byPerson.computeIfAbsent(record.employeeUserId(), ignored -> new ArrayList<>()).add(record);
+        }
+        List<PersonHours> result = new ArrayList<>();
+        for (var person : teamScope(actor)) {
+            TimesheetEffectiveHours.Result hours = TimesheetEffectiveHours.compute(
+                    byPerson.getOrDefault(person.userId(), List.of()), from, to);
+            java.math.BigDecimal pending = hours.byStatus() == null ? java.math.BigDecimal.ZERO
+                    : hours.byStatus().getOrDefault(TimesheetStatus.SUBMITTED, java.math.BigDecimal.ZERO);
+            java.math.BigDecimal approved = hours.byStatus() == null ? java.math.BigDecimal.ZERO
+                    : hours.byStatus().getOrDefault(TimesheetStatus.APPROVED, java.math.BigDecimal.ZERO);
+            result.add(new PersonHours(displayName(person.name()), hours.total(), pending, hours.workedDays(), approved));
+        }
+        return result;
+    }
+
+    String teamHoursReply(VerifiedMyHrActor actor, WaviTools.HoursWindow window, WaviTools.HoursAnalysis analysis,
+                          Integer threshold) {
+        return teamHoursReply(actor, window, analysis, threshold, null);
+    }
+
+    String teamHoursReply(VerifiedMyHrActor actor, WaviTools.HoursWindow window, WaviTools.HoursAnalysis analysis,
+                          Integer threshold, String message) {
+        if (!isReviewer(actor)) return "Team hours are available only to HR and Company Admin accounts.";
+        LocalDate[] span = hoursWindow(window);
+        String scope = scopeLabel(actor);
+        String between = span[0] + " to " + span[1];
+        // "Approved hours": only days whose effective entry comes from an approved timesheet.
+        boolean approvedOnly = message != null && hoursMetricOf(normalizeQuestion(message)) == HoursMetric.APPROVED;
+        String basis = "\n(" + (approvedOnly ? "Approved hours: days whose Hours Overview entry comes from an approved "
+                + "timesheet" : "Hours recorded on dates from " + between + " in submitted and approved timesheets")
+                + ", using the Hours Overview rule for overlapping submissions; drafts aren't counted, and these aren't "
+                + "payable totals.)";
+        List<PersonHours> people = scopedHours(actor, span[0], span[1]).stream()
+                .map(p -> approvedOnly ? new PersonHours(p.name(), p.approved(), p.awaitingApproval(), p.days(), p.approved()) : p)
+                .toList();
+        log.info("{} provider=none team-hours window={} analysis={} people={}", PROVIDER_USED_MARKER, window, analysis, people.size());
+        if (people.isEmpty()) return "I don't see anyone " + scope + ".";
+        WaviTools.HoursAnalysis applied = analysis == null ? WaviTools.HoursAnalysis.RANK : analysis;
+        java.util.Comparator<PersonHours> byHours = java.util.Comparator.comparing(PersonHours::total).reversed()
+                .thenComparing(PersonHours::name);
+        String kind = approvedOnly ? "approved hours" : "submitted hours";
+        switch (applied) {
+            case TOTAL -> {
+                java.math.BigDecimal sum = people.stream().map(PersonHours::total).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+                StringBuilder reply = new StringBuilder("Total ").append(kind).append(' ').append(scope).append(" for ")
+                        .append(between).append(": ").append(hoursText(sum)).append('.');
+                people.stream().sorted(byHours).limit(10).forEach(p -> reply.append("\n- ").append(p.name()).append(": ")
+                        .append(hoursText(p.total())));
+                return reply.append(basis).toString();
+            }
+            case RANK -> {
+                List<PersonHours> ranked = people.stream().sorted(byHours).toList();
+                java.math.BigDecimal top = ranked.getFirst().total();
+                if (top.signum() == 0) return "No submitted hours are recorded " + scope + " for " + between + "." + basis;
+                List<String> leaders = ranked.stream().filter(p -> p.total().compareTo(top) == 0).map(PersonHours::name).toList();
+                StringBuilder reply = new StringBuilder(leaders.size() == 1 ? leaders.getFirst() + " recorded the most hours"
+                        : String.join(" and ", leaders) + " are tied for the most hours")
+                        .append(' ').append(scope).append(" for ").append(between).append(": ").append(hoursText(top)).append('.');
+                ranked.stream().limit(5).forEach(p -> reply.append("\n- ").append(p.name()).append(": ").append(hoursText(p.total())));
+                return reply.append(basis).toString();
+            }
+            case BELOW -> {
+                int limit = threshold == null ? 40 : threshold;
+                java.math.BigDecimal bound = java.math.BigDecimal.valueOf(limit);
+                List<PersonHours> below = people.stream().filter(p -> p.total().compareTo(bound) < 0).sorted(byHours.reversed()).toList();
+                if (below.isEmpty()) return "Everyone " + scope + " has at least " + limit + " submitted hours recorded for " + between + "." + basis;
+                StringBuilder reply = new StringBuilder().append(below.size()).append(below.size() == 1 ? " person has" : " people have")
+                        .append(" fewer than ").append(limit).append(" submitted hours recorded ").append(scope).append(" for ")
+                        .append(between).append(':');
+                below.stream().limit(10).forEach(p -> reply.append("\n- ").append(p.name()).append(": ")
+                        .append(p.total().signum() == 0 ? "no submitted hours recorded" : hoursText(p.total())));
+                return reply.append(basis).toString();
+            }
+            case NOT_RECORDED -> {
+                List<String> none = people.stream().filter(p -> p.days() == 0).map(PersonHours::name).sorted().toList();
+                if (none.isEmpty()) return "Everyone " + scope + " has submitted hours recorded for at least one day from " + between + "." + basis;
+                return none.size() + (none.size() == 1 ? " person has" : " people have") + " no submitted timesheet hours "
+                        + "recorded " + scope + " for " + between + ": " + String.join(", ", none) + ". This shows only what "
+                        + "is submitted in Waypoint; it doesn't mean they didn't work." + basis;
+            }
+            case PENDING -> {
+                List<PersonHours> pending = people.stream().filter(p -> p.awaitingApproval().signum() > 0)
+                        .sorted(java.util.Comparator.comparing(PersonHours::name)).toList();
+                if (pending.isEmpty()) return "No one " + scope + " has hours awaiting approval for " + between + "." + basis;
+                StringBuilder reply = new StringBuilder().append(pending.size()).append(pending.size() == 1 ? " person has"
+                        : " people have").append(" submitted hours awaiting approval ").append(scope).append(" for ").append(between).append(':');
+                pending.forEach(p -> reply.append("\n- ").append(p.name()).append(": ").append(hoursText(p.awaitingApproval()))
+                        .append(" awaiting approval"));
+                return reply.append(basis).toString();
+            }
+            case COMPARE -> {
+                long length = java.time.temporal.ChronoUnit.DAYS.between(span[0], span[1]) + 1;
+                boolean weekly = window == WaviTools.HoursWindow.THIS_WEEK || window == WaviTools.HoursWindow.LAST_WEEK;
+                LocalDate previousFrom = weekly ? span[0].minusWeeks(1) : span[0].minusMonths(1);
+                LocalDate previousTo = weekly ? previousFrom.plusDays(length - 1)
+                        : java.time.YearMonth.from(previousFrom).atEndOfMonth().isBefore(previousFrom.plusDays(length - 1))
+                        ? java.time.YearMonth.from(previousFrom).atEndOfMonth() : previousFrom.plusDays(length - 1);
+                Map<String, java.math.BigDecimal> before = new java.util.HashMap<>();
+                scopedHours(actor, previousFrom, previousTo).forEach(p -> before.put(p.name(), p.total()));
+                java.math.BigDecimal now = people.stream().map(PersonHours::total).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+                java.math.BigDecimal then = before.values().stream().reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+                StringBuilder reply = new StringBuilder("Submitted hours ").append(scope).append(": ").append(hoursText(now))
+                        .append(" for ").append(between).append(" vs ").append(hoursText(then)).append(" for the same ")
+                        .append(length).append(length == 1 ? " day" : " days").append(" of the previous ").append(weekly ? "week" : "month")
+                        .append(" (").append(previousFrom).append(" to ").append(previousTo).append("); change ")
+                        .append(now.subtract(then).signum() >= 0 ? "+" : "").append(hoursText(now.subtract(then))).append('.');
+                people.stream().sorted(java.util.Comparator.comparing(PersonHours::name)).limit(10).forEach(p -> reply.append("\n- ")
+                        .append(p.name()).append(": ").append(hoursText(p.total())).append(" vs ")
+                        .append(hoursText(before.getOrDefault(p.name(), java.math.BigDecimal.ZERO))));
+                return reply.append(basis).toString();
+            }
+            default -> {
+                return null;
+            }
+        }
+    }
+
+    // --- Organization overview (get_organization_overview): existing summaries, combined in Java ----------------
+
+    String organizationOverviewReply(VerifiedMyHrActor actor, WaviTools.OverviewFocus focus) {
+        if (!isReviewer(actor)) return "Organization overviews are available only to HR and Company Admin accounts.";
+        boolean admin = actor.role() == UserRole.COMPANY_ADMIN;
+        String scope = admin ? "your organization" : "your review scope (you and your active direct reports)";
+        WaviTools.OverviewFocus applied = focus == null ? WaviTools.OverviewFocus.SUMMARY : focus;
+        log.info("{} provider=none overview focus={}", PROVIDER_USED_MARKER, applied);
+        if (applied == WaviTools.OverviewFocus.MANAGER_APPROVALS) {
+            List<com.waypoint.dto.myhr.TimesheetResponse> visible = timesheetService.listForUser(actor.userId());
+            Map<String, Integer> byManager = new java.util.TreeMap<>();
+            for (var record : visible == null ? List.<com.waypoint.dto.myhr.TimesheetResponse>of() : visible) {
+                if (record == null || record.status() != TimesheetStatus.SUBMITTED
+                        || actor.userId().equals(record.employeeUserId())) continue;
+                byManager.merge(isBlank(record.reportingManagerName()) ? "No reviewer recorded" : record.reportingManagerName(), 1, Integer::sum);
+            }
+            if (byManager.isEmpty()) return "No submitted timesheets are awaiting approval in " + scope + ".";
+            StringBuilder reply = new StringBuilder("Submitted timesheets awaiting approval in ").append(scope).append(", by reviewing manager:");
+            byManager.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
+                    .forEach(entry -> reply.append("\n- ").append(entry.getKey()).append(": ").append(entry.getValue()));
+            return reply.append("\nProfile change and document requests aren't assigned per manager, so they aren't broken down here.").toString();
+        }
+        // Facts from the existing services, each counted once.
+        MyHrTimesheetQueueSummary timesheets = timesheetService.queueSummary(actor.userId());
+        MyHrProfileChangeQueueSummary changes = profileChangeRequestService.queueSummary(actor.userId());
+        MyHrDocumentRequestQueueSummary documents = documentRequestService == null ? null : documentRequestService.queueSummary(actor.userId());
+        int documentsWaiting = documents == null ? 0 : admin ? documents.pendingAdminApproval()
+                : documents.pendingFulfillment() + documents.awaitingI983Review();
+        List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people = teamScope(actor);
+        long noManager = people.stream().filter(p -> isBlank(p.reportingManagerName())).count();
+        com.waypoint.dto.myhr.PayrollReadinessResponse readiness = payrollReadinessService == null ? null
+                : payrollReadinessService.getReadiness(actor.userId(), null, null, null, "ALL", null, null, "EMPLOYEE_ASC", 0, 100);
+        List<com.waypoint.dto.myhr.PayrollReadinessRowResponse> rows = readiness == null || readiness.content() == null
+                ? List.of() : readiness.content().stream().filter(java.util.Objects::nonNull).toList();
+        if (applied == WaviTools.OverviewFocus.MISSING_AND_PENDING) {
+            if (readiness == null) return "Payroll readiness is unavailable right now, so I can't combine it with document requests.";
+            java.util.Set<String> pendingDocs = new java.util.HashSet<>();
+            List<com.waypoint.dto.myhr.DocumentRequestResponse> visible = documentRequestService == null ? List.of()
+                    : documentRequestService.list(actor.userId());
+            for (var request : visible == null ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
+                if (request != null && (request.status() == DocumentRequestStatus.PENDING || request.status() == DocumentRequestStatus.SUBMITTED)) {
+                    if (request.requestedByUserId() != null) pendingDocs.add(request.requestedByUserId());
+                }
+            }
+            List<String> both = rows.stream().filter(row -> row.readinessState() == com.waypoint.enums.PayrollReadinessState.MISSING_TIMESHEET
+                            && pendingDocs.contains(row.employeeUserId())).map(row -> displayName(row.employeeName())).sorted().toList();
+            String label = readiness.period() == null || readiness.period().payrollMonthLabel() == null ? "the current payroll period"
+                    : readiness.period().payrollMonthLabel();
+            return both.isEmpty() ? "No one in " + scope + " both has a missing timesheet for " + label + " and an open document request."
+                    : both.size() + (both.size() == 1 ? " person has" : " people have") + " a missing timesheet for " + label
+                    + " and an open document request: " + String.join(", ", both) + ".";
+        }
+        long notReady = rows.stream().filter(row -> row.readinessState() != com.waypoint.enums.PayrollReadinessState.READY).count();
+        List<com.waypoint.dto.myhr.PayrollReadinessRowResponse> othersRows = rows.stream()
+                .filter(row -> !actor.userId().equals(row.employeeUserId())).toList();
+        boolean ownNotReady = rows.stream().anyMatch(row -> actor.userId().equals(row.employeeUserId())
+                && row.readinessState() != com.waypoint.enums.PayrollReadinessState.READY);
+        long awaitingApproval = othersRows.stream().filter(row -> row.responsibility()
+                == com.waypoint.enums.PayrollReadinessResponsibility.HR_ADMIN_FOLLOW_UP).count();
+        long employeeAction = othersRows.stream().filter(row -> row.responsibility()
+                == com.waypoint.enums.PayrollReadinessResponsibility.EMPLOYEE_ACTION_REQUIRED).count();
+        LocalDate cutoffDate = readiness == null || readiness.period() == null ? null : readiness.period().payrollCutoffDate();
+        boolean cutoffPassed = cutoffDate != null && cutoffDate.isBefore(LocalDate.now(clock));
+        String cutoff = cutoffDate == null ? null : cutoffPassed ? cutoffDate + ", already passed" : cutoffDate.toString();
+        // Candidate tasks the reviewer can act on, largest first; payroll follow-up first while a cutoff is set.
+        List<String[]> tasks = new ArrayList<>();
+        if (ownNotReady) tasks.add(new String[] {"1", "Complete or correct your own timesheet - it is not payroll-ready - Timesheets"});
+        if (awaitingApproval > 0) tasks.add(new String[] {String.valueOf(awaitingApproval), "Approve or reject the timesheets "
+                + "keeping " + awaitingApproval + (awaitingApproval == 1 ? " employee" : " employees") + " from payroll readiness"
+                + (cutoff == null ? "" : " (cutoff " + cutoff + ")") + " - Timesheets"});
+        if (timesheets != null && timesheets.submitted() > 0) tasks.add(new String[] {String.valueOf(timesheets.submitted()),
+                "Review " + timesheets.submitted() + " submitted " + plural(timesheets.submitted(), "timesheet") + " - Timesheets"});
+        if (changes != null && changes.pending() > 0) tasks.add(new String[] {String.valueOf(changes.pending()), "Review "
+                + changes.pending() + " pending profile change " + plural(changes.pending(), "request") + " - Profile Change Requests"});
+        if (documentsWaiting > 0) tasks.add(new String[] {String.valueOf(documentsWaiting), (admin ? "Approve " : "Fulfil or review ")
+                + documentsWaiting + " document " + plural(documentsWaiting, "request") + (admin ? " - Document Approvals" : " - Request Documents")});
+        if (employeeAction > 0) tasks.add(new String[] {String.valueOf(employeeAction), "Remind " + employeeAction
+                + (employeeAction == 1 ? " employee" : " employees") + " who must complete or correct timesheets - Send Reminder on Payroll Readiness"});
+        if (noManager > 0) tasks.add(new String[] {String.valueOf(noManager), "Assign a reporting manager to " + noManager
+                + (noManager == 1 ? " person" : " people") + " without one - Employees"});
+        if (applied == WaviTools.OverviewFocus.PRIORITIES) {
+            if (tasks.isEmpty()) return "Nothing in " + scope + " needs your action right now.";
+            StringBuilder reply = new StringBuilder(tasks.size() < 3 ? "I found only " + tasks.size() + " actionable "
+                    + (tasks.size() == 1 ? "issue" : "issues") + " in " + scope + " right now:"
+                    : "Top priorities in " + scope + " right now (payroll follow-up first, then by size):");
+            for (int i = 0; i < Math.min(3, tasks.size()); i++) reply.append("\n").append(i + 1).append(". ").append(tasks.get(i)[1]);
+            if (tasks.size() > 3) reply.append("\n(").append(tasks.size() - 3).append(" more ").append(tasks.size() - 3 == 1 ? "item" : "items").append(" below these.)");
+            return reply.append("\nThese are ranked from Waypoint's records; I can't act on them for you.").toString();
+        }
+        StringBuilder reply = new StringBuilder("Overview of ").append(scope).append(" from Waypoint's records:");
+        reply.append("\nFacts:");
+        reply.append("\n- People: ").append(people.size()).append(admin ? " HR and Employee accounts" : " active direct reports")
+                .append(noManager > 0 ? "; " + noManager + " without a reporting manager" : "");
+        if (timesheets != null) reply.append("\n- Timesheets awaiting review: ").append(timesheets.submitted());
+        if (changes != null) reply.append("\n- Pending profile change requests: ").append(changes.pending());
+        if (documents != null) reply.append(admin ? "\n- Document requests awaiting your approval: " : "\n- Document requests to fulfil or review: ")
+                .append(documentsWaiting);
+        if (readiness != null && readiness.summary() != null) {
+            reply.append("\n- Payroll readiness").append(readiness.period() == null || readiness.period().payrollMonthLabel() == null ? ""
+                    : " (" + readiness.period().payrollMonthLabel() + ")").append(": ").append(readiness.summary().readyForPayroll())
+                    .append(" of ").append(readiness.summary().totalEmployees()).append(" ready; ").append(notReady).append(" not ready")
+                    .append(cutoff == null ? "" : "; cutoff " + cutoff);
+        } else {
+            reply.append("\n- Payroll readiness: unavailable right now");
+        }
+        reply.append("\nSuggested next steps:");
+        if (tasks.isEmpty()) reply.append("\n- Nothing needs your action right now.");
+        tasks.stream().limit(3).forEach(task -> reply.append("\n- ").append(task[1]));
+        return reply.toString();
+    }
+
     // --- Employee directory (find_people): the reviewer's existing people scope, filtered -------------------------
 
     /**
@@ -937,17 +1413,38 @@ public class MyHrChatService {
                     + "title, reporting manager or join date instead.";
         }
         List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people = teamScope(actor);
-        String said = " " + normalizeQuestion(message == null ? "" : message) + " ";
+        String said = (" " + normalizeQuestion(message == null ? "" : message) + " ").replace("'s ", " ").replace("’s ", " ");
         java.util.function.Predicate<com.waypoint.dto.myhr.EmployeeSummaryResponse> keep = person -> true;
         String described = "";
+        List<String> words = List.of(said.strip().split("[^a-z0-9]+"));
+        boolean combinedManager = false;
+        if (applied == WaviTools.PeopleFilter.ROLE_COUNTS) return roleCountsReply(actor, people, words);
+        if (applied == WaviTools.PeopleFilter.MANAGERS) return managersReply(actor, people);
+        if (applied == WaviTools.PeopleFilter.ACCOUNT_COUNTS) return accountCountsReply(actor, people);
         switch (applied) {
             case JOINED -> {
                 LocalDate[] span = parseRange(range);
+                if (span == null) span = lastNWindow(words, LocalDate.now(clock));
+                // "Who joined last month / this month / in October?": the calendar period the question names.
+                if (span == null) {
+                    MyHrConversationIntents.TimesheetRange named = MyHrConversationIntents.periodIn(said.strip(), LocalDate.now(clock));
+                    if (named != null) span = new LocalDate[] {named.from(), named.to()};
+                }
+                Boolean newest = span == null ? joinOrder(words) : null;
+                if (newest != null) return joinExtremeReply(actor, people, newest, words.stream().anyMatch(
+                        java.util.Set.of("added", "created", "account", "accounts", "waypoint", "registered", "onboarded")::contains));
+                // "Recently" without a range: the same last-90-days window the tool describes, stated in the reply.
+                if (span == null && words.stream().anyMatch(java.util.Set.of("recent", "recently", "new", "newly", "lately")::contains)) {
+                    LocalDate today = LocalDate.now(clock);
+                    span = new LocalDate[] {today.minusDays(90), today};
+                }
                 if (span == null) return "Which period do you mean? Ask with a month or a year, for example \"Who joined "
                         + "in October 2026?\"";
-                keep = person -> person.startDate() != null && !person.startDate().isBefore(span[0])
-                        && !person.startDate().isAfter(span[1]);
-                described = " who joined between " + span[0] + " and " + span[1];
+                LocalDate from = span[0];
+                LocalDate to = span[1];
+                keep = person -> person.startDate() != null && !person.startDate().isBefore(from)
+                        && !person.startDate().isAfter(to);
+                described = " who joined between " + from + " and " + to;
             }
             case JOB_TITLE -> {
                 // A recorded title, or its last word ("analyst" for "Senior Data Analyst"), named in the message.
@@ -963,10 +1460,24 @@ public class MyHrChatService {
                     else if (last.length() > 2 && (said.contains(" " + last + " ") || said.contains(" " + last + "s "))) lastWords.add(last);
                 }
                 if (titles.isEmpty()) titles.addAll(lastWords);
-                if (titles.isEmpty()) return "I couldn't match that job title to anyone " + scopeLabel(actor) + ".";
+                if (titles.isEmpty()) {
+                    java.util.Set<String> recorded = new java.util.TreeSet<>();
+                    for (var person : people) {
+                        if (person.designation() != null && !person.designation().isBlank()) recorded.add(person.designation().strip());
+                    }
+                    return "I couldn't match that job title to anyone " + scopeLabel(actor) + "."
+                            + (recorded.isEmpty() ? "" : " Recorded job titles: " + String.join(", ", recorded) + ".");
+                }
                 keep = person -> person.designation() != null && titles.stream().anyMatch(title ->
                         person.designation().toLowerCase(java.util.Locale.ROOT).contains(title));
                 described = " with the job title " + String.join(" or ", titles);
+                java.util.Set<String> managers = reportingRelation(words) ? namedManagers(people, said)
+                        : java.util.Set.of();
+                if (!managers.isEmpty()) {
+                    keep = keep.and(reportsToAny(managers));
+                    described += " reporting to " + String.join(" or ", managers);
+                    combinedManager = true;
+                }
             }
             case REPORTS_TO -> {
                 java.util.Set<String> managers = new java.util.LinkedHashSet<>();
@@ -979,9 +1490,23 @@ public class MyHrChatService {
                         managers.add(manager.strip());
                     }
                 }
+                // No manager named ("which manager has the most direct reports?"): the question is about managers in
+                // general, so the per-manager counts answer it - never a failed lookup of a manager nobody named.
+                if (managers.isEmpty() && !WaviContinuation.hasNameShapedToken(message)) return managersReply(actor, people);
                 if (managers.isEmpty()) return "I couldn't match that manager to anyone's reporting manager " + scopeLabel(actor) + ".";
-                keep = person -> person.reportingManagerName() != null && managers.contains(person.reportingManagerName().strip());
+                keep = reportsToAny(managers);
                 described = " reporting to " + String.join(" or ", managers);
+                java.util.Set<String> titles = groupTitles(people, said, managers);
+                if (!titles.isEmpty()) {
+                    keep = keep.and(person -> person.designation() != null && titles.stream().anyMatch(title ->
+                            person.designation().toLowerCase(java.util.Locale.ROOT).contains(title)));
+                    described = " with the job title " + String.join(" or ", titles) + described;
+                }
+            }
+            // The active reporting assignment, as resolved for every summary: none recorded means no manager.
+            case NO_MANAGER -> {
+                keep = person -> person.reportingManagerName() == null || person.reportingManagerName().isBlank();
+                described = " without a reporting manager";
             }
             case MISSING_DETAILS -> {
                 keep = person -> !missingProfileDetails(person).isEmpty();
@@ -1004,13 +1529,534 @@ public class MyHrChatService {
             List<String> facts = new ArrayList<>();
             if (person.designation() != null && !person.designation().isBlank()) facts.add(person.designation());
             if (applied == WaviTools.PeopleFilter.JOINED && person.startDate() != null) facts.add("joined " + person.startDate());
-            if (applied == WaviTools.PeopleFilter.REPORTS_TO) facts.add("reports to " + person.reportingManagerName());
+            if (applied == WaviTools.PeopleFilter.REPORTS_TO || combinedManager) {
+                facts.add("reports to " + person.reportingManagerName());
+            }
             if (applied == WaviTools.PeopleFilter.MISSING_DETAILS) facts.add("missing " + String.join(", ", missingProfileDetails(person)));
             if (!facts.isEmpty()) reply.append(" (").append(String.join("; ", facts)).append(')');
         }
         if (matching.size() > 10) reply.append("\n...and ").append(matching.size() - 10).append(" more. Open Employees to see everyone.");
         return reply.toString();
     }
+
+    /** "reports to", "reporting to", "under", "direct reports", "reportees": the question names a reporting line. */
+    private static boolean reportingRelation(List<String> words) {
+        for (int i = 0; i < words.size(); i++) {
+            String word = words.get(i);
+            String next = i + 1 < words.size() ? words.get(i + 1) : "";
+            if (word.equals("under") || word.equals("reportees")) return true;
+            if (java.util.Set.of("report", "reports", "reporting").contains(word) && (next.equals("to") || next.equals("under")
+                    || (i > 0 && words.get(i - 1).equals("direct")))) return true;
+        }
+        return false;
+    }
+
+    /** Reporting managers of people in scope whose full or first name the message contains. */
+    private static java.util.Set<String> namedManagers(List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people,
+                                                        String said) {
+        java.util.Set<String> managers = new java.util.LinkedHashSet<>();
+        for (var person : people) {
+            String manager = person.reportingManagerName();
+            if (manager == null || manager.isBlank()) continue;
+            String lower = manager.toLowerCase(java.util.Locale.ROOT).strip();
+            String first = lower.contains(" ") ? lower.substring(0, lower.indexOf(' ')) : lower;
+            if (said.contains(" " + lower + " ") || (first.length() > 2 && said.contains(" " + first + " "))) {
+                managers.add(manager.strip());
+            }
+        }
+        return managers;
+    }
+
+    private static java.util.function.Predicate<com.waypoint.dto.myhr.EmployeeSummaryResponse> reportsToAny(
+            java.util.Set<String> managers) {
+        return person -> person.reportingManagerName() != null && managers.contains(person.reportingManagerName().strip());
+    }
+
+    /**
+     * A group of people named by a recorded job title: the full title ("software engineers"), or only when none is
+     * named a title's last word in the plural ("developers"). Words of the managers' names never count. Titles are
+     * compared as stored: "developers" never matches "Software Engineer".
+     */
+    private static java.util.Set<String> groupTitles(List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people,
+                                                      String said, java.util.Set<String> managers) {
+        String unnamed = said;
+        for (String manager : managers) unnamed = unnamed.replace(" " + manager.toLowerCase(java.util.Locale.ROOT) + " ", " ");
+        java.util.Set<String> titles = new java.util.LinkedHashSet<>();
+        java.util.Set<String> lastWords = new java.util.LinkedHashSet<>();
+        for (var person : people) {
+            if (person.designation() == null || person.designation().isBlank()) continue;
+            String title = person.designation().toLowerCase(java.util.Locale.ROOT).strip();
+            String last = title.substring(title.lastIndexOf(' ') + 1);
+            if (unnamed.contains(" " + title + " ") || unnamed.contains(" " + title + "s ")) titles.add(title);
+            else if (last.length() > 2 && unnamed.contains(" " + last + "s ")) lastWords.add(last);
+        }
+        return titles.isEmpty() ? lastWords : titles;
+    }
+
+    /**
+     * A directory question naming BOTH a group by recorded job title and a reporting manager in scope ("Software
+     * Engineers reporting to X", "X's direct reports who are developers"): one people list with both filters, before
+     * any single-person or single-filter reading. Null: not that question, or not a reviewer.
+     */
+    private MyHrChatResponse combinedDirectoryResponse(VerifiedMyHrActor actor, Turn turn, String message) {
+        if (!isReviewer(actor) || message == null) return null;
+        String said = (" " + normalizeQuestion(message) + " ").replace("'s ", " ").replace("’s ", " ");
+        List<String> words = List.of(said.strip().split("[^a-z0-9]+"));
+        // The user's own reporting line ("my direct reports", "who reports to me") keeps its own routes.
+        if (!reportingRelation(words) || words.size() > 30 || said.contains(" to me ") || said.contains(" under me ")
+                || said.contains(" my direct ") || said.contains(" my reports ") || said.contains(" my team ")
+                || words.contains("i")) return null;
+        List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people = teamScope(actor);
+        java.util.Set<String> managers = namedManagers(people, said);
+        if (managers.isEmpty()) return null;
+        // A group: a recorded job title, or people in general ("which employees report to X").
+        // "Who/which employees report to X" keeps the router's established reporting-direction path.
+        boolean group = !groupTitles(people, said, managers).isEmpty() || (!WaviDecisionRepair.asksWhoReportsTo(message)
+                && words.stream().anyMatch(java.util.Set.of("employees", "people", "staff", "everyone", "members",
+                "reportees")::contains));
+        if (!group) return null;
+        log.info("{} request={} provider=none directory-combined filters=REPORTS_TO+title-if-named", PROVIDER_USED_MARKER,
+                requestId());
+        turn.answeredWith(WaviTools.FIND_PEOPLE, Map.of("filter", WaviTools.PeopleFilter.REPORTS_TO.name()));
+        return new MyHrChatResponse(findPeopleReply(actor, WaviTools.PeopleFilter.REPORTS_TO, null, message))
+                .withActions(List.of(MyHrConversationIntents.Page.EMPLOYEES.name()));
+    }
+
+    /**
+     * A question about the user's OWN timesheets for one day that asks two things: whether a timesheet covering the day
+     * was submitted (with its status), AND the hours entered on that day itself. Each part is answered by its existing
+     * route - the covering timesheets, then the daily hours (never the period's total) - and the day is kept for
+     * follow-ups. Null: not that compound question.
+     */
+    private MyHrChatResponse coverageAndDailyHoursResponse(VerifiedMyHrActor actor, Turn turn, String message) {
+        if (message == null) return null;
+        String normalized = normalizeQuestion(message);
+        List<String> words = java.util.Arrays.stream(normalized.split("[^a-z0-9]+")).filter(w -> !w.isBlank()).toList();
+        if (words.size() > 40 || !(words.contains("i") || words.contains("my"))
+                || words.stream().noneMatch(w -> w.startsWith("timesheet"))) return null;
+        if (WaviContinuation.namesThirdParty(normalized) || WaviContinuation.isHowTo(normalized)) return null;
+        boolean submission = words.stream().anyMatch(w -> w.startsWith("submit") || w.equals("covering")
+                || w.equals("covers") || w.equals("cover") || w.equals("status") || w.equals("approved"));
+        boolean dayHours = words.stream().anyMatch(w -> w.equals("hours") || w.equals("hour"))
+                && words.stream().anyMatch(w -> java.util.Set.of("enter", "entered", "log", "logged", "record",
+                        "recorded", "work", "worked", "specifically", "that").contains(w));
+        if (!submission || !dayHours) return null;
+        MyHrConversationIntents.TimesheetRange day = MyHrConversationIntents.periodIn(
+                WaviContinuation.withoutQuantityInterrogative(normalized), LocalDate.now(clock));
+        if (day == null || !day.from().equals(day.to())) return null;
+        log.info("{} request={} provider=none compound-timesheet parts=coverage+daily-hours", PROVIDER_USED_MARKER, requestId());
+        if (actor.role() == UserRole.COMPANY_ADMIN) return new MyHrChatResponse(ADMIN_NO_TIMESHEET_SUBMISSIONS);
+        MyHrChatResponse coverage = timesheetRangeResponse(actor, day);
+        MyHrChatResponse hours = new ToolAnswers().dailyTimesheetHours(actor, day);
+        Map<String, Object> arguments = WaviTimesheetPeriod.arguments(day, LocalDate.now(clock));
+        if (arguments != null) {
+            Map<String, Object> remembered = new java.util.LinkedHashMap<>(arguments);
+            remembered.put("detail", WaviTimesheetPeriod.Detail.DAILY_HOURS.name());
+            turn.answeredWith(WaviTools.GET_MY_TIMESHEETS, remembered);
+        }
+        return new MyHrChatResponse("Timesheet covering " + formatDay(day.from()) + ": " + coverage.message()
+                + "\nHours entered on " + formatDay(day.from()) + " itself: " + hours.message())
+                .withActions(List.of(MyHrConversationIntents.Page.TIMESHEETS.name()));
+    }
+
+    /**
+     * "Why is my latest timesheet still in draft?": the user's latest draft (by work period), and only what its record
+     * establishes - it was never submitted, so no one reviews it; Waypoint records no reason for a draft staying a draft.
+     */
+    private MyHrChatResponse ownDraftReasonResponse(VerifiedMyHrActor actor, List<com.waypoint.dto.myhr.TimesheetResponse> own,
+                                                    MyHrConversationIntents.TimesheetRange range) {
+        List<String> actions = List.of(MyHrConversationIntents.Page.TIMESHEETS.name());
+        List<com.waypoint.dto.myhr.TimesheetResponse> drafts = own.stream()
+                .filter(timesheet -> timesheet.status() == TimesheetStatus.DRAFT && timesheet.periodStartDate() != null)
+                .sorted(java.util.Comparator.comparing(com.waypoint.dto.myhr.TimesheetResponse::periodStartDate).reversed())
+                .toList();
+        log.info("{} provider=none own-draft-reason drafts={}", PROVIDER_USED_MARKER, drafts.size());
+        if (drafts.isEmpty()) {
+            return new MyHrChatResponse("None of your timesheets" + (range == null ? "" : " covering " + range.label())
+                    + " is in draft right now.").withActions(actions);
+        }
+        com.waypoint.dto.myhr.TimesheetResponse draft = drafts.getFirst();
+        LocalDateTime saved = draft.updatedAt() != null ? draft.updatedAt() : draft.createdAt();
+        return new MyHrChatResponse("Your latest draft is " + periodText(draft.periodStartDate(), draft.periodEndDate())
+                + (saved == null ? "" : ", last saved " + formatDay(saved.toLocalDate())) + ". It is still a draft because "
+                + "it hasn't been submitted, so no one is reviewing it yet. Waypoint doesn't record why a timesheet stays "
+                + "in draft; submit it on Timesheets when it's ready."
+                + (drafts.size() > 1 ? " You have " + drafts.size() + " drafts in total." : "")).withActions(actions);
+    }
+
+    /**
+     * The user's own timesheets, never a review queue: "which of my timesheets is waiting for approval?" (their own
+     * submitted ones), "which one was submitted most recently?" right after such a list (restricted to that list's
+     * status), and "who approved my most recently approved timesheet?" (by approval time). Null: not these questions.
+     */
+    private MyHrChatResponse ownTimesheetIntentResponse(VerifiedMyHrActor actor, Turn turn, String message) {
+        if (message == null) return null;
+        String said = " " + normalizeQuestion(message) + " ";
+        List<String> words = clarifyTokens(message);
+        if (words.size() > 25 || WaviContinuation.isHowTo(normalizeQuestion(message))) return null;
+        boolean timesheets = words.stream().anyMatch(w -> w.startsWith("timesheet"));
+        // The reviewer's own queue ("waiting for my approval", "assigned to me") is not the user's own records.
+        boolean reviewerScope = said.contains(" my approval ") || said.contains(" my review ") || said.contains(" to me ")
+                || words.contains("assigned") || words.contains("team") || words.contains("reports")
+                || words.contains("organization") || words.contains("organisation") || words.contains("company")
+                || words.contains("everyone") || words.contains("employees");
+        boolean own = said.contains(" my ") || said.contains(" mine ");
+        // Follow-up: "which one was submitted most recently?" after the user's own list.
+        WaviDialogueStore.State previous = turn.previousState;
+        boolean latest = words.stream().anyMatch(java.util.Set.of("recently", "latest", "last", "newest", "recent")::contains);
+        if (previous != null && WaviTools.LIST_MY_TIMESHEETS.equals(previous.tool())
+                && previous.arguments().get("status") instanceof String status && latest && words.size() <= 12
+                && words.stream().anyMatch(w -> w.startsWith("submit")) && !timesheets && !reviewerScope) {
+            return ownLatestWithStatus(actor, turn, status, previous.arguments());
+        }
+        if (latest && !timesheets && !reviewerScope && words.size() <= 10 && words.contains("one")
+                && words.stream().anyMatch(w -> w.startsWith("submit"))
+                && (previous == null || WaviDialogueStore.NO_STATE.equals(previous.tool()))) {
+            log.info("{} request={} provider=none own-latest-without-list", PROVIDER_USED_MARKER, requestId());
+            return new MyHrChatResponse("I don't have a list from earlier in this conversation to pick from. Ask, for "
+                    + "example, \"which of my timesheets was submitted most recently?\"");
+        }
+        if (!timesheets || !own || reviewerScope) return null;
+        boolean waiting = words.stream().anyMatch(java.util.Set.of("waiting", "awaiting", "pending")::contains)
+                && words.stream().anyMatch(w -> w.equals("approval") || w.equals("review") || w.equals("approved"));
+        if (waiting && !words.contains("who") && !words.contains("why")) {
+            log.info("{} request={} provider=none own-awaiting-approval", PROVIDER_USED_MARKER, requestId());
+            if (actor.role() == UserRole.COMPANY_ADMIN) return new MyHrChatResponse(ADMIN_NO_TIMESHEET_SUBMISSIONS);
+            turn.answeredWith(WaviTools.LIST_MY_TIMESHEETS, Map.of("status", "SUBMITTED"));
+            return myTimesheetListResponse(actor, "SUBMITTED");
+        }
+        // "most recently approved", "latest approved": the latest APPROVAL, not the latest timesheet's review.
+        boolean latestApproval = false;
+        for (int i = 0; i + 1 < words.size(); i++) {
+            if (java.util.Set.of("recently", "latest", "last", "newest").contains(words.get(i))
+                    && words.get(i + 1).equals("approved")) latestApproval = true;
+        }
+        if (words.contains("who") && latestApproval) return ownLatestApprovedResponse(actor, turn);
+        return null;
+    }
+
+    /** The latest submission of the list just shown (its status), by recorded submission time. */
+    private MyHrChatResponse ownLatestWithStatus(VerifiedMyHrActor actor, Turn turn, String status, Map<String, Object> state) {
+        List<String> actions = List.of(MyHrConversationIntents.Page.TIMESHEETS.name());
+        if (actor.role() == UserRole.COMPANY_ADMIN) return new MyHrChatResponse(ADMIN_NO_TIMESHEET_SUBMISSIONS);
+        List<com.waypoint.dto.myhr.TimesheetResponse> matching = ownRecords(actor, null, true).stream()
+                .filter(timesheet -> timesheet.status() != null && statusMatches(timesheet.status(), status)
+                        && timesheet.submittedAt() != null).toList();
+        log.info("{} request={} provider=none own-latest-of-list status={} matches={}", PROVIDER_USED_MARKER, requestId(),
+                status, matching.size());
+        turn.answeredWith(WaviTools.LIST_MY_TIMESHEETS, state);
+        String which = statusWord(status).strip();
+        if (matching.isEmpty()) {
+            return new MyHrChatResponse("I don't see a " + (which.isEmpty() ? "" : which + " ") + "timesheet of yours with a "
+                    + "recorded submission time.").withActions(actions);
+        }
+        com.waypoint.dto.myhr.TimesheetResponse newest = matching.getFirst();
+        return new MyHrChatResponse("Of your " + (which.isEmpty() ? "" : which + " ") + "timesheets, the most recently "
+                + "submitted is " + periodText(newest.periodStartDate(), newest.periodEndDate()) + ", "
+                + submittedText(newest.submittedAt()) + "; it " + periodStatusPhrase(newest.status()) + "."
+                + (matching.size() > 1 ? " It is one of " + matching.size() + "." : "")).withActions(actions);
+    }
+
+    /**
+     * The user's most recently approved timesheet by its recorded approval time, and who approved it when the record
+     * shows it (the same rule as the review-decision list: the reviewer is named when they are the reporting manager
+     * on the record); otherwise said plainly. Unreviewed timesheets are never included.
+     */
+    private MyHrChatResponse ownLatestApprovedResponse(VerifiedMyHrActor actor, Turn turn) {
+        List<String> actions = List.of(MyHrConversationIntents.Page.TIMESHEETS.name());
+        if (actor.role() == UserRole.COMPANY_ADMIN) return new MyHrChatResponse(ADMIN_NO_TIMESHEET_SUBMISSIONS);
+        List<com.waypoint.dto.myhr.TimesheetResponse> approved = ownRecords(actor, null, false).stream()
+                .filter(timesheet -> timesheet.status() == TimesheetStatus.APPROVED).toList();
+        List<com.waypoint.dto.myhr.TimesheetResponse> dated = approved.stream().filter(t -> t.reviewedAt() != null)
+                .sorted(java.util.Comparator.comparing(com.waypoint.dto.myhr.TimesheetResponse::reviewedAt).reversed()).toList();
+        log.info("{} request={} provider=none own-latest-approved approved={} dated={}", PROVIDER_USED_MARKER, requestId(),
+                approved.size(), dated.size());
+        turn.answeredWith(WaviTools.LIST_MY_TIMESHEETS, Map.of("status", "APPROVED"));
+        if (approved.isEmpty()) {
+            return new MyHrChatResponse("None of your timesheets has been approved yet.").withActions(actions);
+        }
+        if (dated.isEmpty()) {
+            return new MyHrChatResponse("You have " + approved.size() + " approved " + (approved.size() == 1 ? "timesheet" : "timesheets")
+                    + ", but none has a recorded approval date, so I can't tell which was "
+                    + "approved most recently.").withActions(actions);
+        }
+        com.waypoint.dto.myhr.TimesheetResponse latest = dated.getFirst();
+        boolean named = latest.reviewedByUserId() != null && latest.reviewedByUserId().equals(latest.reportingManagerUserId())
+                && !isBlank(latest.reportingManagerName());
+        return new MyHrChatResponse("Your most recently approved timesheet is " + periodText(latest.periodStartDate(),
+                latest.periodEndDate()) + ", approved on " + formatDay(latest.reviewedAt().toLocalDate()) + (named
+                ? " by " + displayName(latest.reportingManagerName()) + "."
+                : ". The approver's name isn't recorded on it in a form I can show.")).withActions(actions);
+    }
+
+    /** Words asking for the PEOPLE a set of records belongs to ("which employees", "who has", "their names"). */
+    private static final java.util.Set<String> PEOPLE_LIST_WORDS = java.util.Set.of("employees", "employee", "people",
+            "who", "whose", "names", "staff", "everyone", "anyone", "requesters", "requestors", "persons", "users");
+
+    /** A document request's stage, in the words the workflow uses; HR preparation and Admin approval never merge. */
+    private static String documentStage(com.waypoint.dto.myhr.DocumentRequestResponse request) {
+        boolean i983 = request.documentType() == com.waypoint.enums.RequestedDocumentType.I983;
+        return switch (request.status()) {
+            case PENDING -> "being prepared by HR";
+            case SUBMITTED -> i983 ? "I-983 submitted for review" : "awaiting Company Admin approval";
+            case RETURNED_FOR_CORRECTION -> "returned for correction";
+            case APPROVED -> "approved";
+            case FULFILLED -> "completed";
+            case REJECTED -> "rejected";
+            case CANCELLED -> "cancelled";
+        };
+    }
+
+    /**
+     * Which stages a question selects: HR preparation, Admin approval, any open stage ("pending", "open"), completed,
+     * rejected or cancelled; empty = every stage. The stage words are the workflow's own, never inferred from names.
+     */
+    private static java.util.Set<DocumentRequestStatus> documentStatusesAsked(List<String> words, String said) {
+        java.util.Set<DocumentRequestStatus> asked = java.util.EnumSet.noneOf(DocumentRequestStatus.class);
+        boolean preparing = said.contains(" prepared ") || said.contains(" preparing ") || said.contains(" preparation ")
+                || said.contains(" with hr ") || said.contains(" hr to fulfil") || said.contains(" hr to prepare");
+        boolean approval = words.contains("approval") || said.contains(" to approve ") || said.contains(" for approve ");
+        if (preparing) asked.add(DocumentRequestStatus.PENDING);
+        if (approval) asked.add(DocumentRequestStatus.SUBMITTED);
+        if (asked.isEmpty() && words.stream().anyMatch(java.util.Set.of("pending", "open", "outstanding", "waiting",
+                "awaiting", "unfinished", "active", "progress", "incomplete")::contains)) {
+            asked.addAll(java.util.List.of(DocumentRequestStatus.PENDING, DocumentRequestStatus.SUBMITTED,
+                    DocumentRequestStatus.RETURNED_FOR_CORRECTION));
+        }
+        if (words.contains("completed") || words.contains("fulfilled") || words.contains("finished")) {
+            asked.add(DocumentRequestStatus.FULFILLED);
+            asked.add(DocumentRequestStatus.APPROVED);
+        }
+        if (words.contains("rejected") || words.contains("declined")) asked.add(DocumentRequestStatus.REJECTED);
+        if (words.contains("cancelled") || words.contains("canceled")) asked.add(DocumentRequestStatus.CANCELLED);
+        return asked;
+    }
+
+    /**
+     * The people with document requests, optionally at the stages the question names, each with their requests and
+     * stages - over the records the document service already returns for the verified user, re-fetched now:
+     * a Company Admin their organization's requests, HR the requests assigned to them. An Employee sees only their
+     * own requests, so a question about other people is refused. Null: not this question (own or one named person).
+     */
+    private MyHrChatResponse documentRequestersResponse(VerifiedMyHrActor actor, Turn turn, String message) {
+        if (message == null) return null;
+        String said = " " + normalizeQuestion(message) + " ";
+        List<String> words = java.util.Arrays.stream(said.strip().split("[^a-z0-9]+")).filter(w -> !w.isBlank()).toList();
+        boolean documents = (words.contains("document") || words.contains("documents"))
+                && words.stream().anyMatch(w -> w.startsWith("request"));
+        if (!documents || words.size() > 40 || WaviContinuation.isHowTo(normalizeQuestion(message))) return null;
+        // A question that also names other records (timesheets, hours, profile changes, payroll) is a compound
+        // question with its own intersection and overview routes.
+        if (words.stream().anyMatch(w -> w.startsWith("timesheet") || w.startsWith("hour") || w.equals("profile")
+                || w.equals("payroll") || w.equals("missing") || w.equals("attention") || w.startsWith("priorit")
+                || w.equals("both") || w.equals("also"))) return null;
+        boolean people = words.stream().anyMatch(PEOPLE_LIST_WORDS::contains)
+                && (said.contains(" which ") || said.contains(" who ") || said.contains(" whose ") || said.contains(" names ")
+                    || said.contains(" list ") || said.contains(" show "));
+        // The user's own requests ("which of my requests"), and requests about one named person, keep their routes.
+        boolean own = said.contains(" my ") && !said.contains(" my organization ") && !said.contains(" my organisation ")
+                && !said.contains(" my approval ") && !said.contains(" my review ");
+        if (!people || own || words.contains("i") || words.contains("me")) return null;
+        if (actor.role() == UserRole.EMPLOYEE) {
+            return new MyHrChatResponse("I can only show your own document requests, not other employees'. Ask "
+                    + "\"what is the status of my document requests?\" to see yours.")
+                    .withActions(List.of(MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name()));
+        }
+        if (!isReviewer(actor)) return null;
+        boolean hr = actor.role() == UserRole.HR;
+        java.util.Set<DocumentRequestStatus> asked = documentStatusesAsked(words, said);
+        List<com.waypoint.dto.myhr.DocumentRequestResponse> visible =
+                documentRequestService == null ? List.of() : documentRequestService.list(actor.userId());
+        java.util.Map<String, List<String>> byPerson = new java.util.LinkedHashMap<>();
+        java.util.Map<String, String> names = new java.util.HashMap<>();
+        int unnamed = 0;
+        int matched = 0;
+        for (com.waypoint.dto.myhr.DocumentRequestResponse request : visible == null
+                ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
+            if (request == null || request.status() == null) continue;
+            // HR: the requests assigned to them, the same scope as their document queue.
+            if (hr && !actor.userId().equals(request.requestedForUserId())) continue;
+            if (!asked.isEmpty() && !asked.contains(request.status())) continue;
+            matched++;
+            String name = request.requestedByName() == null ? "" : request.requestedByName().strip();
+            if (name.isEmpty() || request.requestedByUserId() == null) {
+                unnamed++;
+                continue;
+            }
+            String what = request.requestTitle() != null && !request.requestTitle().isBlank() ? request.requestTitle().strip()
+                    : request.documentType() == null ? "Document request" : fieldLabel(request.documentType());
+            byPerson.computeIfAbsent(request.requestedByUserId(), key -> new ArrayList<>())
+                    .add(what + " (" + documentStage(request) + ")");
+            names.put(request.requestedByUserId(), displayName(name));
+        }
+        String condition = asked.isEmpty() ? ""
+                : " " + String.join(" or ", asked.stream().sorted().map(status -> switch (status) {
+                    case PENDING -> "being prepared by HR";
+                    case SUBMITTED -> "awaiting approval";
+                    case RETURNED_FOR_CORRECTION -> "returned for correction";
+                    case APPROVED, FULFILLED -> "completed";
+                    case REJECTED -> "rejected";
+                    case CANCELLED -> "cancelled";
+                }).distinct().toList());
+        String scope = hr ? " assigned to you" : " in your organization";
+        String page = hr ? MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name()
+                : MyHrConversationIntents.Page.DOCUMENT_APPROVALS.name();
+        log.info("{} request={} provider=none document-requesters statuses={} matched={} people={} unnamed={}",
+                PROVIDER_USED_MARKER, requestId(), asked, matched, byPerson.size(), unnamed);
+        turn.answeredWith(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", WaviTools.ReviewQueue.DOCUMENT_REQUESTS.name()));
+        String note = unnamed == 0 ? "" : "\n" + unnamed + " matching " + plural(unnamed, "request")
+                + (unnamed == 1 ? " has" : " have") + " no requester name recorded, so I can't say whose "
+                + (unnamed == 1 ? "it is." : "they are.");
+        if (byPerson.isEmpty()) {
+            return new MyHrChatResponse("No employees have document requests" + condition + scope + "." + note)
+                    .withActions(List.of(page));
+        }
+        StringBuilder reply = new StringBuilder().append(byPerson.size()).append(byPerson.size() == 1 ? " employee has"
+                : " employees have").append(" document requests").append(condition).append(scope).append(':');
+        List<String> order = byPerson.keySet().stream().sorted(java.util.Comparator.comparing(names::get)).toList();
+        for (String key : order.subList(0, Math.min(order.size(), MAX_LISTED_REVIEW_ITEMS))) {
+            reply.append("\n- ").append(names.get(key)).append(": ").append(String.join("; ", byPerson.get(key)));
+        }
+        if (order.size() > MAX_LISTED_REVIEW_ITEMS) {
+            reply.append("\n...and ").append(order.size() - MAX_LISTED_REVIEW_ITEMS).append(" more.");
+        }
+        return new MyHrChatResponse(reply.append(note).toString()).withActions(List.of(page));
+    }
+
+    /** "last 30 days", "past 2 weeks", "last 3 months": that many days, weeks or months up to today; else null. */
+    private static LocalDate[] lastNWindow(List<String> words, LocalDate today) {
+        for (int i = 0; i + 2 < words.size(); i++) {
+            if (!words.get(i).equals("last") && !words.get(i).equals("past")) continue;
+            if (!words.get(i + 1).matches("\\d{1,3}")) continue;
+            int n = Integer.parseInt(words.get(i + 1));
+            String unit = words.get(i + 2);
+            LocalDate from = unit.startsWith("day") ? today.minusDays(n) : unit.startsWith("week") ? today.minusWeeks(n)
+                    : unit.startsWith("month") ? today.minusMonths(n) : null;
+            if (from != null && n > 0) return new LocalDate[] {from, today};
+        }
+        return null;
+    }
+
+    /** Reporting managers named by the active assignments of the people in scope, with their direct-report counts. */
+    private String managersReply(VerifiedMyHrActor actor, List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people) {
+        Map<String, Long> counts = new java.util.TreeMap<>();
+        for (var person : people) {
+            if (!isBlank(person.reportingManagerName())) counts.merge(person.reportingManagerName().strip(), 1L, Long::sum);
+        }
+        long unassigned = people.stream().filter(person -> isBlank(person.reportingManagerName())).count();
+        log.info("{} provider=none find-people filter=MANAGERS managers={}", PROVIDER_USED_MARKER, counts.size());
+        if (counts.isEmpty()) return "No one " + scopeLabel(actor) + " has an active reporting manager recorded.";
+        long top = counts.values().stream().mapToLong(Long::longValue).max().orElse(0);
+        List<String> most = counts.entrySet().stream().filter(e -> e.getValue() == top).map(Map.Entry::getKey).toList();
+        StringBuilder reply = new StringBuilder().append(counts.size()).append(counts.size() == 1 ? " reporting manager" : " reporting managers")
+                .append(" by active reporting assignments of the people ").append(scopeLabel(actor)).append(':');
+        counts.entrySet().stream().sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                .forEach(e -> reply.append("\n- ").append(e.getKey()).append(": ").append(e.getValue())
+                        .append(e.getValue() == 1 ? " direct report" : " direct reports"));
+        reply.append("\nMost direct reports: ").append(String.join(" and ", most)).append(" (").append(top).append(')')
+                .append(most.size() > 1 ? ", tied." : ".");
+        if (unassigned > 0) reply.append(" ").append(unassigned).append(unassigned == 1 ? " person has" : " people have")
+                .append(" no reporting manager.");
+        // HR accounts in scope who manage no one, by the same active assignments.
+        List<String> withoutReports = people.stream().filter(person -> "HR".equalsIgnoreCase(person.personType())
+                        && !isBlank(person.name()) && !counts.containsKey(person.name().strip()))
+                .map(person -> displayName(person.name())).sorted().toList();
+        if (!withoutReports.isEmpty()) reply.append("\nHR accounts with no active direct reports: ")
+                .append(String.join(", ", withoutReports)).append('.');
+        return reply.toString();
+    }
+
+    /** HR and Employee accounts in scope; Company Admin accounts are not part of the readable list, and that is said. */
+    private String accountCountsReply(VerifiedMyHrActor actor, List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people) {
+        long hr = people.stream().filter(person -> "HR".equalsIgnoreCase(person.personType())).count();
+        long employees = people.stream().filter(person -> "EMPLOYEE".equalsIgnoreCase(person.personType())).count();
+        long other = people.size() - hr - employees;
+        log.info("{} provider=none find-people filter=ACCOUNT_COUNTS size={}", PROVIDER_USED_MARKER, people.size());
+        String scope = scopeLabel(actor);
+        return "Accounts " + scope + " I can see: " + employees + " Employee " + plural((int) employees, "account") + " and "
+                + hr + " HR " + plural((int) hr, "account") + " (" + (employees + hr) + " in total"
+                + (other > 0 ? ", plus " + other + " with another role" : "") + "). So the HR and Employee users "
+                + "outnumber Employee accounts by " + (people.size() - employees) + ". Company Admin accounts aren't part of "
+                + "the employee list I can read, so they aren't counted here.";
+    }
+
+    /** TRUE for the most recent joiner, FALSE for the earliest, null when the question names no such order. */
+    private static Boolean joinOrder(List<String> words) {
+        for (int i = 0; i < words.size(); i++) {
+            String word = words.get(i);
+            String next = i + 1 < words.size() ? words.get(i + 1) : "";
+            if (word.equals("latest") || word.equals("newest") || (word.equals("most") && next.startsWith("recent"))
+                    || (word.equals("last") && !next.matches("\\d+") && !java.util.Set.of("week", "month", "year", "quarter",
+                    "days", "weeks", "months", "few").contains(next))) {
+                return Boolean.TRUE;
+            }
+            if (word.equals("earliest") || word.equals("oldest") || word.equals("longest") || word.equals("first")) {
+                return Boolean.FALSE;
+            }
+        }
+        return null;
+    }
+
+    /** The joiner(s) with the latest (or earliest) recorded start date in scope; every person on a tied date. */
+    private String joinExtremeReply(VerifiedMyHrActor actor, List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people,
+                                    boolean newest) {
+        return joinExtremeReply(actor, people, newest, false);
+    }
+
+    private String joinExtremeReply(VerifiedMyHrActor actor, List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people,
+                                    boolean newest, boolean accountWording) {
+        java.util.Comparator<LocalDate> order = newest ? java.util.Comparator.naturalOrder() : java.util.Comparator.reverseOrder();
+        LocalDate extreme = people.stream().map(com.waypoint.dto.myhr.EmployeeSummaryResponse::startDate)
+                .filter(java.util.Objects::nonNull).max(order).orElse(null);
+        long undated = people.stream().filter(person -> person.startDate() == null).count();
+        log.info("{} provider=none find-people filter=JOINED order={} undated={}", PROVIDER_USED_MARKER,
+                newest ? "LATEST" : "EARLIEST", undated);
+        if (extreme == null) return "No start dates are recorded for anyone " + scopeLabel(actor) + ".";
+        List<String> names = people.stream().filter(person -> extreme.equals(person.startDate()))
+                .map(person -> displayName(person.name())
+                        + (isBlank(person.designation()) ? "" : " (" + person.designation() + ")"))
+                .sorted().toList();
+        String label = newest ? "most recent" : "earliest";
+        String reply0 = (names.size() == 1 ? "The " + label + " joiner " + scopeLabel(actor) + " is " + names.get(0)
+                : "The " + label + " joiners " + scopeLabel(actor) + " are " + String.join(", ", names))
+                + ", joined " + extreme + ".";
+        String reply = reply0 + (newest || !accountWording ? "" : " This is by employment start date: Waypoint doesn't show "
+                + "me when each account was added, so I can't tell who was added to Waypoint first.");
+        return undated == 0 ? reply : reply + " (" + undated + (undated == 1 ? " person has" : " people have")
+                + " no start date recorded and " + (undated == 1 ? "isn't" : "aren't") + " included.)";
+    }
+
+    /** People counted by account role and by job title, with the largest group of each, ties named together. */
+    private String roleCountsReply(VerifiedMyHrActor actor, List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people,
+                                   List<String> words) {
+        if (people.isEmpty()) return "I don't see anyone " + scopeLabel(actor) + ".";
+        boolean titleOnly = words.contains("title") || words.contains("titles") || words.contains("designation")
+                || words.contains("designations") || words.contains("position") || words.contains("positions");
+        StringBuilder reply = new StringBuilder();
+        if (!titleOnly) {
+            reply.append(countsLine("By account role", people.stream().map(person -> isBlank(person.personType())
+                    ? "Not recorded" : "HR".equalsIgnoreCase(person.personType()) ? "HR"
+                    : humanize(person.personType())).toList())).append('\n');
+        }
+        reply.append(countsLine("By job title", people.stream().map(person -> isBlank(person.designation())
+                ? "No job title recorded" : person.designation().strip()).toList()));
+        log.info("{} provider=none find-people filter=ROLE_COUNTS size={}", PROVIDER_USED_MARKER, people.size());
+        return "People " + scopeLabel(actor) + " (" + people.size() + " in total):\n" + reply;
+    }
+
+    private static String countsLine(String label, List<String> values) {
+        Map<String, Long> counts = new java.util.TreeMap<>();
+        for (String value : values) counts.merge(value, 1L, Long::sum);
+        long top = counts.values().stream().mapToLong(Long::longValue).max().orElse(0);
+        List<String> largest = counts.entrySet().stream().filter(entry -> entry.getValue() == top)
+                .map(Map.Entry::getKey).toList();
+        List<String> parts = counts.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                .map(entry -> entry.getKey() + ": " + entry.getValue()).toList();
+        return label + " - " + String.join(", ", parts) + ". Most: " + String.join(" and ", largest) + " (" + top + ")"
+                + (largest.size() > 1 ? ", tied." : ".");
+    }
+
 
     private static String scopeLabel(VerifiedMyHrActor actor) {
         return actor.role() == UserRole.HR ? "among your active direct reports" : "in your organization";
@@ -1132,7 +2178,10 @@ public class MyHrChatService {
             parsed = MyHrConversationIntents.periodIn(WaviContinuation.withoutQuantityInterrogative(normalized),
                     LocalDate.now(clock));
         }
-        boolean hoursAsked = WaviContinuation.asksForHours(normalized) || (parsed != null && ownWorkDone);
+        // "Who worked the most hours last week?" asks about other people, never the user's own hours.
+        boolean aboutOthers = normalized.startsWith("who ") || normalized.startsWith("whose ")
+                || (normalized.startsWith("which ") && !WaviContinuation.hasFirstPerson(normalized));
+        boolean hoursAsked = !aboutOthers && (WaviContinuation.asksForHours(normalized) || (parsed != null && ownWorkDone));
         MyHrConversationIntents.TimesheetRange range = parsed;
         if (range != null) {
             Map<String, Object> period = WaviTimesheetPeriod.arguments(range, LocalDate.now(clock));
@@ -1465,6 +2514,14 @@ public class MyHrChatService {
 
     private MyHrChatResponse pendingOverviewResponse(VerifiedMyHrActor actor) {
         log.info("{} provider=none pending-overview=true", PROVIDER_USED_MARKER);
+        // "Awaiting review for more than seven days", "pending covering October": the summary has no dates, so the
+        // dated timesheet queue answers, and the queues it can't filter are said to be left out.
+        QueueFilter dated = isReviewer(actor) ? queueFilter(REQUEST_QUESTION.get()) : null;
+        if (dated != null && (dated.olderThanDays() != null || dated.aboutTimesheets())) {
+            MyHrChatResponse filtered = reviewQueueItemsResponse(actor, WaviTools.ReviewQueue.TIMESHEETS);
+            return new MyHrChatResponse(filtered.message() + "\nProfile change and document requests aren't included: I "
+                    + "can't filter them by date in chat.").withActions(filtered.actions());
+        }
         if (actor.role() == UserRole.EMPLOYEE) {
             return employeePendingOverview(actor);
         }
@@ -1633,6 +2690,15 @@ public class MyHrChatService {
                 turn.keepPreviousState = true;
                 return new MyHrChatResponse(MANAGER_CONTACT_REPLY);
             }
+            // Anyone else's contact details ("what is his phone number?", "a coworker's email"), whether or not an earlier
+            // lookup found that person: never shown, and never answered with the user's own or a summary instead.
+            if ((WaviContinuation.refersToPerson(normalized) || WaviContinuation.namesThirdParty(message))
+                    && !tokens.contains("request") && !tokens.contains("requests") && !tokens.contains("change")
+                    && !tokens.contains("changes")) {
+                log.info("{} provider=none third-party-contact=true", PROVIDER_USED_MARKER);
+                turn.keepPreviousState = previous != null;
+                return new MyHrChatResponse(OWN_DETAILS_ONLY);
+            }
         }
         // Hours of ONE of the user's own timesheets, named by reference rather than by period: "my latest/recent
         // timesheet", or a follow-up ("how many hours did I submit?", "what's the total?", "for Oct 12?") right after
@@ -1699,7 +2765,8 @@ public class MyHrChatService {
             }
             // People questions about the whole scope: "how many employees do we have", "who are the HR users".
             // (A question about who did or didn't SUBMIT is a timesheet question about people, answered below.)
-            if (WaviContinuation.aboutPeople(normalized) && !WaviContinuation.asksPending(normalized) && kind == null
+            if (WaviContinuation.aboutPeople(normalized) && WaviContinuation.plainPeopleQuestion(normalized)
+                    && !WaviContinuation.asksPending(normalized) && kind == null
                     && !WaviContinuation.asksWhoSubmitted(normalized)
                     && !WaviContinuation.isHowTo(normalized) && !MyHrConversationIntents.isDirectReportsQuestion(normalized)
                     && !MyHrKnowledgeGrounding.isPolicyQuestion(message) && !WaviContinuation.isConditional(normalized)) {
@@ -1850,6 +2917,8 @@ public class MyHrChatService {
             if (kind != null && kind != WaviTools.WorkArea.ALL) return pendingWorkResponse(actor, kind, null, null, turn);
         }
         if (!isReviewer(actor)) return null;
+        // A question this single-subject path can't answer in full goes to the analytical tools instead.
+        if (analyticalQuestion(message) && !WaviContinuation.namesPerson(message)) return null;
         boolean pending = WaviContinuation.asksPending(normalized);
         WaviTools.WorkArea area = WaviContinuation.workArea(normalized);
         boolean hours = WaviContinuation.asksForHours(normalized) || (WaviContinuation.asksWorkDone(normalized)
@@ -2595,7 +3664,10 @@ public class MyHrChatService {
         if (ownTimesheets) {
             String named = WaviContinuation.timesheetStatusFilter(normalized);
             String status = named != null ? named : WaviContinuation.asksPending(normalized)
-                    ? WaviTools.TimesheetStatusFilter.SUBMITTED.name() : WaviTools.TimesheetStatusFilter.ANY.name();
+                    ? WaviTools.TimesheetStatusFilter.SUBMITTED.name()
+                    : mentionsSubmitted(tokens) && !tokens.contains("all") && !tokens.contains("every")
+                    ? WaviTools.TimesheetStatusFilter.EVER_SUBMITTED.name()
+                    : WaviTools.TimesheetStatusFilter.ANY.name();
             turn.answeredWith(WaviTools.LIST_MY_TIMESHEETS, ownListState(status, period));
             return myTimesheetListResponse(actor, status, period);
         }
@@ -3091,6 +4163,11 @@ public class MyHrChatService {
                     || !MyHrKnowledgeGrounding.isPolicyQuestion(message))) {
             return turn.routedBy(RouteStage.CONTINUATION, citationFollowUp(message, conversation, actor, turn));
         }
+        // The user's OWN timesheets: awaiting approval, the latest of the list just shown, who approved the latest.
+        // Before the reviewer-scope switch below: "which of my timesheets is waiting for approval?" after an own-timesheet
+        // answer is still the user's own records, never the reviewer-only queue.
+        MyHrChatResponse ownTimesheets = actor == null ? null : ownTimesheetIntentResponse(actor, turn, message);
+        if (ownTimesheets != null) return turn.routedBy(RouteStage.PRECISE, ownTimesheets);
         if (actor != null && turn.previousState != null && WaviClarification.requestsReviewScope(message)
                 && (WaviTools.GET_MY_TIMESHEETS.equals(turn.previousState.tool())
                     || WaviTools.LIST_MY_TIMESHEETS.equals(turn.previousState.tool()))) {
@@ -3098,7 +4175,24 @@ public class MyHrChatService {
                     Map.of("queue", "TIMESHEETS", "detail", "LIST"),
                     () -> reviewQueueItemsResponse(actor, WaviTools.ReviewQueue.TIMESHEETS));
         }
+        // "Which timesheets were approved more than seven days ago?": the decided timesheets by their recorded review
+        // date - answered when the question names whose, otherwise one explicit clarification that keeps the question.
+        MyHrChatResponse decided = actor == null ? null : pastDecisionQuestion(actor, turn, message);
+        if (decided != null) return turn.routedBy(RouteStage.PRECISE, decided);
+        // A complete directory question with its own group and manager: never a field of the person just discussed.
+        MyHrChatResponse directory = actor == null ? null : combinedDirectoryResponse(actor, turn, message);
+        if (directory != null) return turn.routedBy(RouteStage.PRECISE, directory);
+        // "Which employees have pending document requests?": the people, each with their requests' stages - never a
+        // count only, and never "which person do you mean?".
+        MyHrChatResponse requesters = actor == null ? null : documentRequestersResponse(actor, turn, message);
+        if (requesters != null) return turn.routedBy(RouteStage.PRECISE, requesters);
+        // "Did I submit a timesheet covering <day>, and did I enter any hours on it?": both parts, each answered.
+        MyHrChatResponse coverageAndDay = actor == null ? null : coverageAndDailyHoursResponse(actor, turn, message);
+        if (coverageAndDay != null) return turn.routedBy(RouteStage.PRECISE, coverageAndDay);
         if (actor != null && turn.previousState != null && turn.previousState.pending() != null) {
+            // A clarified past-decision question keeps its decision, age and period: never the pending queue.
+            MyHrChatResponse clarified = clarifiedPastDecision(actor, turn, message);
+            if (clarified != null) return turn.routedBy(RouteStage.CONTINUATION, clarified);
             String resolved = turn.previousState.pending().resolve(message);
             // An Employee can only mean their own record: "timesheet" answers "which one do you mean?" without "my".
             if (resolved == null && actor.role() == UserRole.EMPLOYEE && turn.previousState.pending().isSlotAnswer(message)) {
@@ -3136,12 +4230,28 @@ public class MyHrChatService {
         // ("why?", "which was submitted most recently?", "who submitted them?") and answer shapes the keyword routes
         // below would answer with the wrong type (a count for "who", the reviewer's own record for "my team's").
         // Follow-ups only, resolved against the verified state, in both modes (fresh questions wait for the router).
-        MyHrChatResponse framed = frameResponse(message, conversation, actor, turn, FramePhase.FOLLOW_UP);
+        // A reviewer's analytical question (a ranking, threshold, comparison, qualified status or two record
+        // subjects) is the router's to give to an analytical tool: no single-subject shortcut answers part of it.
+        // An Employee's analytical question about other people goes there too, where the tool refuses it by role; their
+        // own ("compare my hours") keeps the own-record routes.
+        // A question naming people ("compare Ravi Teja and Asha Rao hours") keeps the established per-person routes.
+        boolean analytical = actor != null && semanticRouting != null && broadRoutesDeferToRouter
+                && analyticalQuestion(message) && !WaviContinuation.namesPerson(message) && (isReviewer(actor)
+                || namesOtherPeople(message));
+        MyHrChatResponse framed = analytical ? null : frameResponse(message, conversation, actor, turn, FramePhase.FOLLOW_UP);
         if (framed != null) return turn.routedBy(RouteStage.FRAME, framed);
         // Two questions in one message ("what is my employee ID and who is my manager"): each half answered by its
         // own deterministic route, only when both halves have one; otherwise the message is read as one question.
-        MyHrChatResponse composite = actor == null ? null : compositeResponse(message, authenticatedUserId, actor, turn);
+        MyHrChatResponse composite = actor == null || analytical ? null
+                : compositeResponse(message, authenticatedUserId, actor, turn);
         if (composite != null) return turn.routedBy(RouteStage.DETERMINISTIC, composite);
+        // "Can I request an LCA?", "which document types are available?": the request form's own types and the
+        // user's eligibility, never how-to steps or a "can't verify" reply.
+        if (actor != null && WaviRequestableDocuments.typesQuestion(message)) {
+            turn.answeredWith(WaviTools.GET_REQUESTABLE_DOCUMENTS, Map.of());
+            return turn.routedBy(RouteStage.PRECISE, new MyHrChatResponse(requestableDocumentsReply(actor, message))
+                    .withActions(List.of(MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name())));
+        }
         // A navigation command in any phrasing ("bring up org settings for me"): the established page route, with
         // its role checks, answers the canonical form "open <target>".
         if (actor != null) {
@@ -3168,7 +4278,7 @@ public class MyHrChatService {
         if (self != null) return turn.routedBy(RouteStage.PRECISE, self);
         // An independent question (its own subject, no pronoun back) is never resolved against the previous answer.
         boolean independent = independentQuestion(message);
-        MyHrChatResponse referenced = actor == null ? null : referenceResponse(message, actor, turn);
+        MyHrChatResponse referenced = actor == null || analytical ? null : referenceResponse(message, actor, turn);
         if (referenced != null) return turn.routedBy(RouteStage.CONTINUATION, referenced);
         // A stamped prior tool result is server-side context, not text supplied by the browser. When semantic routing
         // is explicitly enabled, let that context resolve a continuation before broad deterministic classifiers can
@@ -3193,8 +4303,8 @@ public class MyHrChatService {
         MyHrChatResponse teamContinuation = tiered || actor == null ? null
                 : directReportContinuationResponse(message, conversation, actor, turn);
         if (teamContinuation != null) return turn.routedBy(RouteStage.CONTINUATION, teamContinuation);
-        MyHrChatResponse deterministic = deterministicResponse(message, authenticatedUserId, actor, true, turn,
-                RouteTier.PRECISE);
+        MyHrChatResponse deterministic = analytical ? null : deterministicResponse(message, authenticatedUserId, actor, true,
+                turn, RouteTier.PRECISE);
         if (!tiered && deterministic == null) {
             // Routing off: the question frame sits where it does after a declining router - after the precise routes,
             // before the broad ones - so a failing router answers exactly as routing off.
@@ -3322,6 +4432,19 @@ public class MyHrChatService {
             boolean noPolicyAnswer = grounded.knowledgeStatus() == MyHrKnowledgeStatus.NO_MATCHING_POLICY
                     || grounded.knowledgeStatus() == MyHrKnowledgeStatus.KNOWLEDGE_UNAVAILABLE;
             if (noPolicyAnswer && grounded.citations().isEmpty() && actor != null) {
+                // How Waypoint itself works ("can I edit an approved timesheet?") is product guidance, not company
+                // policy: with no policy that answers it, the verified workflow guidance does.
+                MyHrChatResponse workflow = workflowResponse(message, actor, turn);
+                if (workflow != null) return workflow;
+                // Operational readiness ("are we ready to run payroll?", "is the cutoff past?") is Payroll Readiness.
+                WaviTools.PayrollReadinessAsk readiness = isReviewer(actor) ? WaviDecisionRepair.readinessAsk(
+                        List.of(normalizeQuestion(message).split("[^a-z0-9]+"))) : null;
+                if (readiness != null) {
+                    log.info("{} request={} provider=none payroll-readiness-from-policy ask={}", PROVIDER_USED_MARKER,
+                            requestId(), readiness);
+                    return new MyHrChatResponse(payrollReadinessReply(actor, readiness, null))
+                            .withActions(List.of(MyHrConversationIntents.Page.PAYROLL_READINESS.name()));
+                }
                 if (payDate) return new MyHrChatResponse(payDateReply(actor, grounded.knowledgeStatus()),
                         grounded.knowledgeStatus(), List.of());
                 // Any other payroll question: the recorded payroll fact, not only "couldn't find it".
@@ -3831,7 +4954,16 @@ public class MyHrChatService {
                     ? WaviTools.ProfileField.FIRST_NAME : WaviTools.ProfileField.LAST_NAME);
         }
         String canonical = MyHrQuestionInterpreter.interpret(message, history);
-        MyHrQuestionInterpreter.UnsupportedField field = unsupportedFieldOf(canonical == null ? message : canonical);
+        // A rewrite into the whole-team list ("who reports to me") would drop a condition the question carries ("who
+        // joined my team recently", "without a manager"): only a plain people or direct-reports question may use it.
+        if (dropsPeopleCondition(canonical, message)) canonical = null;
+        // A ranking, comparison or aggregation is never answerable by a rewrite into a single-record question.
+        if (analyticalQuestion(message) && !WaviContinuation.namesPerson(message)) return null;
+        // The field the message itself names wins over a rewrite that dropped it ("what address is saved in my
+        // employee profile" must not become "what is my profile").
+        MyHrQuestionInterpreter.UnsupportedField field = unsupportedFieldOf(message);
+        if (field == null) field = ownFieldNamed(message);
+        if (field == null) field = unsupportedFieldOf(canonical == null ? message : canonical);
         if (field != null) return unsupportedFieldResponse(field, actor, turn);
         // "How many hours?" / "what's the total?" with no period, no owner and nothing earlier to continue: the
         // missing slot is asked for instead of handing an unanswerable question to a model.
@@ -3866,7 +4998,7 @@ public class MyHrChatService {
         // subject instead, through the same deterministic routes.
         String wording = canonical == null ? MyHrQuestionInterpreter.canonicalize(message) : canonical;
         String byRecord = MyHrQuestionInterpreter.recordQuestion(wording);
-        if (byRecord != null && !byRecord.equals(wording)) {
+        if (byRecord != null && !byRecord.equals(wording) && !dropsPeopleCondition(byRecord, message)) {
             MyHrChatResponse answer = deterministicResponse(byRecord, actor.userId(), actor, false, turn.restrictedChild());
             if (answer != null) {
                 log.info("{} provider=none interpreted=record-subject", PROVIDER_USED_MARKER);
@@ -3885,6 +5017,23 @@ public class MyHrChatService {
         // A question about the user's own record that no lookup answers never reaches a model, which has no access to
         // the record and could only guess.
         return MyHrQuestionInterpreter.isUnansweredOwnRecordQuestion(wording) ? unansweredOwnRecordResponse() : null;
+    }
+
+    /**
+     * Whether {@code rewrite} turns {@code message} into a plain whole-team or direct-reports list while the message
+     * itself carries a condition ("who joined my team recently", "without a manager"): that rewrite would answer
+     * with the unfiltered list, so it is not used.
+     */
+    private boolean dropsPeopleCondition(String rewrite, String message) {
+        // A romanized Telugu or Hindi question ("naaku evaru report chestaru?") is rewritten into English as a whole: its
+        // words are not English conditions the rewrite could drop.
+        if (rewrite == null || message == null || MyHrQuestionInterpreter.isRomanized(message)) return false;
+        String rewritten = normalizeQuestion(rewrite);
+        String original = normalizeQuestion(message);
+        boolean listRewrite = MyHrConversationIntents.isDirectReportsQuestion(rewritten)
+                || WaviContinuation.plainPeopleQuestion(rewritten);
+        return listRewrite && !MyHrConversationIntents.isDirectReportsQuestion(original)
+                && !WaviContinuation.plainPeopleQuestion(original);
     }
 
     /**
@@ -4067,8 +5216,11 @@ public class MyHrChatService {
      */
     String ownSensitiveFieldReply(VerifiedMyHrActor actor, MyHrQuestionInterpreter.UnsupportedField field, String message) {
         if (ownValueField(field) && message != null && !message.isBlank()) {
-            WaviQuestionFrame frame = WaviQuestionFrame.of(message);
-            if (WaviContinuation.namesThirdParty(message) || frame.has(WaviQuestionFrame.Concept.MANAGER)
+            WaviQuestionFrame frame = WaviQuestionFrame.of(WaviContinuation.withOwnRecordCompounds(message));
+            // A third-person reference ("his phone number", "that person's email") is never the user's own value,
+            // whether or not an earlier lookup found that person.
+            if (WaviContinuation.namesThirdParty(message) || WaviContinuation.refersToPerson(normalizeQuestion(message))
+                    || frame.has(WaviQuestionFrame.Concept.MANAGER)
                     || frame.has(WaviQuestionFrame.Concept.PEOPLE) || frame.scope() == WaviQuestionFrame.Scope.TEAM
                     || frame.scope() == WaviQuestionFrame.Scope.ORGANIZATION) {
                 return OWN_DETAILS_ONLY;
@@ -5102,6 +6254,9 @@ public class MyHrChatService {
     private WorkflowIntent classifyWorkflowIntent(String message) {
         String normalized = normalizeQuestion(message);
         if (MyHrKnowledgeGrounding.isGroupEligibilityQuestion(normalized)) return null;
+        // A question asking WHO did something ("who submitted the latest profile change request?") asks for a record,
+        // never for how-to steps.
+        if (normalized.startsWith("who ") || normalized.startsWith("whose ") || normalized.startsWith("whom ")) return null;
         // Where to find something in Waypoint is answered with its location, even when it mentions a
         // status; questions about a policy keep going to company-policy retrieval.
         WorkflowIntent location = POLICY_REFERENCE.matcher(normalized).find() ? null : classifyLocationIntent(normalized);
@@ -5197,7 +6352,10 @@ public class MyHrChatService {
                     + "Enter Timesheet until you submit it. If a timesheet was rejected, review the feedback, correct "
                     + "the hours and resubmit it. To correct hours you already submitted, enter the same dates again; "
                     + "Waypoint asks you to confirm the re-edit and requires a reason for change and the approved "
-                    + "changed timesheet.";
+                    + "changed timesheet. Approved hours are read-only and can't be edited directly: open the approved "
+                    + "period (or choose its dates in Enter Timesheet), choose Request correction and then Confirm "
+                    + "correction, enter the corrected hours with a Reason for change (required), and choose Submit "
+                    + "correction for review. A correction can't be saved as a draft; it goes for review.";
             case TIMESHEET_REVIEW -> employee
                     ? "Employees don't review timesheets. Your reporting manager reviews the timesheets you submit, and "
                     + "Submitted Timesheets on Timesheets shows the status of each one."
@@ -5985,8 +7143,12 @@ public class MyHrChatService {
                 || WaviContinuation.refersToPerson(normalized) || WaviContinuation.namesOtherOrganization(normalized);
 
         // The user's own reporting manager: one part of the name, or why that person is the manager.
+        // Only about the manager themselves: "why hasn't my manager approved my timesheet?" is about the timesheet.
+        boolean recordSubject = frame.has(WaviQuestionFrame.Concept.TIMESHEET) || frame.has(WaviQuestionFrame.Concept.HOURS)
+                || frame.has(WaviQuestionFrame.Concept.REQUEST) || frame.has(WaviQuestionFrame.Concept.DOCUMENT_REQUEST)
+                || frame.has(WaviQuestionFrame.Concept.PROFILE_CHANGE);
         if (frame.has(WaviQuestionFrame.Concept.MANAGER) && ownScope && !frame.has(WaviQuestionFrame.Concept.PEOPLE)
-                && WaviContinuation.hasFirstPerson(normalized)) {
+                && WaviContinuation.hasFirstPerson(normalized) && !recordSubject && !analyticalQuestion(message)) {
             if (frame.namePart() == WaviQuestionFrame.NamePart.FIRST || frame.namePart() == WaviQuestionFrame.NamePart.LAST) {
                 return managerAnswer(actor, turn, frame.namePart() == WaviQuestionFrame.NamePart.FIRST
                         ? ProfileQuestion.REPORTING_MANAGER_FIRST_NAME : ProfileQuestion.REPORTING_MANAGER_LAST_NAME, null);
@@ -6001,7 +7163,11 @@ public class MyHrChatService {
         }
         // "Why is my timesheet still pending?": what Waypoint records about it, never an invented reason.
         // Only a wait (pending, still, not yet ...): a rejection's reason keeps its established answer with the comment.
-        boolean waitingOnReview = frame.selection() == WaviQuestionFrame.Selection.PENDING
+        // A negated approval ("hasn't approved", "not approved yet") is a wait too.
+        boolean notApproved = (tokens.contains("approved") || tokens.contains("approve"))
+                && tokens.stream().anyMatch(java.util.Set.of("hasn", "hasnt", "haven", "havent", "didn", "didnt", "isn", "isnt",
+                "not", "wasn")::contains);
+        boolean waitingOnReview = frame.selection() == WaviQuestionFrame.Selection.PENDING || notApproved
                 || tokens.contains("still") || tokens.contains("yet") || tokens.contains("stuck");
         if (frame.answer() == WaviQuestionFrame.AnswerType.REASON && frame.has(WaviQuestionFrame.Concept.TIMESHEET)
                 && waitingOnReview && frame.selection() != WaviQuestionFrame.Selection.REJECTED
@@ -6508,7 +7674,7 @@ public class MyHrChatService {
         boolean afterPeople = WaviTools.GET_DIRECT_REPORTS.equals(previous.tool())
                 || WaviTools.GET_TEAM_MEMBER.equals(previous.tool());
         if (afterPeople && isReviewer(actor) && WaviContinuation.words(normalized) <= 12) {
-            Integer ordinal = WaviContinuation.ordinal(normalized);
+            Integer ordinal = contextOrdinal(message, normalized);
             if (ordinal == null && WaviTools.GET_TEAM_MEMBER.equals(previous.tool())
                     && WaviContinuation.dependsOnContext(normalized) && previous.arguments().get("ordinal") instanceof Number n) {
                 if (!WaviQuestionFrame.of(message).independent()) {
@@ -6702,7 +7868,7 @@ public class MyHrChatService {
         WaviDialogueStore.State previous = turn.previousState;
         boolean afterPeople = previous != null && (WaviTools.GET_DIRECT_REPORTS.equals(previous.tool())
                 || WaviTools.GET_TEAM_MEMBER.equals(previous.tool()));
-        Integer ordinal = WaviContinuation.ordinal(normalized);
+        Integer ordinal = contextOrdinal(message, normalized);
         if (ordinal != null && (afterPeople || tokens.stream().anyMatch(WaviContinuation.PERSON_NOUNS::contains))) {
             return teamMemberResponse(actor, teamFieldIn(message), ordinal, null, turn, false);
         }
@@ -6787,6 +7953,240 @@ public class MyHrChatService {
         for (Object[] row : rows.subList(0, shown)) reply.append("\n- ").append(row[1]);
         if (rows.size() > shown) reply.append("\n...and ").append(rows.size() - shown).append(" more.");
         return new MyHrChatResponse(reply.toString()).withActions(List.of(page));
+    }
+
+    // === A pending clarification of a past-decision question ("which timesheets were approved more than 7 days ago?") ==
+
+    private enum ClarifiedScope { REVIEW, OWN, UNCLEAR }
+
+    private static final java.util.Set<String> REVIEW_SCOPE_WORDS = java.util.Set.of("review", "reviews", "assigned",
+            "team", "teams", "reports", "reportees", "organization", "organisation", "company", "everyone", "others",
+            "employees", "staff", "direct");
+    private static final java.util.Set<String> OWN_SCOPE_WORDS = java.util.Set.of("own", "mine", "myself");
+    /** Words a short reply may use without choosing a scope ("yes", "the approved ones", "last month"). */
+    private static final java.util.Set<String> SCOPE_REPLY_WORDS = java.util.Set.of("yes", "yeah", "yep", "no", "nope",
+            "ok", "okay", "sure", "the", "a", "my", "i", "me", "mean", "meant", "please", "ones", "one", "those", "them",
+            "for", "of", "in", "from", "s", "timesheet", "timesheets", "time", "sheet", "sheets", "submission",
+            "submissions", "approved", "rejected", "reviewed", "approval", "approvals", "last", "this", "previous",
+            "past", "month", "week", "year", "quarter", "today", "yesterday", "all", "people", "members", "by", "to",
+            "and", "that", "were", "are", "is", "under", "who", "report");
+
+    /** The decision a question asks about in the past tense: APPROVED, REJECTED, ANY; null for anything else. */
+    private static String pastTimesheetDecision(List<String> tokens) {
+        if (tokens.contains("how") && !tokens.contains("many")) return null;
+        if (WaviDecisionRepair.currentQueueAgeQuestion(tokens)) return null;
+        boolean did = tokens.contains("did");
+        if (tokens.contains("approved") || (did && tokens.contains("approve"))) return "APPROVED";
+        if (tokens.contains("rejected") || (did && tokens.contains("reject"))) return "REJECTED";
+        if (tokens.contains("reviewed") || tokens.contains("processed") || tokens.contains("decided")
+                || (did && tokens.contains("review"))) return "ANY";
+        return null;
+    }
+
+    /** Past-decision analytics no tool answers ("how long did approvals take", "average turnaround"). */
+    private static final java.util.Set<String> PAST_DECISION_ANALYTICS = java.util.Set.of("average", "took", "take",
+            "turnaround", "duration", "durations", "long", "longest", "fastest", "slowest", "median", "rate");
+
+    /** "more than 7 days", "at least two weeks" (WaviDecisionRepair.pendingAge), and "over / more than a week". */
+    static WaviDecisionRepair.Age decisionAge(List<String> tokens) {
+        WaviDecisionRepair.Age age = WaviDecisionRepair.pendingAge(tokens);
+        if (age != null) return age;
+        for (int i = 0; i + 2 < tokens.size(); i++) {
+            boolean over = tokens.get(i).equals("over") || (tokens.get(i).equals("than") && i > 0
+                    && List.of("more", "longer", "older").contains(tokens.get(i - 1)));
+            boolean atLeast = tokens.get(i).equals("least") && i > 0 && tokens.get(i - 1).equals("at");
+            if ((over || atLeast) && tokens.get(i + 1).equals("a")) {
+                String unit = tokens.get(i + 2);
+                if (unit.equals("week")) return new WaviDecisionRepair.Age(7, atLeast);
+                if (unit.equals("day")) return new WaviDecisionRepair.Age(1, atLeast);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * A first-turn question about timesheets already decided, with an age condition on the decision ("approved more
+     * than seven days ago", "did I approve over a week ago"). Submission-age, pending-age, work-period and duration
+     * questions are not this and keep their own routes. Null: not this question.
+     */
+    private MyHrChatResponse pastDecisionQuestion(VerifiedMyHrActor actor, Turn turn, String message) {
+        List<String> tokens = clarifyTokens(message);
+        String decision = pastTimesheetDecision(tokens);
+        if (decision == null || tokens.size() > 25) return null;
+        if (tokens.stream().noneMatch(t -> t.startsWith("timesheet") || t.startsWith("submission"))) return null;
+        if (tokens.contains("submitted") || tokens.contains("how") || tokens.stream().anyMatch(PAST_DECISION_ANALYTICS::contains)) {
+            return null;
+        }
+        WaviDecisionRepair.Age age = decisionAge(tokens);
+        if (age == null) return null;
+        // "did I approve", "I rejected": the reviewer's own decisions, within their review scope.
+        boolean byMe = tokens.contains("i") && (tokens.contains("did") || tokens.contains("approved")
+                || tokens.contains("rejected") || tokens.contains("reviewed")) && !tokens.contains("my");
+        boolean review = byMe || tokens.stream().anyMatch(REVIEW_SCOPE_WORDS::contains)
+                || tokens.contains("all") || tokens.contains("anyone");
+        boolean own = !review && (tokens.contains("my") || tokens.stream().anyMatch(OWN_SCOPE_WORDS::contains));
+        if (actor.role() == UserRole.EMPLOYEE && !review) own = true;
+        log.info("{} request={} provider=none past-decision decision={} review={} own={} byMe={}", PROVIDER_USED_MARKER,
+                requestId(), decision, review, own, byMe);
+        if (!review && !own) {
+            // Genuinely ambiguous for a reviewer: an explicit pending clarification that keeps the question.
+            turn.answeredWith(WaviTools.CLARIFY, Map.of("topic", WaviTools.ClarificationTopic.TIMESHEETS.name()));
+            return new MyHrChatResponse(scopeQuestion(actor, decidedCondition(decision, age, null)));
+        }
+        turn.answeredWith(WaviTools.GET_MY_REVIEW_HISTORY, Map.of("queue", "TIMESHEETS", "decision", decision));
+        return decidedTimesheetsResponse(actor, decision, age, null, own, byMe);
+    }
+
+    private static String scopeQuestion(VerifiedMyHrActor actor, String condition) {
+        return "For timesheets" + condition + ": do you mean your own timesheets, or "
+                + (actor.role() == UserRole.HR ? "your direct reports' timesheets that you review"
+                : "timesheets in your organization") + "?";
+    }
+
+    private static List<String> clarifyTokens(String text) {
+        return java.util.Arrays.stream(MyHrQuestionInterpreter.canonicalize(text == null ? "" : text)
+                .toLowerCase(Locale.ROOT).split("[^a-z0-9]+")).filter(token -> !token.isBlank()).toList();
+    }
+
+    /** Which records the reply selects, or null when it is not an answer to the clarification (a new question). */
+    private static ClarifiedScope clarifiedScope(List<String> reply) {
+        if (reply.isEmpty() || reply.size() > 10) return null;
+        boolean review = reply.stream().anyMatch(REVIEW_SCOPE_WORDS::contains);
+        boolean own = reply.stream().anyMatch(OWN_SCOPE_WORDS::contains);
+        java.util.Set<String> known = new java.util.HashSet<>(SCOPE_REPLY_WORDS);
+        known.addAll(REVIEW_SCOPE_WORDS);
+        known.addAll(OWN_SCOPE_WORDS);
+        if (!known.containsAll(reply)) return null;
+        if (review && own) return ClarifiedScope.UNCLEAR;
+        if (review) return ClarifiedScope.REVIEW;
+        // "My own", "mine", "my timesheets": the user's own records.
+        if (own || (reply.contains("my") && reply.stream().anyMatch(t -> t.startsWith("timesheet") || t.equals("sheets")))) {
+            return ClarifiedScope.OWN;
+        }
+        return ClarifiedScope.UNCLEAR;
+    }
+
+    /**
+     * The reply to a clarification of a past-decision timesheet question: the ORIGINAL question (its decision, age or
+     * period) answered in the scope the reply chooses, with the role's scope and permissions checked now from the
+     * verified actor - the remembered question never grants anything. An unclear reply re-asks once, keeping the
+     * original; a second unclear reply explains and ends the clarification. Null: not this case (a new question).
+     */
+    private MyHrChatResponse clarifiedPastDecision(VerifiedMyHrActor actor, Turn turn, String message) {
+        WaviClarification pending = turn.previousState.pending();
+        List<String> original = clarifyTokens(pending.question());
+        String decision = pastTimesheetDecision(original);
+        boolean timesheets = original.stream().anyMatch(t -> t.startsWith("timesheet") || t.startsWith("submission"))
+                || "timesheets".equals(pending.subject());
+        if (decision == null || !timesheets || decisionAge(original) == null) return null;
+        ClarifiedScope scope = clarifiedScope(clarifyTokens(message));
+        if (scope == null) return null;
+        LocalDate today = LocalDate.now(clock);
+        WaviDecisionRepair.Age age = decisionAge(original);
+        MyHrConversationIntents.TimesheetRange period = MyHrConversationIntents.periodIn(normalizeQuestion(message), today);
+        if (period == null) period = MyHrConversationIntents.periodIn(normalizeQuestion(pending.question()), today);
+        Map<String, Object> remembered = turn.previousState.arguments() == null ? Map.of() : turn.previousState.arguments();
+        if (period == null && remembered.get("from") instanceof String from && remembered.get("to") instanceof String to) {
+            period = new MyHrConversationIntents.TimesheetRange(LocalDate.parse(from), LocalDate.parse(to),
+                    String.valueOf(remembered.getOrDefault("periodLabel", "that period")), false,
+                    MyHrConversationIntents.TimesheetRange.Unit.SPAN);
+        }
+        // An Employee has only their own records: any answer to the clarification means them.
+        if (actor.role() == UserRole.EMPLOYEE && scope == ClarifiedScope.UNCLEAR) scope = ClarifiedScope.OWN;
+        log.info("{} request={} provider=none clarified-past-decision decision={} scope={} age={} period={}",
+                PROVIDER_USED_MARKER, requestId(), decision, scope, age != null, period != null);
+        if (scope == ClarifiedScope.UNCLEAR) {
+            String condition = decidedCondition(decision, age, period);
+            if (remembered.containsKey("attempt")) {
+                turn.answeredWith(WaviDialogueStore.NO_STATE, Map.of());
+                return new MyHrChatResponse("I still can't tell which timesheets you mean, so I haven't looked anything up. "
+                        + "Ask again naming them, for example \"which of my own timesheets were" + condition
+                        + "?\" or \"which timesheets I review were" + condition + "?\"");
+            }
+            Map<String, Object> again = new java.util.LinkedHashMap<>();
+            again.put("topic", WaviTools.ClarificationTopic.TIMESHEETS.name());
+            again.put("attempt", "1");
+            if (period != null) {
+                again.put("from", period.from().toString());
+                again.put("to", period.to().toString());
+                again.put("periodLabel", period.label());
+            }
+            turn.answeredWith(WaviTools.CLARIFY, again);
+            return new MyHrChatResponse(scopeQuestion(actor, condition));
+        }
+        turn.answeredWith(WaviTools.GET_MY_REVIEW_HISTORY, Map.of("queue", "TIMESHEETS", "decision", decision));
+        return decidedTimesheetsResponse(actor, decision, age, period, scope == ClarifiedScope.OWN, false);
+    }
+
+    private static String decidedCondition(String decision, WaviDecisionRepair.Age age,
+                                           MyHrConversationIntents.TimesheetRange period) {
+        String verb = "APPROVED".equals(decision) ? "approved" : "REJECTED".equals(decision) ? "rejected" : "reviewed";
+        return " " + verb + (age == null ? "" : (age.inclusive() ? " at least " : " more than ") + age.days()
+                + (age.days() == 1 ? " day" : " days") + " ago") + (period == null ? "" : " in " + period.label());
+    }
+
+    /**
+     * Timesheets already decided (approved, rejected or either), by their recorded review date: the user's own, or those
+     * in the reviewer's scope - HR their active direct reports' timesheets assigned to them, a Company Admin their
+     * organization's. Never the pending queue: a record without a review date is left out and said.
+     */
+    MyHrChatResponse decidedTimesheetsResponse(VerifiedMyHrActor actor, String decision, WaviDecisionRepair.Age age,
+                                               MyHrConversationIntents.TimesheetRange period, boolean own,
+                                               boolean decidedByMe) {
+        String page = MyHrConversationIntents.Page.TIMESHEETS.name();
+        if (!own && !isReviewer(actor)) {
+            return new MyHrChatResponse("Only HR and Company Admin accounts can see timesheets reviewed for other people. "
+                    + "I can show your own timesheets instead.").withActions(List.of(page));
+        }
+        boolean hr = actor.role() == UserRole.HR;
+        java.util.Set<String> reports = !own && hr ? activeDirectReportIds(actor) : null;
+        LocalDate today = LocalDate.now(clock);
+        List<Object[]> rows = new ArrayList<>();
+        int undated = 0;
+        List<com.waypoint.dto.myhr.TimesheetResponse> visible = timesheetService.listForUser(actor.userId());
+        for (com.waypoint.dto.myhr.TimesheetResponse timesheet : visible == null
+                ? List.<com.waypoint.dto.myhr.TimesheetResponse>of() : visible) {
+            if (timesheet == null || timesheet.status() == null || !decisionMatches(timesheet.status().name(), decision)) continue;
+            boolean mine = actor.userId().equals(timesheet.employeeUserId());
+            if (own != mine) continue;
+            if (decidedByMe && !actor.userId().equals(timesheet.reviewedByUserId())) continue;
+            if (reports != null && (!actor.userId().equals(timesheet.reportingManagerUserId())
+                    || !reports.contains(timesheet.employeeUserId()))) continue;
+            if (timesheet.reviewedAt() == null) {
+                undated++;
+                continue;
+            }
+            LocalDate reviewed = timesheet.reviewedAt().toLocalDate();
+            if (age != null) {
+                LocalDate bound = today.minusDays(age.days());
+                if (age.inclusive() ? reviewed.isAfter(bound) : !reviewed.isBefore(bound)) continue;
+            }
+            if (period != null && (reviewed.isBefore(period.from()) || reviewed.isAfter(period.to()))) continue;
+            rows.add(new Object[]{timesheet.reviewedAt(), (own ? "" : displayName(timesheet.employeeName()) + " - ")
+                    + periodText(timesheet.periodStartDate(), timesheet.periodEndDate()) + ", "
+                    + timesheet.status().name().toLowerCase(Locale.ROOT) + " on " + formatDay(reviewed)});
+        }
+        rows.sort((a, b) -> ((LocalDateTime) b[0]).compareTo((LocalDateTime) a[0]));
+        String condition = decidedCondition(decision, age, period);
+        if (decidedByMe) {
+            int space = condition.indexOf(' ', 1);
+            condition = space < 0 ? condition + " by you" : condition.substring(0, space) + " by you" + condition.substring(space);
+        }
+        String whose = own ? "of your own timesheets" : plural(Math.max(rows.size(), 2), "timesheet")
+                + (hr ? " from your direct reports" : " in your organization");
+        String note = undated == 0 ? "" : "\n" + undated + " matching " + plural(undated, "timesheet")
+                + (undated == 1 ? " has" : " have") + " no recorded review date, so "
+                + (undated == 1 ? "it isn't" : "they aren't") + " included.";
+        if (rows.isEmpty()) {
+            return new MyHrChatResponse((own ? "None " : "No ") + whose + " were" + condition + "." + note).withActions(List.of(page));
+        }
+        int shown = Math.min(rows.size(), MAX_LISTED_REVIEW_ITEMS);
+        if (!own && rows.size() == 1) whose = "timesheet" + (hr ? " from your direct reports" : " in your organization");
+        StringBuilder reply = new StringBuilder().append(rows.size()).append(" ").append(whose)
+                .append(rows.size() == 1 ? " was" : " were").append(condition).append(", most recent first:");
+        for (Object[] row : rows.subList(0, shown)) reply.append("\n- ").append(row[1]);
+        if (rows.size() > shown) reply.append("\n...and ").append(rows.size() - shown).append(" more.");
+        return new MyHrChatResponse(reply.append(note).toString()).withActions(List.of(page));
     }
 
     private static boolean decisionMatches(String status, String decision) {
@@ -6934,6 +8334,13 @@ public class MyHrChatService {
     MyHrChatResponse teamMemberResponse(VerifiedMyHrActor actor, String field, Integer ordinal, String message, Turn turn,
                                         boolean onlyIfNamed) {
         if (!isReviewer(actor)) return new MyHrChatResponse(OTHER_PERSON_REPLY);
+        String asked = REQUEST_QUESTION.get();
+        if (asked != null && WaviDecisionRepair.asksWhoReportsTo(asked)) {
+            log.info("{} request={} provider=none reporting-direction=reports-of-named-person", PROVIDER_USED_MARKER, requestId());
+            turn.answeredWith(WaviTools.FIND_PEOPLE, Map.of("filter", WaviTools.PeopleFilter.REPORTS_TO.name()));
+            return new MyHrChatResponse(findPeopleReply(actor, WaviTools.PeopleFilter.REPORTS_TO, null, asked))
+                    .withActions(List.of(MyHrConversationIntents.Page.EMPLOYEES.name()));
+        }
         List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people = teamScope(actor);
         com.waypoint.dto.myhr.EmployeeSummaryResponse person = null;
         int index = -1;
@@ -7249,7 +8656,10 @@ public class MyHrChatService {
         String filter = status;
         if (filter == null || WaviTools.TimesheetStatusFilter.ANY.name().equals(filter)) {
             String named = WaviContinuation.timesheetStatusFilter(normalized);
-            filter = named == null ? WaviTools.TimesheetStatusFilter.ANY.name() : named;
+            List<String> words = List.of(normalized.split("[^a-z]+"));
+            filter = named != null ? named : !mentionsSubmitted(words) ? WaviTools.TimesheetStatusFilter.ANY.name()
+                    : words.contains("all") || words.contains("every") || words.contains("ever")
+                    ? WaviTools.TimesheetStatusFilter.EVER_SUBMITTED.name() : WaviTools.TimesheetStatusFilter.SUBMITTED.name();
         }
         return new WaviTeamTimesheetQuery(filter, range, hours, ordinal);
     }
@@ -7451,7 +8861,14 @@ public class MyHrChatService {
         if (filter.equals("NEEDS_ACTION")) {
             return status == com.waypoint.enums.TimesheetStatus.DRAFT || status == com.waypoint.enums.TimesheetStatus.REJECTED;
         }
+        // Ever submitted: every timesheet that left draft, whatever its review status now. A draft never is.
+        if (filter.equals("EVER_SUBMITTED")) return status != com.waypoint.enums.TimesheetStatus.DRAFT;
         return status.name().equals(filter);
+    }
+
+    /** "Submitted" as a status word ("my submitted timesheets", "submissions"), not the verb of a question. */
+    private static boolean mentionsSubmitted(List<String> tokens) {
+        return tokens.contains("submitted") || tokens.contains("submissions");
     }
 
     private static String statusWord(String filter) {
@@ -7459,6 +8876,7 @@ public class MyHrChatService {
             case "NEEDS_ACTION" -> "action-needed ";
             case "DRAFT" -> "draft ";
             case "SUBMITTED" -> "submitted (awaiting approval) ";
+            case "EVER_SUBMITTED" -> "submitted ";
             case "APPROVED" -> "approved ";
             case "REJECTED" -> "rejected ";
             default -> "";
@@ -7711,6 +9129,18 @@ public class MyHrChatService {
         int shown = Math.min(own.size(), MAX_LISTED_REVIEW_ITEMS);
         StringBuilder reply = new StringBuilder("Your ").append(statusWord(status)).append("timesheets").append(covering)
                 .append(" (").append(own.size()).append("):");
+        if (WaviTools.TimesheetStatusFilter.EVER_SUBMITTED.name().equals(status)) {
+            Map<com.waypoint.enums.TimesheetStatus, Long> byStatus = new java.util.EnumMap<>(com.waypoint.enums.TimesheetStatus.class);
+            own.forEach(timesheet -> byStatus.merge(timesheet.status(), 1L, Long::sum));
+            List<String> parts = new ArrayList<>();
+            byStatus.forEach((value, count) -> parts.add(count + " " + switch (value) {
+                case SUBMITTED -> "awaiting approval";
+                case APPROVED -> "approved";
+                case REJECTED -> "rejected (to correct and resubmit)";
+                case DRAFT -> "draft";
+            }));
+            reply.append(" ").append(String.join(", ", parts)).append(". Drafts aren't included.");
+        }
         // A period list may hold several submissions for the same dates (a resubmission is its own record): each
         // stays its own line, with its submission time and a "submission k of n" marker, never merged.
         boolean timeNeeded = range != null;
@@ -7909,9 +9339,25 @@ public class MyHrChatService {
         String noun = collected.noun();
         String page = collected.page();
         String scope = hr ? "waiting for your review" : "waiting for review in your organization";
+        // The question's period or age condition: applied to timesheets and said; other queues can't apply one.
+        QueueFilter filter = queueFilter(REQUEST_QUESTION.get());
+        if (filter != null) {
+            if (queue == WaviTools.ReviewQueue.TIMESHEETS) {
+                scope = scope + filter.label();
+            } else {
+                return new MyHrChatResponse("I can't filter " + collected.noun() + "s by date in chat: " + (items.isEmpty()
+                        ? "none are " + scope + " right now." : items.size() + " " + plural(items.size(), collected.noun())
+                        + (items.size() == 1 ? " is " : " are ") + scope + " in total, whatever their date.")
+                        + " Open the page below to see their dates.").withActions(List.of(page));
+            }
+        }
+        // A Company Admin approves documents HR has submitted; a request HR is still preparing is not waiting for them,
+        // but is said, so the two stages are never silently merged or dropped.
+        String preparing = !hr && queue == WaviTools.ReviewQueue.DOCUMENT_REQUESTS ? preparingByHrNote(actor, person) : "";
         if (items.isEmpty()) {
             return new MyHrChatResponse("No " + noun + "s " + (person == null ? "" : "from "
-                    + displayName(person.person().name()) + " ") + "are " + scope + " right now.").withActions(List.of(page));
+                    + displayName(person.person().name()) + " ") + "are " + scope + " right now." + preparing)
+                    .withActions(List.of(page));
         }
         long people = items.stream().map(item -> item[0]).distinct().count();
         int shown = Math.min(items.size(), MAX_LISTED_REVIEW_ITEMS);
@@ -7932,8 +9378,79 @@ public class MyHrChatService {
                     .append(" of ").append(count).append(" with these details]");
         }
         if (items.size() > shown) reply.append("\n...and ").append(items.size() - shown).append(" more.");
-        reply.append("\nOpen the page below to review them.");
+        reply.append("\nOpen the page below to review them.").append(preparing);
         return new MyHrChatResponse(reply.toString()).withActions(List.of(page));
+    }
+
+    /**
+     * A timesheet-queue condition the question states: a period (by work period overlap, or by submission date when the
+     * question says "submitted in/during/last/this ...") and/or a minimum age ("awaiting review for more than 7 days").
+     */
+    private record QueueFilter(LocalDate from, LocalDate to, boolean bySubmission, Integer olderThanDays, String label,
+                               boolean aboutTimesheets, boolean inclusive) {
+        boolean keeps(com.waypoint.dto.myhr.TimesheetResponse timesheet, LocalDate today) {
+            // A period applies only to a question about timesheets; an age condition always does.
+            if (from != null && aboutTimesheets) {
+                if (bySubmission) {
+                    LocalDate submitted = timesheet.submittedAt() == null ? null : timesheet.submittedAt().toLocalDate();
+                    if (submitted == null || submitted.isBefore(from) || submitted.isAfter(to)) return false;
+                } else if (timesheet.periodStartDate() == null || timesheet.periodEndDate() == null
+                        || timesheet.periodEndDate().isBefore(from) || timesheet.periodStartDate().isAfter(to)) {
+                    return false;
+                }
+            }
+            if (olderThanDays != null) {
+                LocalDate submitted = timesheet.submittedAt() == null ? null : timesheet.submittedAt().toLocalDate();
+                // "More than 7 days": submitted before today-7; "at least 7 days": on or before today-7.
+                LocalDate bound = today.minusDays(olderThanDays);
+                return submitted != null && (inclusive ? !submitted.isAfter(bound) : submitted.isBefore(bound));
+            }
+            return true;
+        }
+    }
+
+    private QueueFilter queueFilter(String message) {
+        if (message == null || message.isBlank()) return null;
+        String normalized = normalizeQuestion(message);
+        List<String> tokens = List.of(normalized.split("[^a-z0-9]+"));
+        // The same age rule the router repair uses (WaviDecisionRepair.pendingAge).
+        WaviDecisionRepair.Age age = WaviDecisionRepair.pendingAge(tokens);
+        Integer olderThan = age == null ? null : age.days();
+        boolean inclusive = age != null && age.inclusive();
+        MyHrConversationIntents.TimesheetRange period = MyHrConversationIntents.periodIn(
+                WaviContinuation.withoutQuantityInterrogative(normalized), LocalDate.now(clock));
+        // Only timesheets carry work periods, so only a timesheet question is filtered by one; "what needs my approval
+        // today?" asks what is waiting now, not for items dated today.
+        boolean aboutTimesheets = WaviQuestionFrame.of(message).has(WaviQuestionFrame.Concept.TIMESHEET)
+                || tokens.contains("submissions");
+        boolean justNow = period != null && period.from().equals(period.to()) && period.from().equals(LocalDate.now(clock));
+        if (justNow) period = null;
+        if (period == null && olderThan == null) return null;
+        boolean bySubmission = period != null && (normalized.contains("submitted in") || normalized.contains("submitted during")
+                || normalized.contains("submitted last") || normalized.contains("submitted this")
+                || normalized.contains("submitted on") || normalized.contains("submitted between"));
+        String label = (period == null || !aboutTimesheets ? "" : bySubmission ? ", submitted " + period.label()
+                : ", with a work period overlapping " + period.label())
+                + (olderThan == null ? "" : ", submitted " + (inclusive ? "at least " : "more than ") + olderThan
+                + (olderThan == 1 ? " day" : " days") + " ago");
+        log.info("{} provider=none queue-filter period={} bySubmission={} olderThanDays={}", PROVIDER_USED_MARKER,
+                period != null, bySubmission, olderThan);
+        return new QueueFilter(period == null ? null : period.from(), period == null ? null : period.to(), bySubmission,
+                olderThan, label, aboutTimesheets, inclusive);
+    }
+
+    /** " N document requests are still being prepared by HR ..." for a Company Admin's organization; "" when none. */
+    private String preparingByHrNote(VerifiedMyHrActor actor, ScopedPerson person) {
+        List<com.waypoint.dto.myhr.DocumentRequestResponse> visible = documentRequestService == null ? List.of()
+                : documentRequestService.list(actor.userId());
+        long preparing = (visible == null ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible).stream()
+                .filter(request -> request != null && request.status() == DocumentRequestStatus.PENDING)
+                .filter(request -> person == null || person.person().userId().equals(request.requestedByUserId())
+                        || person.person().userId().equals(request.requestedForUserId()))
+                .count();
+        if (preparing == 0) return "";
+        return "\n" + preparing + " " + plural((int) preparing, "document request") + (preparing == 1 ? " is" : " are")
+                + " still being prepared by HR and " + (preparing == 1 ? "isn't" : "aren't") + " waiting for your approval.";
     }
 
     private static String reviewQueueOutsideRoleReply(WaviTools.ReviewQueue queue) {
@@ -8061,6 +9578,8 @@ public class MyHrChatService {
         if (actor.role() == UserRole.COMPANY_ADMIN) return new MyHrChatResponse(ADMIN_NO_OWN_TIMESHEET_STATUS);
         List<String> actions = List.of(MyHrConversationIntents.Page.TIMESHEETS.name());
         List<com.waypoint.dto.myhr.TimesheetResponse> own = ownRecords(actor, range, true);
+        String askedQuestion = REQUEST_QUESTION.get();
+        if (askedQuestion != null && clarifyTokens(askedQuestion).contains("draft")) return ownDraftReasonResponse(actor, own, range);
         if (range == null) {
             List<com.waypoint.dto.myhr.TimesheetResponse> waiting = own.stream()
                     .filter(timesheet -> timesheet.status() == TimesheetStatus.SUBMITTED).toList();
@@ -8158,6 +9677,7 @@ public class MyHrChatService {
                 noun = "timesheet";
                 page = MyHrConversationIntents.Page.TIMESHEETS.name();
                 java.util.Set<String> reports = hr ? activeDirectReportIds(actor) : null;
+                QueueFilter filter = queueFilter(REQUEST_QUESTION.get());
                 List<com.waypoint.dto.myhr.TimesheetResponse> visible = timesheetService.listForUser(actor.userId());
                 for (com.waypoint.dto.myhr.TimesheetResponse timesheet : visible == null
                         ? List.<com.waypoint.dto.myhr.TimesheetResponse>of() : visible) {
@@ -8166,6 +9686,7 @@ public class MyHrChatService {
                     if (hr && (!actor.userId().equals(timesheet.reportingManagerUserId())
                             || !reports.contains(timesheet.employeeUserId()))) continue;
                     if (onlyUserId != null && !onlyUserId.equals(timesheet.employeeUserId())) continue;
+                    if (filter != null && !filter.keeps(timesheet, LocalDate.now(clock))) continue;
                     // Each submission is its own record: the submission time tells same-period submissions apart.
                     items.add(new String[]{personKey(timesheet.employeeUserId(), timesheet.employeeName()),
                             displayName(timesheet.employeeName()) + " - " + periodText(timesheet.periodStartDate(),
@@ -8199,10 +9720,15 @@ public class MyHrChatService {
                 for (com.waypoint.dto.myhr.DocumentRequestResponse request : visible == null
                         ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
                     if (request == null) continue;
-                    boolean waiting = hr ? request.status() == DocumentRequestStatus.PENDING
-                            && actor.userId().equals(request.requestedForUserId())
-                            : request.status() == DocumentRequestStatus.PENDING
-                            || request.status() == DocumentRequestStatus.SUBMITTED;
+                    // The same stages the pending-work summary counts (DocumentRequestService.queueSummary and
+                    // DocumentRequestReminderRules): HR - assigned requests to fulfil (PENDING) and I-983s to review
+                    // (SUBMITTED); Company Admin - a non-I-983 request in SUBMITTED, awaiting their approval. A request
+                    // HR is still preparing (PENDING) is not waiting for the Company Admin.
+                    boolean i983 = request.documentType() == com.waypoint.enums.RequestedDocumentType.I983;
+                    boolean waiting = hr ? actor.userId().equals(request.requestedForUserId())
+                            && (request.status() == DocumentRequestStatus.PENDING
+                                || (i983 && request.status() == DocumentRequestStatus.SUBMITTED))
+                            : request.status() == DocumentRequestStatus.SUBMITTED && !i983;
                     if (!waiting) continue;
                     if (onlyUserId != null && !onlyUserId.equals(request.requestedByUserId())
                             && !onlyUserId.equals(request.requestedForUserId())) continue;
@@ -8609,6 +10135,9 @@ public class MyHrChatService {
                 toolLayer.registry().all().stream().filter(tool -> !(tool instanceof WaviTool.AgentOnly)).toList());
         WaviRouterDecision decision = routed.decision();
         // No decision because routing failed (not disabled): the fallback must not pretend it understood.
+        // The router answered, but not with a usable decision: the question is not understood, which is said as such -
+        // never reported as an outage. A real failure (deadline, error, budget, no provider) stays a failure.
+        if (decision == null && "invalid-output".equals(routed.outcome())) return SemanticOutcome.NO_DECISION;
         if (decision == null && !"disabled".equals(routed.outcome())) return SemanticOutcome.FAILED;
         // No decision, or a guess: the existing path answers exactly as without semantic routing.
         if (decision == null || decision.confidence() == WaviRouterDecision.Confidence.LOW
@@ -8619,13 +10148,27 @@ public class MyHrChatService {
             log.info("{} provider=router tool={} result=DROPPED_TYPED_PERIOD", PROVIDER_USED_MARKER, decision.tool());
             return SemanticOutcome.NO_DECISION;
         }
+        WaviDecisionRepair.Outcome repaired = WaviDecisionRepair.repair(decision, actor.role(), message);
+        if (repaired.repaired()) {
+            log.info("{} request={} from={} to={} reason={}", "MYHR_WAVI_REPAIR", requestId(), decision.tool(),
+                    repaired.decision().tool(), repaired.reason());
+            decision = repaired.decision();
+        }
         WaviToolLayer.Outcome outcome = toolLayer.execute(decision, actor, today, message);
         WaviToolResult result = outcome.result();
-        log.info("{} provider=router tool={} result={}", PROVIDER_USED_MARKER, decision.tool(), result.reasonCode());
+        log.info("{} request={} provider=router tool={} confidence={} result={}", PROVIDER_USED_MARKER, requestId(),
+                decision.tool(), decision.confidence(), result.reasonCode());
         if (WaviToolLayer.isHandoff(result)) {
             // Policy and general questions keep the existing grounded and provider paths with all their protections;
             // only a vocabulary-based scope refusal is lifted, never an explicit out-of-scope rule.
             return new SemanticOutcome(null, !MyHrScopeGuard.isExplicitlyOutOfScope(message), true, true);
+        }
+        if (result.kind() == WaviToolResult.Kind.REJECTED && WaviTools.GET_REQUESTABLE_DOCUMENTS.equals(decision.tool())) {
+            log.info("{} request={} provider=none document-types-after-rejected-arguments reason={}", PROVIDER_USED_MARKER,
+                    requestId(), result.reasonCode());
+            turn.answeredWith(WaviTools.GET_REQUESTABLE_DOCUMENTS, Map.of());
+            return new SemanticOutcome(new MyHrChatResponse(requestableDocumentsReply(actor, message))
+                    .withActions(List.of(MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name())), true, true, false);
         }
         if (result.kind() == WaviToolResult.Kind.REJECTED || result.text() == null
                 || "NO_ANSWER".equals(result.reasonCode())) {
@@ -8639,7 +10182,15 @@ public class MyHrChatService {
             if (guidance != null) return new SemanticOutcome(
                     new MyHrChatResponse(ACTION_REQUEST_REPLY + " " + guidance), true, true, false);
         }
-        if (result.kind() != WaviToolResult.Kind.CLARIFY) {
+        ScopedPerson identified = result.kind() == WaviToolResult.Kind.CLARIFY ? null
+                : onlyPersonNamed(actor, decision.tool(), result.text());
+        if (identified != null) {
+            // "Who is the newest employee?" identified one person: they are the referent of "that person", "their",
+            // "when did she join?" - re-resolved in the reviewer's current scope at each follow-up, as any lookup.
+            Map<String, Object> state = new java.util.LinkedHashMap<>(personState(identified));
+            state.put("field", WaviTools.TeamField.SUMMARY.name());
+            turn.answeredWith(WaviTools.GET_TEAM_MEMBER, state);
+        } else if (result.kind() != WaviToolResult.Kind.CLARIFY) {
             turn.answeredWith(decision.tool(), withResolvedPerson(actor, decision.tool(), outcome.arguments(), message));
         }
         else turn.answeredWith(WaviTools.CLARIFY, WaviTools.CLARIFY.equals(decision.tool()) ? outcome.arguments() : Map.of());
@@ -8681,6 +10232,106 @@ public class MyHrChatService {
         Map<String, Object> remembered = new java.util.LinkedHashMap<>(arguments);
         remembered.putAll(personState(resolution.person()));
         return remembered;
+    }
+
+    /**
+     * The single person a directory answer names, when it names exactly one person of the reviewer's current scope
+     * (by full name); null for a list, nobody, or anyone outside scope.
+     */
+    private ScopedPerson onlyPersonNamed(VerifiedMyHrActor actor, String tool, String reply) {
+        if (!WaviTools.FIND_PEOPLE.equals(tool) || !isReviewer(actor) || reply == null) return null;
+        List<com.waypoint.dto.myhr.EmployeeSummaryResponse> scope = teamScope(actor);
+        ScopedPerson only = null;
+        for (int index = 0; index < scope.size(); index++) {
+            var person = scope.get(index);
+            if (person.name() == null || person.name().isBlank() || !reply.contains(person.name().strip())) continue;
+            if (only != null) return null;
+            only = new ScopedPerson(person, index + 1);
+        }
+        return only;
+    }
+
+    /**
+     * A position in the list just shown ("the second one", "the first person"), unless the message is a complete,
+     * independent question of its own ("who was the first employee added to Waypoint?"), where "first" is part of
+     * what is asked, not a reference to the previous answer.
+     */
+    private static Integer contextOrdinal(String message, String normalized) {
+        WaviQuestionFrame frame = WaviQuestionFrame.of(message);
+        if (frame.independent() && frame.words() > WaviQuestionFrame.ELLIPTICAL_WORDS) return null;
+        // "From last month", "last week": a period, not "the last person".
+        List<String> tokens = List.of(normalized.split("[^a-z0-9]+"));
+        int last = tokens.indexOf("last");
+        if (last >= 0 && last + 1 < tokens.size() && (java.util.Set.of("week", "month", "year", "quarter", "weeks", "months",
+                "days").contains(tokens.get(last + 1)) || tokens.get(last + 1).chars().allMatch(Character::isDigit))) return null;
+        return WaviContinuation.ordinal(normalized);
+    }
+
+    private static final java.util.Set<String> COMPARATIVES = java.util.Set.of("most", "least", "fewest", "highest",
+            "lowest", "top", "compare", "comparison", "versus", "vs", "ranking", "rank", "partially", "partial", "breakdown");
+    /** Comparatives that rank or threshold only before "than" ("fewer than 40"); "tell me more" is not one. */
+    private static final java.util.Set<String> THAN_COMPARATIVES = java.util.Set.of("fewer", "less", "more", "over", "under",
+            "below", "above");
+
+    /**
+     * Whether a reviewer's question needs more than one record list: two record subjects ("missing timesheets and
+     * pending document requests"), a qualified status ("partially approved"), or a ranking, threshold or comparison
+     * ("who worked the most hours", "fewer than 40 hours"). "Most recent" is a selection, not a ranking.
+     */
+    static boolean analyticalQuestion(String message) {
+        if (message == null) return false;
+        WaviQuestionFrame frame = WaviQuestionFrame.of(message);
+        boolean twoSubjects = (frame.has(WaviQuestionFrame.Concept.TIMESHEET) || frame.has(WaviQuestionFrame.Concept.HOURS))
+                && (frame.has(WaviQuestionFrame.Concept.DOCUMENT_REQUEST) || frame.has(WaviQuestionFrame.Concept.PROFILE_CHANGE));
+        List<String> tokens = List.of(WaviSpelling.correct(message.toLowerCase(Locale.ROOT)).split("[^a-z]+"));
+        for (int i = 0; i < tokens.size(); i++) {
+            String next = i + 1 < tokens.size() ? tokens.get(i + 1) : "";
+            if (THAN_COMPARATIVES.contains(tokens.get(i)) && next.equals("than")) return true;
+            if (!COMPARATIVES.contains(tokens.get(i))) continue;
+            if (tokens.get(i).equals("most") && (next.startsWith("recent") || next.equals("recently"))) continue;
+            return true;
+        }
+        // A waiting-work question limited to a period ("pending timesheets from last month"): the queue lists can't
+        // apply the period, the hours analysis can.
+        String normalized = WaviSpelling.correct(message.toLowerCase(Locale.ROOT).strip());
+        boolean waiting = frame.selection() == WaviQuestionFrame.Selection.PENDING || WaviContinuation.asksPending(normalized);
+        boolean period = MyHrConversationIntents.periodIn(normalized, LocalDate.now()) != null;
+        boolean aboutOthers = normalized.startsWith("who ") || normalized.startsWith("which ")
+                || java.util.Arrays.stream(normalized.split("[^a-z]+")).anyMatch(java.util.Set.of("employees", "team", "people",
+                "staff", "everyone", "reports")::contains);
+        // Two record subjects only in a question asking for records or people ("identify employees who have missing
+        // timesheets and pending document requests"), never in a help request about one of them ("issue uploading the
+        // document in the timesheets").
+        boolean asksForRecords = java.util.Set.of(WaviQuestionFrame.AnswerType.PERSON, WaviQuestionFrame.AnswerType.LIST,
+                WaviQuestionFrame.AnswerType.WHICH, WaviQuestionFrame.AnswerType.COUNT, WaviQuestionFrame.AnswerType.PEOPLE_COUNT)
+                .contains(frame.answer()) || normalized.startsWith("identify") || normalized.startsWith("find");
+        boolean aggregateHours = frame.has(WaviQuestionFrame.Concept.HOURS) && tokens.stream().anyMatch(
+                java.util.Set.of("total", "sum", "altogether", "combined")::contains)
+                && (!WaviContinuation.hasFirstPerson(normalized) || tokens.contains("team") || tokens.contains("employees"));
+        return aggregateHours || (twoSubjects && asksForRecords) || (waiting && period && aboutOthers && frame.has(WaviQuestionFrame.Concept.TIMESHEET));
+    }
+
+    /**
+     * The user's own contact field a first-person question names in any wording ("what address is saved in my employee
+     * profile"), by the field's own words; null otherwise. Third-person questions are not the user's own.
+     */
+    private static MyHrQuestionInterpreter.UnsupportedField ownFieldNamed(String message) {
+        String normalized = WaviSpelling.correct(message == null ? "" : message.toLowerCase(Locale.ROOT));
+        if (!WaviContinuation.hasFirstPerson(normalized) || WaviTools.aboutAnotherPerson(message)
+                || WaviContinuation.namesThirdParty(message) || WaviContinuation.isHowTo(normalized)) return null;
+        List<String> tokens = List.of(normalized.split("[^a-z]+"));
+        if (tokens.stream().anyMatch(java.util.Set.of("update", "change", "edit", "correct", "modify")::contains)) return null;
+        if (tokens.contains("address")) return MyHrQuestionInterpreter.UnsupportedField.HOME_ADDRESS;
+        if (tokens.contains("phone") || tokens.contains("mobile")) return MyHrQuestionInterpreter.UnsupportedField.PHONE_NUMBER;
+        if (tokens.contains("email") && tokens.contains("personal")) return MyHrQuestionInterpreter.UnsupportedField.PERSONAL_EMAIL;
+        return null;
+    }
+
+    /** "Who ...", "which employees ...", "the team", "everyone": a question that names people other than the user. */
+    private static boolean namesOtherPeople(String message) {
+        String normalized = WaviSpelling.correct(message.toLowerCase(Locale.ROOT).strip());
+        return normalized.startsWith("who ") || normalized.startsWith("which ") || java.util.Arrays.stream(normalized.split("[^a-z]+"))
+                .anyMatch(java.util.Set.of("employees", "team", "people", "staff", "everyone", "colleagues", "others")::contains);
     }
 
     /** Null when the tool layer is off. */
@@ -8744,6 +10395,28 @@ public class MyHrChatService {
         @Override
         public String payrollReadiness(VerifiedMyHrActor actor, WaviTools.PayrollReadinessAsk ask, java.time.YearMonth month) {
             return payrollReadinessReply(actor, ask, month);
+        }
+
+        @Override
+        public String teamHours(VerifiedMyHrActor actor, WaviTools.HoursWindow window, WaviTools.HoursAnalysis analysis,
+                                Integer threshold, String message) {
+            return teamHoursReply(actor, window, analysis, threshold, message);
+        }
+
+        @Override
+        public MyHrChatResponse timesheetHours(VerifiedMyHrActor actor, MyHrConversationIntents.TimesheetRange range,
+                                               String message) {
+            return timesheetHoursResponse(actor, range, message == null ? HoursMetric.ALL : hoursMetricOf(normalizeQuestion(message)));
+        }
+
+        @Override
+        public String requestableDocuments(VerifiedMyHrActor actor, String message, String typeId) {
+            return requestableDocumentsReply(actor, message, typeId);
+        }
+
+        @Override
+        public String organizationOverview(VerifiedMyHrActor actor, WaviTools.OverviewFocus focus) {
+            return organizationOverviewReply(actor, focus);
         }
 
         @Override

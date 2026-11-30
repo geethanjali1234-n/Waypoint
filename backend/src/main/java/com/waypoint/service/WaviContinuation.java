@@ -328,6 +328,75 @@ final class WaviContinuation {
      * Whether a message refers back to a PERSON rather than naming one: a third-person pronoun, or a demonstrative
      * with a person noun ("this employee", "that person", "the same employee"). Grammatical only; it never says who.
      */
+    /** Every word a plain "who is in my scope" / "how many people" question can use, and nothing more. */
+    private static final java.util.Set<String> PLAIN_PEOPLE_WORDS = java.util.Set.of("who", "whos", "are", "is", "the",
+            "my", "our", "all", "list", "show", "me", "give", "display", "see", "view", "everyone", "everybody",
+            "employee", "employees", "people", "person", "persons", "staff", "member", "members", "team", "teams", "hr",
+            "users", "user", "accounts", "account", "in", "of", "on", "organization", "organisation", "org", "company",
+            "how", "many", "do", "does", "we", "i", "have", "has", "there", "what", "please", "a", "an", "total", "number",
+            "count", "entire", "whole", "can", "you", "tell", "about", "work", "works", "working", "here", "currently",
+            "now", "active", "colleagues", "coworkers", "workers", "headcount", "us", "and", "r", "u");
+
+    /**
+     * A people question with nothing but its scope: "who are my employees?", "how many people do we have?". A question
+     * carrying any other condition ("who joined recently", "without a manager", "which role has the most people") is
+     * not one, so a plain whole-scope list never stands in for a filter, sort or comparison it cannot apply.
+     */
+    static boolean plainPeopleQuestion(String normalized) {
+        if (normalized == null) return false;
+        boolean people = false;
+        for (String token : normalized.toLowerCase(Locale.ROOT).replace('’', '\'').replaceAll("'s\\b", "").split("[^a-z]+")) {
+            if (token.isEmpty()) continue;
+            if (!PLAIN_PEOPLE_WORDS.contains(token)) return false;
+            if (PEOPLE_NOUNS.contains(token)) people = true;
+        }
+        // "Who are you?" is not a people question: it must name the people asked about.
+        return people;
+    }
+
+    private static final java.util.Set<String> PEOPLE_NOUNS = java.util.Set.of("employee", "employees", "people",
+            "person", "persons", "staff", "member", "members", "team", "teams", "hr", "users", "user", "accounts",
+            "account", "everyone", "everybody", "colleagues", "coworkers", "workers", "headcount");
+
+    private static final java.util.Set<String> OWN_RECORD_NOUNS = java.util.Set.of("profile", "record", "records", "details",
+            "information", "info", "file", "data");
+
+    /**
+     * "My employee profile", "the employee record": "employee" naming a kind of record, not a person, is folded into
+     * the record noun, so the user's own record is never read as a question about employees.
+     */
+    static String withOwnRecordCompounds(String raw) {
+        if (raw == null) return null;
+        String[] tokens = raw.strip().split("\\s+");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < tokens.length; i++) {
+            String word = tokens[i].toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "");
+            String next = i + 1 < tokens.length ? tokens[i + 1].toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "") : "";
+            if ((word.equals("employee") || word.equals("employees")) && OWN_RECORD_NOUNS.contains(next)) continue;
+            out.append(tokens[i]).append(' ');
+        }
+        return out.toString().strip();
+    }
+
+    private static final java.util.Set<String> GROUP_POSSESSORS = java.util.Set.of("team", "company", "organization",
+            "organisation", "org", "department", "everyone", "everybody", "employees", "staff", "group", "today", "week",
+            "month", "year");
+
+    /**
+     * Whether the raw message names a person: a name-shaped token, where a group's possessive ("the team's hours",
+     * "this month's timesheets") is not one.
+     */
+    static boolean namesPerson(String raw) {
+        if (raw == null) return false;
+        StringBuilder kept = new StringBuilder();
+        for (String token : raw.strip().split("\\s+")) {
+            String bare = token.replaceAll("[^A-Za-z'’]", "").replace('’', '\'').toLowerCase(Locale.ROOT);
+            boolean groupPossessive = bare.endsWith("'s") && GROUP_POSSESSORS.contains(bare.substring(0, bare.length() - 2));
+            kept.append(groupPossessive ? bare.substring(0, bare.length() - 2) : token).append(' ');
+        }
+        return hasNameShapedToken(kept.toString().strip());
+    }
+
     static boolean refersToPerson(String normalized) {
         if (normalized == null) return false;
         List<String> tokens = List.of(normalized.toLowerCase(Locale.ROOT).replace('’', '\'').split("[^a-z']+"));

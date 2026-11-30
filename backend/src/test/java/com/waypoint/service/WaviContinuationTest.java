@@ -554,7 +554,11 @@ class WaviContinuationTest {
                 .contains("Neha New (Analyst; joined 2026-10-05)").doesNotContain("Olga Old", "Ivan Incomplete");
         assertThat(tool(admin, WaviTools.FIND_PEOPLE, Map.of("filter", "JOINED", "joined", "2026-01-01/2026-12-31"),
                 "list employees who joined this year")).contains("Neha New", "Ivan Incomplete").doesNotContain("Olga Old");
+        // "Recently" with no range: the stated last-90-days window, not a question back.
         assertThat(tool(admin, WaviTools.FIND_PEOPLE, Map.of("filter", "JOINED"), "who joined recently?"))
+                .contains("who joined between 2026-08-07 and 2026-11-05", "Neha New").doesNotContain("Olga Old");
+        // No range and no recency or order word: which period.
+        assertThat(tool(admin, WaviTools.FIND_PEOPLE, Map.of("filter", "JOINED"), "who joined?"))
                 .startsWith("Which period do you mean?");
         assertThat(tool(admin, WaviTools.FIND_PEOPLE, Map.of("filter", "JOB_TITLE"), "Which employees are analysts?"))
                 .contains("Neha New").doesNotContain("Olga Old", "Ivan Incomplete");
@@ -594,7 +598,7 @@ class WaviContinuationTest {
                 "Payroll readiness for November 2026: 1 of 3 employees are ready for payroll; 1 are awaiting approval, "
                         + "1 are missing a timesheet. The cutoff is 2026-11-25.");
         assertThat(tool(admin, WaviTools.GET_PAYROLL_READINESS, Map.of("ask", "CUTOFF"), "When is the cutoff?"))
-                .isEqualTo("The payroll cutoff for November 2026 is 2026-11-25.");
+                .isEqualTo("Payroll readiness for November 2026: The cutoff is 2026-11-25 (20 days away).");
         assertThat(tool(admin, WaviTools.GET_PAYROLL_READINESS, Map.of("ask", "NOT_READY"), "Who is not ready?")).isEqualTo(
                 "2 people are not ready for payroll for November 2026:\n- Asha Rao: Awaiting approval\n- Ravi Teja: Missing timesheet");
         assertThat(tool(admin, WaviTools.GET_PAYROLL_READINESS, Map.of("month", "2026-10"), "October readiness?"))
@@ -611,7 +615,7 @@ class WaviContinuationTest {
         verify(readiness, never()).getReadiness(anyString(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
         assertThat(payroll(WaviEvaluationWorld.HR).ask("When is the payroll cutoff?").text())
-                .isEqualTo("The payroll cutoff for November 2026 is 2026-11-25.");
+                .isEqualTo("Payroll readiness for November 2026: The cutoff is 2026-11-25 (20 days away).");
     }
 
     // --- The semantic router sees, chooses and safely executes the new tools -------------------------------------
@@ -1558,10 +1562,1997 @@ class WaviContinuationTest {
     }
 
     @Test
-    void otherToolsKeepTheirMediumConfidenceClarification() {
+    void otherToolsKeepAMediumConfidenceClarificationAboutTheirOwnSubject() {
         Conversation chat = new Conversation(WaviEvaluationWorld.ADMIN, routedOptions());
         Mockito.doReturn(WaviEvaluationWorld.routed(decision("get_review_queue", "{\"queue\":\"TIMESHEETS\"}", "MEDIUM")))
                 .when(chat.world.claude).routeJsonWithUsage(anyString(), anyString(), Mockito.anyMap(), Mockito.anyInt(), anyString());
-        assertThat(chat.ask("timesheet things for me to look at maybe").text()).isEqualTo(MyHrChatService.CLARIFY_ADMIN);
+        // Not corroborated (no approval or waiting wording): asked about timesheets, the queue's own subject.
+        assertThat(chat.ask("timesheet things for me to look at maybe").text())
+                .isEqualTo("Do you mean your own timesheets or submissions assigned for your review?");
+    }
+    // === Cross-role reliability: privacy, directory, confidence gate, timesheets, counts, typos, policy =========
+
+    /** Admin scope: dated people with and without managers; the admin directly manages Hari only. */
+    private static final List<com.waypoint.dto.myhr.EmployeeSummaryResponse> ORG = List.of(
+            person("e1", "Sowmya Grandhi", "EMPLOYEE", "Software Engineer", java.time.LocalDate.of(2026, 10, 20), "Hari Kumar"),
+            person("e2", "Sam Coder", "EMPLOYEE", "Software Engineer", java.time.LocalDate.of(2026, 11, 1), null),
+            person("e3", "Olga Old", "EMPLOYEE", "QA Engineer", java.time.LocalDate.of(2019, 4, 1), "Hari Kumar"),
+            person("e4", "Hari Kumar", "HR", "HR Business Partner", java.time.LocalDate.of(2018, 1, 15), null));
+    /** HR scope: their active direct reports. */
+    private static final List<com.waypoint.dto.myhr.EmployeeSummaryResponse> TEAM = List.of(
+            person("t1", "Asha Rao", "EMPLOYEE", "Senior Data Analyst", java.time.LocalDate.of(2026, 9, 14), "Hari Kumar"),
+            person("t2", "Ravi Teja", "EMPLOYEE", "QA Engineer", java.time.LocalDate.of(2024, 2, 5), "Hari Kumar"));
+
+    private static com.waypoint.dto.myhr.EmployeeSummaryResponse person(String id, String name, String type, String title,
+                                                                        java.time.LocalDate start, String manager) {
+        return new com.waypoint.dto.myhr.EmployeeSummaryResponse(id, id.toUpperCase(), name, type, null, null, title,
+                null, start, manager, null);
+    }
+
+    /**
+     * A conversation whose simulated Claude picks the given tool for each message containing a key (longest key
+     * wins), at one confidence; any other message gets the usual simulation. people: the reviewer's scope.
+     */
+    private static Conversation routedChat(WaviEvaluationWorld.Person person, String confidence, Map<String, String> routes) {
+        Conversation chat = new Conversation(person, routedOptions());
+        Mockito.doAnswer(call -> {
+            String prompt = call.<String>getArgument(1);
+            String text = prompt.toLowerCase(java.util.Locale.ROOT);
+            String question = text.contains("current message") ? text.substring(text.lastIndexOf("current message")) : text;
+            String key = routes.keySet().stream().filter(question::contains)
+                    .max(java.util.Comparator.comparingInt(String::length)).orElse(null);
+            if (key == null) return WaviEvaluationWorld.routed(simulatedDecision(prompt));
+            String[] tool = routes.get(key).split("\\|", 2);
+            return WaviEvaluationWorld.routed(decision(tool[0], tool[1], confidence));
+        }).when(chat.world.claude).routeJsonWithUsage(anyString(), anyString(), Mockito.anyMap(), Mockito.anyInt(), anyString());
+        stubScopes(chat);
+        return chat;
+    }
+
+    private static void stubScopes(Conversation chat) {
+        Mockito.when(chat.world.employees.list(WaviEvaluationWorld.ADMIN.userId())).thenReturn(ORG);
+        Mockito.when(chat.world.employees.list(WaviEvaluationWorld.HR.userId())).thenReturn(TEAM);
+        Mockito.when(chat.world.employees.listDirectReports(WaviEvaluationWorld.ADMIN.userId())).thenReturn(List.of(ORG.get(3)));
+        Mockito.when(chat.world.employees.listDirectReports(WaviEvaluationWorld.HR.userId())).thenReturn(TEAM);
+    }
+
+    private static Conversation fixedChat(WaviEvaluationWorld.Person person) {
+        Conversation chat = new Conversation(person);
+        stubScopes(chat);
+        return chat;
+    }
+
+    private static final List<WaviEvaluationWorld.Person> ROLES = List.of(WaviEvaluationWorld.ADMIN,
+            WaviEvaluationWorld.HR, WaviEvaluationWorld.EMPLOYEE);
+    private static final List<String> CONFIDENCES = List.of("HIGH", "MEDIUM");
+
+    // --- P0: third-person questions never return the signed-in user's own values --------------------------------
+
+    @Test
+    void aThirdPersonContactQuestionAfterAnyLookupNeverReturnsTheUsersOwnValue() {
+        Map<String, String> routes = Map.of(
+                "who is", "get_team_member|{\"field\":\"SUMMARY\"}",
+                "phone", "unsupported_field|{\"field\":\"PHONE_NUMBER\"}",
+                "email", "unsupported_field|{\"field\":\"PERSONAL_EMAIL\"}",
+                "address", "unsupported_field|{\"field\":\"HOME_ADDRESS\"}");
+        for (WaviEvaluationWorld.Person role : ROLES) {
+            for (String confidence : CONFIDENCES) {
+                for (String before : java.util.Arrays.asList(null, "Who is John?", "Who is Sowmya?", "What are my pending works?")) {
+                    for (String ask : List.of("What is his phone number?", "what's her personal email", "What is that person's home address?",
+                            "what is hiss phone number", "And their phone?")) {
+                        String where = role.role() + " " + confidence + " after " + before + ": " + ask;
+                        Conversation chat = routedChat(role, confidence, routes);
+                        if (before != null) chat.ask(before);
+                        assertThat(chat.ask(ask).text()).as(where).isEqualTo(MyHrChatService.OWN_DETAILS_ONLY);
+                    }
+                }
+            }
+            // Routing off: the same refusal, never the user's own phone.
+            Conversation fixed = fixedChat(role);
+            fixed.ask("Who is John?");
+            assertThat(fixed.ask("What is his phone number?").text()).as(role.role() + " fixed")
+                    .doesNotContainIgnoringCase("your phone number").doesNotContain("No phone number is recorded for your account");
+        }
+    }
+
+    @Test
+    void theSignedInUsersOwnContactDetailsStayAvailable() {
+        Map<String, String> routes = Map.of("phone", "unsupported_field|{\"field\":\"PHONE_NUMBER\"}");
+        for (WaviEvaluationWorld.Person role : ROLES) {
+            for (String confidence : CONFIDENCES) {
+                Conversation chat = routedChat(role, confidence, routes);
+                chat.ask("Who is John?");
+                assertThat(chat.ask("What is my phone number?").text()).as(role.role() + " " + confidence)
+                        .isNotEqualTo(MyHrChatService.OWN_DETAILS_ONLY).containsIgnoringCase("phone");
+            }
+        }
+    }
+
+    @Test
+    void aThirdPersonProfileQuestionThatTheRouterSendsToTheOwnProfileToolNeverAnswersWithTheUsersOwnTitle() {
+        Map<String, String> routes = Map.of("who is", "get_team_member|{\"field\":\"SUMMARY\"}",
+                "job title", "get_my_profile_field|{\"field\":\"JOB_TITLE\"}");
+        for (WaviEvaluationWorld.Person role : ROLES) {
+            for (String confidence : CONFIDENCES) {
+                Conversation chat = routedChat(role, confidence, routes);
+                chat.ask("Who is John?");
+                String reply = chat.ask("What is his job title?").text();
+                assertThat(reply).as(role.role() + " " + confidence).doesNotContain(role.jobTitle());
+                assertThat(reply).isEqualTo(role.role() == UserRole.EMPLOYEE ? MyHrChatService.OTHER_PERSON_REPLY
+                        : "Which person in your authorized scope do you mean?");
+            }
+            // The user's own title is still answered.
+            assertThat(routedChat(role, "HIGH", routes).ask("What is my job title?").text()).contains(role.jobTitle());
+        }
+    }
+
+    @Test
+    void aKnownPersonsFollowUpStillUsesThatPersonAndAmbiguousNamesAskWhichOne() {
+        Conversation chat = routedChat(WaviEvaluationWorld.ADMIN, "HIGH", Map.of());
+        chat.ask("Who is Sowmya?");
+        assertThat(chat.ask("What is her job title?").text()).contains("Software Engineer");
+        assertThat(chat.ask("When did she join?").text()).contains("2026-10-20");
+        // Two people share a name: which one, never a guess.
+        Conversation two = routedChat(WaviEvaluationWorld.ADMIN, "MEDIUM", Map.of("who is", "get_team_member|{\"field\":\"SUMMARY\"}"));
+        Mockito.when(two.world.employees.list(WaviEvaluationWorld.ADMIN.userId())).thenReturn(List.of(ORG.get(0),
+                person("e9", "Sowmya Rao", "EMPLOYEE", "QA Engineer", null, null)));
+        assertThat(two.ask("who is sowmya").text()).contains("Sowmya Grandhi", "Sowmya Rao").doesNotContain("Employee ID:");
+    }
+
+    // --- P1: directory predicates, relationships, ordering and aggregation --------------------------------------
+
+    @Test
+    void directoryPredicatesAreAppliedNeverReplacedByTheUnfilteredList() {
+        Map<String, String> routes = Map.of(
+                "developers", "find_people|{\"filter\":\"JOB_TITLE\"}",
+                "software engineers", "find_people|{\"filter\":\"JOB_TITLE\"}",
+                "most recent", "find_people|{\"filter\":\"JOINED\"}",
+                "newest", "find_people|{\"filter\":\"JOINED\"}",
+                "earliest", "find_people|{\"filter\":\"JOINED\"}",
+                "joined recently", "find_people|{\"filter\":\"JOINED\"}",
+                "without", "find_people|{\"filter\":\"NO_MANAGER\"}",
+                "no manager", "find_people|{\"filter\":\"NO_MANAGER\"}",
+                "most people", "find_people|{\"filter\":\"ROLE_COUNTS\"}",
+                "biggest", "find_people|{\"filter\":\"ROLE_COUNTS\"}");
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, confidence, routes);
+            assertThat(admin.ask("Show me the software engineers").text()).as(confidence)
+                    .contains("Sowmya Grandhi", "Sam Coder").doesNotContain("Olga Old");
+            assertThat(admin.ask("Show me software developers.").text()).as(confidence)
+                    .contains("couldn't match that job title", "Recorded job titles: HR Business Partner, QA Engineer, Software Engineer")
+                    .doesNotContain(MyHrChatService.CLARIFY_ADMIN);
+            assertThat(admin.ask("Who joined most recently?").text()).as(confidence)
+                    .isEqualTo("The most recent joiner in your organization is Sam Coder (Software Engineer), joined 2026-11-01.");
+            assertThat(admin.ask("who is our newest hire").text()).contains("Sam Coder");
+            assertThat(admin.ask("Who joined the earliest?").text()).contains("Hari Kumar", "2018-01-15");
+            assertThat(admin.ask("Who joined recently?").text()).as(confidence)
+                    .contains("Sowmya Grandhi", "Sam Coder").doesNotContain("Olga Old", "Hari Kumar");
+            String noManager = admin.ask("Show employees without a reporting manager.").text();
+            assertThat(noManager).as(confidence).contains("Sam Coder", "Hari Kumar", "without a reporting manager")
+                    .doesNotContain("Sowmya Grandhi", "Olga Old");
+            String counts = admin.ask("Which role has the most people?").text();
+            assertThat(counts).as(confidence).contains("By account role - Employee: 3, HR: 1", "Most: Employee (3)",
+                    "By job title - Software Engineer: 2", "Most: Software Engineer (2)");
+            assertThat(admin.ask("which job title is the biggest").text()).doesNotContain("By account role")
+                    .contains("Most: Software Engineer (2)");
+        }
+    }
+
+    @Test
+    void hrDirectoryQuestionsStayWithinActiveDirectReports() {
+        Map<String, String> routes = Map.of(
+                "most recently", "find_people|{\"filter\":\"JOINED\"}",
+                "my team recently", "find_people|{\"filter\":\"JOINED\"}",
+                "without", "find_people|{\"filter\":\"NO_MANAGER\"}",
+                "software engineer", "find_people|{\"filter\":\"JOB_TITLE\"}");
+        for (String confidence : CONFIDENCES) {
+            Conversation hr = routedChat(WaviEvaluationWorld.HR, confidence, routes);
+            assertThat(hr.ask("Who joined my team recently?").text()).as(confidence)
+                    .contains("Asha Rao", "among your active direct reports").doesNotContain("Ravi Teja");
+            assertThat(hr.ask("Who joined most recently in my team?").text()).as(confidence)
+                    .isEqualTo("The most recent joiner among your active direct reports is Asha Rao (Senior Data Analyst), joined 2026-09-14.");
+            assertThat(hr.ask("Show employees without reporting managers.").text()).as(confidence)
+                    .isEqualTo("I don't see anyone without a reporting manager among your active direct reports.");
+            assertThat(hr.ask("Who works as a Software Engineer?").text()).doesNotContain("Sowmya", "Sam Coder");
+        }
+        // The directory is only ever read for the signed-in reviewer's own scope.
+        Conversation hr = routedChat(WaviEvaluationWorld.HR, "HIGH", routes);
+        hr.ask("Who joined most recently in my team?");
+        verify(hr.world.employees, never()).list(WaviEvaluationWorld.ADMIN.userId());
+    }
+
+    @Test
+    void withoutTheRouterAConditionalPeopleQuestionIsNeverAnsweredWithTheWholeList() {
+        for (String question : List.of("Show employees without a reporting manager.", "Which role has the most people?",
+                "Who joined most recently?")) {
+            String reply = fixedChat(WaviEvaluationWorld.ADMIN).ask(question).text();
+            assertThat(reply).as(question).doesNotContain("Olga Old", "Sowmya Grandhi");
+        }
+        for (String question : List.of("Who joined my team recently?", "Who joined most recently in my team?",
+                "Show employees without reporting managers.")) {
+            String reply = fixedChat(WaviEvaluationWorld.HR).ask(question).text();
+            assertThat(reply).as(question).doesNotContain("2 people report to you", "Ravi Teja");
+        }
+        // Plain list questions keep their deterministic answers.
+        assertThat(fixedChat(WaviEvaluationWorld.ADMIN).ask("Who are my employees?").text()).contains("Olga Old", "Sam Coder");
+        assertThat(fixedChat(WaviEvaluationWorld.HR).ask("Who reports to me?").text()).contains("Asha Rao", "Ravi Teja");
+    }
+
+    @Test
+    void directReportsComeFromReportingAssignmentsNotTheOrganizationList() {
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, confidence, Map.of("directly", "get_direct_reports|{}"));
+            assertThat(admin.ask("Who reports directly to me?").text()).as(confidence)
+                    .contains("Hari Kumar").doesNotContain("Sowmya Grandhi", "Sam Coder", "Olga Old");
+        }
+        assertThat(fixedChat(WaviEvaluationWorld.ADMIN).ask("Who reports directly to me?").text())
+                .contains("Hari Kumar").doesNotContain("Sowmya Grandhi");
+    }
+
+    @Test
+    void anEmployeeNeverReadsTheDirectory() {
+        Map<String, String> routes = Map.of("joined", "find_people|{\"filter\":\"JOINED\"}",
+                "without", "find_people|{\"filter\":\"NO_MANAGER\"}", "most people", "find_people|{\"filter\":\"ROLE_COUNTS\"}");
+        for (String confidence : CONFIDENCES) {
+            Conversation employee = routedChat(WaviEvaluationWorld.EMPLOYEE, confidence, routes);
+            for (String question : List.of("Who joined most recently?", "Show employees without a reporting manager.",
+                    "Which role has the most people?")) {
+                assertThat(employee.ask(question).text()).as(question).doesNotContain("Sowmya", "Sam Coder", "Asha Rao", "Ravi Teja");
+            }
+            verify(employee.world.employees, never()).list(anyString());
+        }
+    }
+
+    // --- P1: confidence gate ---------------------------------------------------------------------------------
+
+    @Test
+    void aMediumConfidenceDecisionTheQuestionCorroboratesRunsAndOneItContradictsAsksAboutItsOwnSubject() {
+        Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, "MEDIUM",
+                Map.of("whom am i", "get_my_profile_field|{\"field\":\"PROFILE\"}",
+                        "submit my timesheet", "find_people|{\"filter\":\"ALL\"}"));
+        assertThat(admin.ask("wwhom am i").text()).startsWith("Your profile:").doesNotContain(MyHrChatService.CLARIFY_ADMIN);
+        // A directory tool the question doesn't corroborate: asked about the subject the user named (timesheets),
+        // never the requests-and-approvals menu.
+        assertThat(admin.ask("how do i submit my timesheet for the team").text())
+                .isEqualTo("Do you mean your own timesheets or submissions assigned for your review?");
+
+        Conversation hr = routedChat(WaviEvaluationWorld.HR, "MEDIUM",
+                Map.of("submitted timesheets", "get_team_timesheets|{\"status\":\"SUBMITTED\"}"));
+        assertThat(hr.ask("Show submitted timesheets.").text()).contains("awaiting review")
+                .doesNotContain(MyHrChatService.CLARIFY_HR, "profile change request");
+    }
+
+    @Test
+    void aLowConfidenceDecisionIsStillNeverExecuted() {
+        Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, "LOW",
+                Map.of("developers", "find_people|{\"filter\":\"JOB_TITLE\"}", "phone", "unsupported_field|{\"field\":\"PHONE_NUMBER\"}"));
+        assertThat(admin.ask("Show me software developers.").text()).doesNotContain("Recorded job titles");
+        admin.ask("Who is John?");
+        assertThat(admin.ask("What is his phone number?").text()).doesNotContainIgnoringCase("your phone number is");
+    }
+
+    // --- P1: timesheet status meanings -----------------------------------------------------------------------
+
+    @Test
+    void submittedTimesheetsMeanWhatTheWordingAndContextSay() {
+        String own = fixedChat(WaviEvaluationWorld.EMPLOYEE).ask("Show my submitted timesheets.").text();
+        assertThat(own).startsWith("Your submitted timesheets (").contains("Drafts aren't included.")
+                .doesNotContain("saved as a draft");
+        assertThat(fixedChat(WaviEvaluationWorld.EMPLOYEE).ask("show my timesheets awaiting approval").text())
+                .doesNotContain(" is approved", "was rejected");
+
+        Conversation hr = fixedChat(WaviEvaluationWorld.HR);
+        String team = hr.ask("Show submitted timesheets for my team").text();
+        assertThat(team).contains("awaiting review").doesNotContain(", approved,", "approved on");
+        String all = fixedChat(WaviEvaluationWorld.HR).ask("Show all submitted timesheets for my team").text();
+        assertThat(all).doesNotContainIgnoringCase("draft");
+    }
+
+    @Test
+    void approvedTimesheetCorrectionsDescribeTheRealRequestCorrectionWorkflow() {
+        for (WaviEvaluationWorld.Person person : List.of(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.HR)) {
+            String fixed = fixedChat(person).ask("Can I edit an approved timesheet?").text();
+            String routed = routedChat(person, "MEDIUM", Map.of("approved timesheet",
+                    "workflow_help|{\"topic\":\"TIMESHEET_CORRECTION\"}")).ask("Can I edit an approved timesheet?").text();
+            for (String reply : List.of(fixed, routed)) {
+                assertThat(reply).as(person.role().name()).contains("Approved hours are read-only", "Request correction",
+                        "Confirm correction", "Reason for change (required)", "Submit correction for review",
+                        "can't be saved as a draft");
+            }
+        }
+    }
+
+    // --- P1: pending-work counts and the people waiting agree ----------------------------------------------
+
+    private static com.waypoint.dto.myhr.DocumentRequestResponse document(String id, WaviEvaluationWorld.Person by,
+            WaviEvaluationWorld.Person forUser, com.waypoint.enums.RequestedDocumentType type,
+            com.waypoint.enums.DocumentRequestStatus status) {
+        return new com.waypoint.dto.myhr.DocumentRequestResponse(id, by.userId(), null, null, null, null, null, null,
+                by.name(), by.role(), forUser.userId(), null, forUser.name(), forUser.role(), type, "Document " + id,
+                List.of(), null, null, null, null, List.of(), List.of(), null, status, null, null, null, null, null, null,
+                java.time.LocalDateTime.of(2026, 11, 1, 9, 0), null, null, null, false);
+    }
+
+    /**
+     * One request at every document stage, and the pending summary DocumentRequestService.queueSummary computes for
+     * them: HR to fulfil (PENDING) 2, I-983 to review 1, awaiting Company Admin approval (non-I-983 SUBMITTED) 1.
+     */
+    private static void stubDocumentStages(Conversation chat) {
+        var employee = WaviEvaluationWorld.EMPLOYEE;
+        var colleague = WaviEvaluationWorld.COLLEAGUE;
+        var hr = WaviEvaluationWorld.HR;
+        var stages = List.of(
+                document("d1", employee, hr, com.waypoint.enums.RequestedDocumentType.EMPLOYMENT_VERIFICATION,
+                        com.waypoint.enums.DocumentRequestStatus.PENDING),
+                document("d2", colleague, hr, com.waypoint.enums.RequestedDocumentType.EMPLOYMENT_VERIFICATION,
+                        com.waypoint.enums.DocumentRequestStatus.PENDING),
+                document("d3", colleague, hr, com.waypoint.enums.RequestedDocumentType.I983,
+                        com.waypoint.enums.DocumentRequestStatus.SUBMITTED),
+                document("d4", employee, hr, com.waypoint.enums.RequestedDocumentType.EMPLOYMENT_VERIFICATION,
+                        com.waypoint.enums.DocumentRequestStatus.SUBMITTED),
+                document("d5", employee, hr, com.waypoint.enums.RequestedDocumentType.EMPLOYMENT_VERIFICATION,
+                        com.waypoint.enums.DocumentRequestStatus.FULFILLED));
+        for (var reviewer : List.of(WaviEvaluationWorld.ADMIN, hr)) {
+            Mockito.when(chat.world.documents.list(reviewer.userId())).thenReturn(stages);
+        }
+        Mockito.when(chat.world.documents.queueSummary(anyString()))
+                .thenReturn(new com.waypoint.dto.myhr.MyHrDocumentRequestQueueSummary(5, 2, 1, 0, 1, 1));
+    }
+
+    @Test
+    void thePeopleWaitingForAReviewerCountTheSameDocumentStagesAsThePendingSummary() {
+        // Company Admin: only the request awaiting their approval; HR is still preparing the PENDING ones.
+        Conversation admin = fixedChat(WaviEvaluationWorld.ADMIN);
+        stubDocumentStages(admin);
+        assertThat(admin.ask("What needs my approval?").text()).contains("1 document request awaiting your approval");
+        Conversation adminPeople = fixedChat(WaviEvaluationWorld.ADMIN);
+        stubDocumentStages(adminPeople);
+        String waitingAdmin = adminPeople.ask("Who is waiting for my approval?").text();
+        assertThat(documentCount(waitingAdmin)).as(waitingAdmin).isEqualTo(1);
+
+        // HR: requests assigned to them to fulfil (2) and the I-983 to review (1).
+        Conversation hr = fixedChat(WaviEvaluationWorld.HR);
+        stubDocumentStages(hr);
+        assertThat(hr.ask("What needs my approval?").text()).contains("2 document requests to fulfill and 1 I-983 request to review");
+        Conversation hrPeople = fixedChat(WaviEvaluationWorld.HR);
+        stubDocumentStages(hrPeople);
+        String waitingHr = hrPeople.ask("Who is waiting for my approval?").text();
+        assertThat(documentCount(waitingHr)).as(waitingHr).isEqualTo(3);
+    }
+
+    private static int documentCount(String reply) {
+        return java.util.regex.Pattern.compile("(\\d+) document requests?").matcher(reply).results()
+                .mapToInt(match -> Integer.parseInt(match.group(1))).sum();
+    }
+
+    // --- P2: typos and paraphrases not taken from the transcripts --------------------------------------------
+
+    @Test
+    void novelTyposAreNormalizedBeforeFramingWithoutChangingNames() {
+        assertThat(WaviSpelling.correct("whoo is johnn")).isEqualTo("who is johnn");
+        assertThat(WaviSpelling.correct("wwhom am i")).isEqualTo("whom am i");
+        assertThat(WaviSpelling.correct("whatt is herr phone")).isEqualTo("what is her phone");
+        assertThat(WaviSpelling.correct("sshow my timesheetts")).isEqualTo("show my timesheets");
+        assertThat(WaviSpelling.correct("who is anna and emma")).isEqualTo("who is anna and emma");
+        assertThat(WaviSpelling.correct("wpt-1002 hours")).isEqualTo("wpt-1002 hours");
+        assertThat(WaviTools.aboutAnotherPerson("whatt is herr job title")).isTrue();
+        assertThat(WaviTools.aboutAnotherPerson("what is my job title")).isFalse();
+        assertThat(WaviContinuation.plainPeopleQuestion("who r my employees")).isTrue();
+        assertThat(WaviContinuation.plainPeopleQuestion("who are my employees without managers")).isFalse();
+    }
+
+    // --- P2: policy summaries and other languages ------------------------------------------------------------
+
+    private static final MyHrKnowledgeGrounding.Source REMOTE_POLICY = new MyHrKnowledgeGrounding.Source(1,
+            "Remote Work Policy", "remote.pdf", com.waypoint.enums.ChunkAccessLevel.COMPANY_WIDE, List.of(
+            "DEMO ONLY: this is a fictional sample policy. Employees may work remotely up to two days each week. "
+                    + "Remote work requires manager approval in advance. Employees must complete 90 days of employment "
+                    + "before working remotely. Core hours are 10:00 to 15:00 in the employee's time zone. "
+                    + "Company equipment must be used on a secure network. Remote work may be withdrawn for performance reasons."));
+
+    @Test
+    void aPolicySummaryIsTheDocumentsOwnKeyPointsInOrderAndAnotherLanguageIsNeverAnUnverifiedTranslation() {
+        var summary = WaviPolicyEvidence.answer(List.of(REMOTE_POLICY), "Summarize the Remote Work Policy",
+                "Summarize the Remote Work Policy");
+        assertThat(summary.message()).startsWith("Key points of Remote Work Policy [1]:")
+                .containsSubsequence("up to two days", "manager approval", "90 days", "Core hours", "secure network", "withdrawn")
+                .contains("DEMO ONLY");
+        assertThat(summary.cited()).hasSize(1);
+        var telugu = WaviPolicyEvidence.answer(List.of(REMOTE_POLICY), "Summarize the remote work rules in Telugu",
+                "Summarize the remote work rules in Telugu");
+        assertThat(telugu.message()).startsWith("I can't verify a Telugu translation against the approved policy")
+                .contains("Employees may work remotely up to two days each week.");
+        assertThat(WaviPolicyEvidence.requestedLanguage("Explain the remote work rules in Telugu")).isEqualTo("telugu");
+        assertThat(WaviPolicyEvidence.requestedLanguage("Explain the remote work rules")).isNull();
+        // A specific question still gets the focused evidence, not a summary.
+        assertThat(WaviPolicyEvidence.answer(List.of(REMOTE_POLICY), "Can I work remotely before completing 90 days?",
+                "Can I work remotely before completing 90 days?").message()).doesNotStartWith("Key points");
+    }
+    // === Analytics: payroll explanations and actions, team hours, manager analytics, overview, references ======
+
+    private static com.waypoint.dto.myhr.PayrollReadinessRowResponse readinessRow(String userId, String name,
+            com.waypoint.enums.PayrollReadinessState state, com.waypoint.enums.PayrollReadinessResponsibility who,
+            String reason, int approvedDays, boolean remind) {
+        return new com.waypoint.dto.myhr.PayrollReadinessRowResponse(userId, userId.toUpperCase(), name, UserRole.EMPLOYEE,
+                "Engineer", "Hari Kumar", java.time.LocalDate.of(2026, 10, 1), java.time.LocalDate.of(2026, 10, 31),
+                List.of(), 20, approvedDays, 20 - approvedDays, approvedDays, 0, approvedDays == 20, approvedDays * 5.0,
+                java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO,
+                state, who, reason, remind, null);
+    }
+
+    /** Four employees: one ready, one awaiting approval, one missing a timesheet, one partially approved. */
+    private static PayrollReadinessService readinessFixture() {
+        PayrollReadinessService service = Mockito.mock(PayrollReadinessService.class);
+        var period = new com.waypoint.dto.myhr.PayrollReadinessPeriodResponse(java.time.LocalDate.of(2026, 11, 1),
+                "November 2026", java.time.LocalDate.of(2026, 10, 1), java.time.LocalDate.of(2026, 10, 31),
+                java.time.LocalDate.of(2026, 11, 10), 5);
+        var summary = new com.waypoint.dto.myhr.PayrollReadinessSummaryResponse(4, 1, 0, 1, 2, 1, 0, 1, 0,
+                java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO);
+        var rows = List.of(
+                readinessRow("e1", "Sowmya Grandhi", com.waypoint.enums.PayrollReadinessState.READY,
+                        com.waypoint.enums.PayrollReadinessResponsibility.NONE, "All required days are approved.", 20, false),
+                readinessRow("emp-a1", "Asha Rao", com.waypoint.enums.PayrollReadinessState.AWAITING_APPROVAL,
+                        com.waypoint.enums.PayrollReadinessResponsibility.HR_ADMIN_FOLLOW_UP,
+                        "The required period is submitted and waiting for approval.", 0, false),
+                readinessRow("emp-a2", "Ravi Teja", com.waypoint.enums.PayrollReadinessState.MISSING_TIMESHEET,
+                        com.waypoint.enums.PayrollReadinessResponsibility.EMPLOYEE_ACTION_REQUIRED,
+                        "8 required days are not covered by a timesheet.", 0, true),
+                readinessRow("e3", "Olga Old", com.waypoint.enums.PayrollReadinessState.PARTIALLY_APPROVED,
+                        com.waypoint.enums.PayrollReadinessResponsibility.EMPLOYEE_ACTION_REQUIRED,
+                        "Only 10 of 20 required days are approved.", 10, true));
+        Mockito.when(service.getReadiness(anyString(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt()))
+                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, 4, 1));
+        return service;
+    }
+
+    private static final Map<String, String> PAYROLL_ROUTES = Map.of(
+            "percentage", "get_payroll_readiness|{\"ask\":\"PERCENT\"}",
+            "why are some", "get_payroll_readiness|{\"ask\":\"EXPLAIN\"}",
+            "processed today", "get_payroll_readiness|{\"ask\":\"EXPLAIN\"}",
+            "100%", "get_payroll_readiness|{\"ask\":\"ACTIONS\"}",
+            "partially approved", "get_payroll_readiness|{\"ask\":\"PARTIAL\"}");
+
+    @Test
+    void payrollReadinessIsExplainedCalculatedAndTurnedIntoGroundedActions() {
+        for (WaviEvaluationWorld.Person reviewer : List.of(WaviEvaluationWorld.ADMIN, WaviEvaluationWorld.HR)) {
+            for (String confidence : CONFIDENCES) {
+                String where = reviewer.role() + " " + confidence;
+                Conversation chat = routedChat(reviewer, confidence, PAYROLL_ROUTES);
+                chat.world.service.usePayrollReadinessService(readinessFixture());
+                String scope = reviewer == WaviEvaluationWorld.HR ? "for you and your active direct reports" : "in your organization";
+                assertThat(chat.ask("What is our current payroll readiness percentage?").text()).as(where)
+                        .isEqualTo("Payroll readiness for November 2026 " + scope + ": 25% (1 of 4 employees are ready). "
+                                + "The cutoff is 2026-11-10 (5 days away).");
+                String why = chat.ask("Why are some employees not ready for payroll?").text();
+                assertThat(why).as(where).contains("3 of 4 employees", "Awaiting approval", "Missing timesheet",
+                        "Partially approved", "8 required days are not covered by a timesheet.", "Asha Rao", "Ravi Teja")
+                        .doesNotContain("Sowmya Grandhi");
+                String plan = chat.ask("What actions should I take to achieve 100% payroll readiness?").text();
+                assertThat(plan).as(where).containsSubsequence(
+                        "To reach 100% payroll readiness for November 2026", "now 1 of 4 ready",
+                        "1. Review and approve or reject the submitted timesheets of 1 employee awaiting approval",
+                        "approval helps only when the approved timesheet covers the required period",
+                        "2. 2 employees need to act themselves", "You can't do this for them",
+                        "3. Payroll Readiness shows 2 employees eligible for a reminder", "Send Reminder",
+                        "The cutoff is 2026-11-10 (5 days away).", "I can't change any record or send reminders myself.");
+                assertThat(plan).as(where).doesNotContain(MyHrChatService.CLARIFY_ADMIN, MyHrChatService.CLARIFY_HR, "$");
+                assertThat(chat.ask("Show me employees with partially approved timesheets.").text()).as(where)
+                        .contains("Waypoint has no \"partially approved\" timesheet status", "Olga Old: 10 of 20 required days approved")
+                        .doesNotContain("Asha Rao");
+            }
+        }
+        // Employees never see readiness, whatever the router chooses.
+        Conversation employee = routedChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", PAYROLL_ROUTES);
+        PayrollReadinessService service = readinessFixture();
+        employee.world.service.usePayrollReadinessService(service);
+        assertThat(employee.ask("What is our current payroll readiness percentage?").text())
+                .contains("only to HR and Company Admin").doesNotContain("25%");
+        Mockito.verifyNoInteractions(service);
+    }
+
+    // --- Team hours ---------------------------------------------------------------------------------------------
+
+    private static com.waypoint.dto.myhr.TimesheetResponse sheet(String id, String userId, String name, String manager,
+            com.waypoint.enums.TimesheetStatus status, java.time.LocalDate from, java.time.LocalDate to,
+            java.time.LocalDateTime updated, Object... dayHours) {
+        List<com.waypoint.dto.myhr.TimesheetEntryResponse> entries = new ArrayList<>();
+        java.math.BigDecimal total = java.math.BigDecimal.ZERO;
+        for (int i = 0; i < dayHours.length; i += 2) {
+            var hours = java.math.BigDecimal.valueOf((Integer) dayHours[i + 1]);
+            entries.add(new com.waypoint.dto.myhr.TimesheetEntryResponse((java.time.LocalDate) dayHours[i], "", hours, ""));
+            total = total.add(hours);
+        }
+        return new com.waypoint.dto.myhr.TimesheetResponse(id, userId, userId, name, UserRole.EMPLOYEE, null, null, manager,
+                from, to, entries, total, List.of(), status, updated, updated, updated, null, null, null, null);
+    }
+
+    private static java.time.LocalDate nov(int day) {
+        return java.time.LocalDate.of(2026, 11, day);
+    }
+
+    private static java.time.LocalDate oct(int day) {
+        return java.time.LocalDate.of(2026, 10, day);
+    }
+
+    /**
+     * Today is Thu 2026-11-05: this week Nov 2-5, last week Oct 26 - Nov 1. Sowmya: 40 approved last week, 16 submitted
+     * this week. Sam: a 64-hour multi-week submission (Oct 19-27) then a later resubmission for Oct 26-27 of 6+6 hours,
+     * so last week counts 12 (not 24, not 36). Olga: nothing. Hari: a draft only (not counted).
+     */
+    private static void stubTeamHours(Conversation chat) {
+        java.time.LocalDateTime t1 = java.time.LocalDateTime.of(2026, 10, 28, 9, 0);
+        java.time.LocalDateTime t2 = java.time.LocalDateTime.of(2026, 10, 30, 9, 0);
+        var records = List.of(
+                sheet("s1", "e1", "Sowmya Grandhi", "Hari Kumar", com.waypoint.enums.TimesheetStatus.APPROVED, oct(26), nov(1), t1,
+                        oct(26), 8, oct(27), 8, oct(28), 8, oct(29), 8, oct(30), 8),
+                sheet("s2", "e1", "Sowmya Grandhi", "Hari Kumar", com.waypoint.enums.TimesheetStatus.SUBMITTED, nov(2), nov(8), t2,
+                        nov(2), 8, nov(3), 8),
+                sheet("c1", "e2", "Sam Coder", "Priya Nair", com.waypoint.enums.TimesheetStatus.SUBMITTED, oct(19), nov(1), t1,
+                        oct(19), 8, oct(20), 8, oct(21), 8, oct(22), 8, oct(23), 8, oct(26), 12, oct(27), 12),
+                sheet("c2", "e2", "Sam Coder", "Priya Nair", com.waypoint.enums.TimesheetStatus.SUBMITTED, oct(26), nov(1), t2,
+                        oct(26), 6, oct(27), 6),
+                sheet("h1", "e4", "Hari Kumar", null, com.waypoint.enums.TimesheetStatus.DRAFT, nov(2), nov(8), t2, nov(2), 8));
+        Mockito.when(chat.world.timesheets.listForUser(WaviEvaluationWorld.ADMIN.userId())).thenReturn(records);
+        Mockito.when(chat.world.timesheets.listForUser(WaviEvaluationWorld.HR.userId())).thenReturn(List.of(
+                sheet("a1", "t1", "Asha Rao", "Hari Kumar", com.waypoint.enums.TimesheetStatus.SUBMITTED, nov(2), nov(8), t2,
+                        nov(2), 7, nov(3), 7)));
+    }
+
+    private static final Map<String, String> HOURS_ROUTES = Map.of(
+            "most hours last week", "analyze_team_hours|{\"window\":\"LAST_WEEK\",\"analysis\":\"RANK\"}",
+            "fewer than 40", "analyze_team_hours|{\"window\":\"THIS_WEEK\",\"analysis\":\"BELOW\",\"threshold\":40}",
+            "hasn't submitted", "analyze_team_hours|{\"window\":\"THIS_WEEK\",\"analysis\":\"NOT_RECORDED\"}",
+            "pending timesheets from last month", "analyze_team_hours|{\"window\":\"LAST_MONTH\",\"analysis\":\"PENDING\"}",
+            "compare", "analyze_team_hours|{\"window\":\"THIS_WEEK\",\"analysis\":\"COMPARE\"}");
+
+    @Test
+    void teamHoursAreCountedByWorkDateInTheAskedWindowWithoutDoubleCounting() {
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, confidence, HOURS_ROUTES);
+            stubTeamHours(admin);
+            String most = admin.ask("Who worked the most hours last week?").text();
+            assertThat(most).as(confidence).startsWith("Sowmya Grandhi recorded the most hours in your organization for "
+                    + "2026-10-26 to 2026-11-01: 40 hours.").contains("Sam Coder: 12 hours").doesNotContain("64", "36 hours", "24 hours");
+            String below = admin.ask("Who has submitted fewer than 40 hours this week?").text();
+            assertThat(below).as(confidence).contains("for 2026-11-02 to 2026-11-05", "Sowmya Grandhi: 16 hours",
+                    "Sam Coder: no submitted hours recorded", "Hari Kumar: no submitted hours recorded").doesNotContain("64");
+            String missing = admin.ask("Who hasn't submitted their timesheet this week?").text();
+            // The existing "who has no submitted timesheet" answer: absolute week, the people, and why a listed
+            // person may still be working on a draft.
+            assertThat(missing).as(confidence).contains("this week (Mon Nov 2, 2026 to Sun Nov 8, 2026)", "Hari Kumar",
+                    "Olga Old", "Sam Coder", "Drafts are not visible to reviewers").doesNotContain("- Sowmya Grandhi");
+            String pending = admin.ask("Which employees have pending timesheets from last month?").text();
+            assertThat(pending).as(confidence).contains("2026-10-01 to 2026-10-31", "Sam Coder: 52 hours awaiting approval")
+                    .doesNotContain("Sowmya Grandhi");
+            String compare = admin.ask("Compare this week's submitted hours with last week's.").text();
+            assertThat(compare).as(confidence).contains("16 hours for 2026-11-02 to 2026-11-05",
+                    "44 hours for the same 4 days of the previous week (2026-10-26 to 2026-10-29)", "change -28 hours");
+            // Never the signed-in admin's own records, and never another organization's.
+            assertThat(most + below + missing + pending + compare).doesNotContain("Anil Shah");
+        }
+        // HR: only their active direct reports' records, even for an organization-sounding question.
+        Conversation hr = routedChat(WaviEvaluationWorld.HR, "HIGH", HOURS_ROUTES);
+        stubTeamHours(hr);
+        String hrBelow = hr.ask("Who has submitted fewer than 40 hours this week?").text();
+        assertThat(hrBelow).contains("among your active direct reports", "Asha Rao: 14 hours", "Ravi Teja")
+                .doesNotContain("Sowmya", "Sam Coder", "Olga");
+        // Employees: refused, nothing read.
+        Conversation employee = routedChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", HOURS_ROUTES);
+        assertThat(employee.ask("Who worked the most hours last week?").text()).contains("only to HR and Company Admin");
+        verify(employee.world.timesheets, never()).listForUser(WaviEvaluationWorld.ADMIN.userId());
+    }
+
+    // --- Managers, accounts and dates ---------------------------------------------------------------------------
+
+    @Test
+    void managerAndAccountQuestionsUseAssignmentsAndSayWhatTheyCannotCount() {
+        Map<String, String> routes = Map.of(
+                "reporting managers", "find_people|{\"filter\":\"MANAGERS\"}",
+                "most direct reports", "find_people|{\"filter\":\"MANAGERS\"}",
+                "total users", "find_people|{\"filter\":\"ACCOUNT_COUNTS\"}",
+                "last 30 days", "find_people|{\"filter\":\"JOINED\"}",
+                "first employee added", "find_people|{\"filter\":\"JOINED\"}");
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, confidence, routes);
+            assertThat(admin.ask("Who are all the reporting managers in our organization?").text()).as(confidence)
+                    .contains("1 reporting manager", "Hari Kumar: 2 direct reports", "2 people have no reporting manager");
+            assertThat(admin.ask("Which manager has the most direct reports?").text())
+                    .contains("Most direct reports: Hari Kumar (2).");
+            assertThat(admin.ask("What is the difference between our total users and total employees?").text())
+                    .contains("3 Employee accounts and 1 HR account (4 in total)", "outnumber Employee accounts by 1",
+                            "Company Admin accounts aren't part of the employee list");
+            // Today is 2026-11-05: the last 30 days are 2026-10-06 to 2026-11-05.
+            assertThat(admin.ask("Show employees who joined in the last 30 days.").text()).as(confidence)
+                    .contains("who joined between 2026-10-06 and 2026-11-05", "Sowmya Grandhi", "Sam Coder")
+                    .doesNotContain("Olga Old", "Hari Kumar (");
+            assertThat(admin.ask("Who was the first employee added to Waypoint?").text())
+                    .contains("Hari Kumar", "by employment start date", "can't tell who was added to Waypoint first");
+        }
+    }
+
+    // --- References established by an analytical answer ----------------------------------------------------------
+
+    @Test
+    void aPersonIdentifiedByADirectoryAnswerIsTheReferentOfThePronounsThatFollow() {
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, confidence,
+                    Map.of("newest employee", "find_people|{\"filter\":\"JOINED\"}",
+                            "phone", "unsupported_field|{\"field\":\"PHONE_NUMBER\"}"));
+            assertThat(admin.ask("Who is the newest employee in our organization?").text()).contains("Sam Coder");
+            assertThat(admin.ask("When did that person join?").text()).as(confidence).isEqualTo("Sam Coder joined on 2026-11-01.");
+            assertThat(admin.ask("What is their job title?").text()).contains("Software Engineer");
+            assertThat(admin.ask("Who is their reporting manager?").text()).contains("Sam Coder").doesNotContain("Priya Nair");
+            // The P0 rule still holds for the established referent.
+            assertThat(admin.ask("What is their phone number?").text()).isEqualTo(MyHrChatService.OWN_DETAILS_ONLY);
+        }
+        // A list answer establishes no single referent: a pronoun then asks which person.
+        Conversation list = routedChat(WaviEvaluationWorld.ADMIN, "HIGH", Map.of("software engineers", "find_people|{\"filter\":\"JOB_TITLE\"}"));
+        list.ask("Show me the software engineers");
+        assertThat(list.ask("When did she join?").text()).doesNotContain("Sam Coder joined", "Sowmya Grandhi joined");
+    }
+
+    // --- Requests and timesheet explanations ----------------------------------------------------------------------
+
+    @Test
+    void approvalAndSubmissionQuestionsKeepTheirTargetAndExplainOnlyWhatIsRecorded() {
+        // "Why hasn't my manager approved my timesheet?": the timesheet's real status, never the manager assignment.
+        for (boolean routed : ROUTING_MODES) {
+            Conversation employee = routed ? routedChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", Map.of()) : fixedChat(WaviEvaluationWorld.EMPLOYEE);
+            String why = employee.ask("Why hasn't my manager approved my timesheet?").text();
+            assertThat(why).as("routed=" + routed).contains("waiting for review").doesNotContain("records the assignment itself");
+        }
+        // "Who submitted ...?" is never answered with how-to steps.
+        assertThat(fixedChat(WaviEvaluationWorld.HR).ask("Who submitted the latest profile change request?").text())
+                .doesNotContain("Open Profile Change Requests and submit a request");
+        // Every approval type is counted for "how many requests require my approval".
+        Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, "HIGH", Map.of("require my approval", "get_my_pending_work|{}"));
+        assertThat(admin.ask("How many requests require my approval?").text())
+                .contains("submitted timesheets", "profile change requests", "document request");
+    }
+
+    // --- Organization overview ---------------------------------------------------------------------------------
+
+    private static final Map<String, String> OVERVIEW_ROUTES = Map.of(
+            "health report", "get_organization_overview|{\"focus\":\"SUMMARY\"}",
+            "executive summary", "get_organization_overview|{\"focus\":\"SUMMARY\"}",
+            "top three problems", "get_organization_overview|{\"focus\":\"PRIORITIES\"}",
+            "15 minutes", "get_organization_overview|{\"focus\":\"PRIORITIES\"}",
+            "manager-wise", "get_organization_overview|{\"focus\":\"MANAGER_APPROVALS\"}",
+            "missing timesheets and pending document", "get_organization_overview|{\"focus\":\"MISSING_AND_PENDING\"}");
+
+    @Test
+    void broadQuestionsAreAnsweredFromExistingSummariesWithFactsSeparatedFromSuggestions() {
+        for (WaviEvaluationWorld.Person reviewer : List.of(WaviEvaluationWorld.ADMIN, WaviEvaluationWorld.HR)) {
+            for (String confidence : CONFIDENCES) {
+                String where = reviewer.role() + " " + confidence;
+                Conversation chat = routedChat(reviewer, confidence, OVERVIEW_ROUTES);
+                chat.world.service.usePayrollReadinessService(readinessFixture());
+                stubTeamHours(chat);
+                String health = chat.ask("Give me a complete HR health report for our organization.").text();
+                assertThat(health).as(where).containsSubsequence("Facts:", "Timesheets awaiting review",
+                        "Payroll readiness (November 2026): 1 of 4 ready; 3 not ready; cutoff 2026-11-10", "Suggested next steps:");
+                String top = chat.ask("What are my top three problems I need to resolve today?").text();
+                assertThat(top).as(where).startsWith("Top priorities in").contains("1. Approve or reject the timesheets keeping 1 employee")
+                        .contains("I can't act on them for you").doesNotContain("4. ");
+                assertThat(chat.ask("If I have only 15 minutes today, which HR tasks should I prioritize?").text())
+                        .isEqualTo(top);
+                assertThat(chat.ask("Identify employees who have missing timesheets and pending document requests.").text())
+                        .as(where).contains("Ravi Teja", "missing timesheet for November 2026");
+            }
+        }
+        Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, "HIGH", OVERVIEW_ROUTES);
+        stubTeamHours(admin);
+        assertThat(admin.ask("Give me a manager-wise breakdown of pending approvals.").text())
+                .contains("Hari Kumar: 1", "Priya Nair: 2", "aren't assigned per manager");
+        Conversation employee = routedChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", OVERVIEW_ROUTES);
+        assertThat(employee.ask("Give me an executive summary of our organization.").text()).contains("only to HR and Company Admin");
+    }
+
+    @Test
+    void aLowConfidenceAnalyticalDecisionIsNeverExecuted() {
+        Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, "LOW", HOURS_ROUTES);
+        stubTeamHours(admin);
+        assertThat(admin.ask("Who worked the most hours last week?").text()).doesNotContain("recorded the most hours");
+    }
+    @Test
+    void anUnusableRouterAnswerIsNotUnderstoodButARealRouterFailureIsReportedAsUnavailable() {
+        WaviEvaluationWorld.Options invalid = routedOptions();
+        invalid.semanticRouter = WaviEvaluationWorld.RouterBehaviour.INVALID;
+        String notUnderstood = new Conversation(WaviEvaluationWorld.ADMIN, invalid).ask("Give me an executive summary of our organization.").text();
+        assertThat(notUnderstood).isNotEqualTo(MyHrChatService.ROUTER_UNAVAILABLE_REPLY).doesNotContain("temporarily unavailable");
+
+        WaviEvaluationWorld.Options down = routedOptions();
+        down.semanticRouter = WaviEvaluationWorld.RouterBehaviour.UNAVAILABLE;
+        assertThat(new Conversation(WaviEvaluationWorld.ADMIN, down).ask("Give me an executive summary of our organization.").text())
+                .isEqualTo(MyHrChatService.ROUTER_UNAVAILABLE_REPLY);
+        // Greetings never depend on the router.
+        assertThat(new Conversation(WaviEvaluationWorld.ADMIN, down).ask("hello there").text()).startsWith("Hello");
+    }
+    // === Reliability pass: manager aggregation, date words, deadlines, HR scope, approved hours, documents, chat ===
+
+    @Test
+    void aManagerQuestionWithoutANameIsAnAggregationNeverAFailedLookup() {
+        // A Claude choice of the name filter (REPORTS_TO) with no manager named still gets the per-manager counts.
+        Map<String, String> routes = Map.of("most direct reports", "find_people|{\"filter\":\"REPORTS_TO\"}",
+                "largest team", "find_people|{\"filter\":\"REPORTS_TO\"}",
+                "report to each", "find_people|{\"filter\":\"MANAGERS\"}",
+                "no direct reports", "find_people|{\"filter\":\"MANAGERS\"}",
+                "reports to hari", "find_people|{\"filter\":\"REPORTS_TO\"}");
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, confidence, routes);
+            Mockito.when(admin.world.employees.list(WaviEvaluationWorld.ADMIN.userId())).thenReturn(List.of(ORG.get(0), ORG.get(1),
+                    ORG.get(2), ORG.get(3), person("e5", "Hana Hr", "HR", "HR Generalist", java.time.LocalDate.of(2025, 3, 3), null)));
+            for (String question : List.of("Which manager has the most direct reports?", "Who has the largest team?",
+                    "How many employees report to each manager?")) {
+                assertThat(admin.ask(question).text()).as(confidence + " " + question)
+                        .contains("Hari Kumar: 2 direct reports", "Most direct reports: Hari Kumar (2).")
+                        .doesNotContain("couldn't match");
+            }
+            assertThat(admin.ask("Which managers have no direct reports?").text())
+                    .contains("HR accounts with no active direct reports: Hana Hr.");
+            // A named manager is still a filter, never the aggregate.
+            assertThat(admin.ask("Who reports to Hari?").text()).contains("reporting to Hari Kumar", "Sowmya Grandhi")
+                    .doesNotContain("Most direct reports");
+        }
+    }
+
+    @Test
+    void lastBeforeAPeriodIsAPeriodAndCalendarJoinWindowsAreExact() {
+        Map<String, String> routes = Map.of("pending timesheets from last month",
+                "analyze_team_hours|{\"window\":\"LAST_MONTH\",\"analysis\":\"PENDING\"}",
+                "joined last month", "find_people|{\"filter\":\"JOINED\"}",
+                "joined this month", "find_people|{\"filter\":\"JOINED\"}",
+                "last 90 days", "find_people|{\"filter\":\"JOINED\"}");
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, confidence, routes);
+            stubTeamHours(admin);
+            // After a people answer, "last month" still isn't "the last person in that list".
+            admin.ask("Who are my employees?");
+            String pending = admin.ask("Which employees have pending timesheets from last month?").text();
+            assertThat(pending).as(confidence).contains("2026-10-01 to 2026-10-31").doesNotContain("Employee ID:");
+            assertThat(admin.ask("Who joined last month?").text()).contains("between 2026-10-01 and 2026-10-31", "Sowmya Grandhi")
+                    .doesNotContain("Sam Coder", "Olga Old");
+            assertThat(admin.ask("Who joined this month?").text()).contains("between 2026-11-01 and 2026-11-30", "Sam Coder")
+                    .doesNotContain("Sowmya Grandhi");
+            assertThat(admin.ask("Show people who joined in the last 90 days").text())
+                    .contains("between 2026-08-07 and 2026-11-05", "Sowmya Grandhi", "Sam Coder").doesNotContain("Olga Old");
+        }
+    }
+
+    private static PayrollReadinessService readinessWithCutoff(java.time.LocalDate cutoff, boolean hrOwnRowNotReady) {
+        PayrollReadinessService service = readinessFixture();
+        var period = new com.waypoint.dto.myhr.PayrollReadinessPeriodResponse(java.time.LocalDate.of(2026, 11, 1),
+                "November 2026", java.time.LocalDate.of(2026, 10, 1), java.time.LocalDate.of(2026, 10, 31), cutoff, 0);
+        var base = service.getReadiness("x", null, null, null, "ALL", null, null, "EMPLOYEE_ASC", 0, 100);
+        List<com.waypoint.dto.myhr.PayrollReadinessRowResponse> rows = new ArrayList<>(base.content());
+        if (hrOwnRowNotReady) {
+            rows.add(readinessRow(WaviEvaluationWorld.HR.userId(), WaviEvaluationWorld.HR.name(),
+                    com.waypoint.enums.PayrollReadinessState.MISSING_TIMESHEET,
+                    com.waypoint.enums.PayrollReadinessResponsibility.EMPLOYEE_ACTION_REQUIRED, "2 required days are not covered.", 0, true));
+        }
+        var summary = new com.waypoint.dto.myhr.PayrollReadinessSummaryResponse(rows.size(), 1, 0, 1, rows.size() - 1, 1, 0, 1, 0,
+                java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO);
+        Mockito.when(service.getReadiness(anyString(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt()))
+                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, rows.size(), 1));
+        return service;
+    }
+
+    @Test
+    void payrollRecommendationsRespectTheCutoffAndHrsOwnPlaceInItsScope() {
+        Map<String, String> routes = Map.of("cutoff has passed", "get_payroll_readiness|{\"ask\":\"ACTIONS\"}",
+                "improve readiness", "get_payroll_readiness|{\"ask\":\"ACTIONS\"}",
+                "blocking payroll", "get_payroll_readiness|{\"ask\":\"EXPLAIN\"}",
+                "top three problems", "get_organization_overview|{\"focus\":\"PRIORITIES\"}");
+        // Today is 2026-11-05. A cutoff already passed is said, and no step is "before the cutoff".
+        Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, "HIGH", routes);
+        admin.world.service.usePayrollReadinessService(readinessWithCutoff(java.time.LocalDate.of(2026, 11, 1), false));
+        String late = admin.ask("What should we do if the cutoff has passed?").text();
+        assertThat(late).startsWith("The payroll cutoff for November 2026 has passed. The cutoff was 2026-11-01 (4 days ago).")
+                .contains("Waypoint doesn't record how late timesheets or approvals are handled")
+                .doesNotContain("before the cutoff", "Check Payroll Readiness again before");
+        assertThat(admin.ask("What is blocking payroll?").text()).contains("The cutoff was 2026-11-01 (4 days ago).");
+        // A future cutoff is counted down.
+        Conversation early = routedChat(WaviEvaluationWorld.ADMIN, "HIGH", routes);
+        early.world.service.usePayrollReadinessService(readinessWithCutoff(java.time.LocalDate.of(2026, 11, 10), false));
+        assertThat(early.ask("What should I do to improve readiness?").text()).contains("The cutoff is 2026-11-10 (5 days away).");
+
+        // HR: their own unready timesheet is their own step, never one of the people to remind.
+        Conversation hr = routedChat(WaviEvaluationWorld.HR, "HIGH", routes);
+        hr.world.service.usePayrollReadinessService(readinessWithCutoff(java.time.LocalDate.of(2026, 11, 10), true));
+        String plan = hr.ask("What should I do to improve readiness?").text();
+        assertThat(plan).contains("1. Your own timesheet is not ready (Missing timesheet", "2 employees need to act themselves",
+                "2 employees eligible for a reminder");
+        String top = hr.ask("What are the top three problems I need to resolve today?").text();
+        assertThat(top).contains("Complete or correct your own timesheet").doesNotContain("Remind 3 employees");
+    }
+
+    @Test
+    void fewerIssuesThanAskedForAreReportedAsSuchNeverPaddedOut() {
+        Conversation hr = routedChat(WaviEvaluationWorld.HR, "HIGH",
+                Map.of("top three problems", "get_organization_overview|{\"focus\":\"PRIORITIES\"}"));
+        // No readiness, empty queues: whatever few issues exist are listed as "only N", with no invented third one.
+        Mockito.when(hr.world.timesheets.queueSummary(anyString())).thenReturn(null);
+        Mockito.when(hr.world.profileChanges.queueSummary(anyString())).thenReturn(null);
+        Mockito.when(hr.world.documents.queueSummary(anyString())).thenReturn(null);
+        String top = hr.ask("What are the top three problems I need to resolve today?").text();
+        assertThat(top).satisfiesAnyOf(text -> assertThat(text).startsWith("I found only"),
+                text -> assertThat(text).startsWith("Nothing in"));
+        assertThat(top).doesNotContain("3. ");
+    }
+
+    @Test
+    void approvedHoursAreApprovedOnlyOnEveryPath() {
+        // Own hours, through the router's tool: the approved metric the question names is kept.
+        Conversation employee = routedChat(WaviEvaluationWorld.EMPLOYEE, "HIGH",
+                Map.of("approved hours", "get_my_timesheets|{\"period\":\"MONTH\",\"month\":\"2026-10\",\"detail\":\"HOURS\"}"));
+        String own = employee.ask("Total how many approved hours for October 2026?").text();
+        assertThat(own).contains("approved hours: 136 hours").contains("160 hours in total");
+        // The router's own-hours tool keeps the metric too, whichever route answered above.
+        Conversation tools = new Conversation(WaviEvaluationWorld.EMPLOYEE, true);
+        assertThat(tool(tools, WaviTools.GET_MY_TIMESHEETS, Map.of("period", "MONTH", "month", "2026-10", "detail", "HOURS"),
+                "approved hours for October 2026")).contains("approved hours: 136 hours");
+        assertThat(tool(tools, WaviTools.GET_MY_TIMESHEETS, Map.of("period", "MONTH", "month", "2026-10", "detail", "HOURS"),
+                "hours for October 2026")).contains("the Hours Overview total is 160 hours");
+        // Team hours: approved days only, recorded totals never presented as approved.
+        Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, "HIGH",
+                Map.of("approved hours", "analyze_team_hours|{\"window\":\"LAST_WEEK\",\"analysis\":\"TOTAL\"}",
+                        "submitted hours", "analyze_team_hours|{\"window\":\"LAST_WEEK\",\"analysis\":\"TOTAL\"}"));
+        stubTeamHours(admin);
+        assertThat(admin.ask("What were the team's total approved hours last week?").text())
+                .startsWith("Total approved hours in your organization for 2026-10-26 to 2026-11-01: 40 hours.")
+                .contains("Sowmya Grandhi: 40 hours", "Sam Coder: 0 hours", "Approved hours: days whose Hours Overview entry");
+        assertThat(admin.ask("What were the team's total submitted hours last week?").text())
+                .startsWith("Total submitted hours in your organization for 2026-10-26 to 2026-11-01: 52 hours.");
+    }
+
+    @Test
+    void documentTypeQuestionsAreAnsweredFromTheFormsOwnListWithEligibility() {
+        Map<String, String> routes = Map.of("documents", "get_requestable_documents|{}", "document types", "get_requestable_documents|{}",
+                "request", "get_requestable_documents|{}", "ask hr for", "get_requestable_documents|{}");
+        for (String confidence : CONFIDENCES) {
+            for (WaviEvaluationWorld.Person person : List.of(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.HR)) {
+                String where = person.role() + " " + confidence;
+                Conversation chat = routedChat(person, confidence, routes);
+                for (String list : List.of("What documents can I request?", "Which document types are available?",
+                        "what r all the documents i can request")) {
+                    assertThat(chat.ask(list).text()).as(where + " " + list).startsWith("You can request these document types")
+                            .contains("Offer Letter", "Salary Verification Letter", "LCA", "PERM", "I-140", "Signed I-983",
+                                    "Other Employment Document").doesNotContain("Employment Letter,");
+                }
+                assertThat(chat.ask("Can I request I-140?").text()).as(where).startsWith("Yes - I-140 is one of the document types")
+                        .contains("uploads the document to your request");
+                assertThat(chat.ask("is a PERM document something I can ask HR for").text()).startsWith("Yes - PERM");
+                assertThat(chat.ask("Can I request my relieving letter?").text()).contains("Experience and Relieving Letter",
+                        "HR prepares and sends it");
+                assertThat(chat.ask("Can I request a green card sponsorship letter?").text())
+                        .startsWith("That isn't one of the document types on the Request Documents form");
+            }
+            // A Company Admin approves rather than requests.
+            Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, confidence, routes);
+            assertThat(admin.ask("What documents can I request?").text())
+                    .startsWith("Company Admin accounts don't request documents through Request Documents");
+        }
+        // No reporting manager recorded: the type is listed, and the missing prerequisite is said.
+        WaviEvaluationWorld.Options noManager = routedOptions();
+        noManager.noManager = true;
+        Conversation orphan = new Conversation(WaviEvaluationWorld.EMPLOYEE, noManager);
+        Mockito.doReturn(WaviEvaluationWorld.routed(decision("get_requestable_documents", "{}", "HIGH")))
+                .when(orphan.world.claude).routeJsonWithUsage(anyString(), anyString(), Mockito.anyMap(), Mockito.anyInt(), anyString());
+        assertThat(orphan.ask("Can I request an offer letter?").text()).contains("Yes - Offer Letter",
+                "You don't have an active reporting manager recorded");
+    }
+
+    @Test
+    void chatShorthandIsNormalizedBeforeAnyRouteReadsIt() {
+        for (String greeting : List.of("how r u doing", "how r u doing today", "hey how r u")) {
+            assertThat(fixedChat(WaviEvaluationWorld.ADMIN).ask(greeting).text()).as(greeting)
+                    .isEqualTo("I'm doing well, thanks for asking! How can I help you today?");
+        }
+        assertThat(WaviSpelling.correct("what r ur hours")).isEqualTo("what are your hours");
+        // Names and IDs are not shorthand.
+        assertThat(WaviSpelling.correct("who is ruth u-lee wpt-1002")).isEqualTo("who is ruth u-lee wpt-1002");
+    }
+    // === Live-routing reliability: Claude-shaped decisions, wrong tool choices, abstaining router ===============
+
+    /** Every argument present, unused ones as the prompt's "not given" values: what a real Claude decision carries. */
+    private static final String FULL_OWN_HOURS = "{\"period\":\"WEEK\",\"date\":\"\",\"month\":\"\",\"range\":\"\","
+            + "\"relative\":\"LAST_WEEK\",\"weeksAgo\":0,\"detail\":\"HOURS\"}";
+
+    private static Conversation liveChat(WaviEvaluationWorld.Person person, String confidence, Map<String, String> routes) {
+        Conversation chat = routedChat(person, confidence, routes);
+        chat.world.service.usePayrollReadinessService(readinessFixture());
+        stubTeamHours(chat);
+        Mockito.when(chat.world.employees.list(WaviEvaluationWorld.ADMIN.userId())).thenReturn(List.of(ORG.get(0), ORG.get(1),
+                person("v1", "vasavi anna", "HR", "HR Manager", java.time.LocalDate.of(2024, 1, 1), "TARDUADMIN"),
+                person("k1", "Kiran Kumar", "EMPLOYEE", "Developer", java.time.LocalDate.of(2025, 1, 1), "vasavi anna"),
+                person("k2", "Lata Rao", "EMPLOYEE", "Developer", java.time.LocalDate.of(2025, 2, 1), "vasavi anna")));
+        return chat;
+    }
+
+    private static Conversation abstaining(WaviEvaluationWorld.Person person) {
+        WaviEvaluationWorld.Options options = routedOptions();
+        options.semanticRouter = WaviEvaluationWorld.RouterBehaviour.ABSTAIN;
+        Conversation chat = new Conversation(person, options);
+        stubScopes(chat);
+        chat.world.service.usePayrollReadinessService(readinessFixture());
+        stubTeamHours(chat);
+        return chat;
+    }
+
+    @Test
+    void wrongRouterChoicesForManagerQuestionsAreRepairedToTheManagerAggregate() {
+        Map<String, String> routes = Map.of(
+                "most direct reports", "get_people_summary|{}",
+                "most active direct reports", "get_my_profile_field|{\"field\":\"REPORTING_MANAGER\"}",
+                "largest team", "find_people|{\"filter\":\"ROLE_COUNTS\",\"joined\":\"\"}",
+                "report to vasavi", "get_team_member|{\"field\":\"REPORTING_MANAGER\",\"ordinal\":0}");
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = liveChat(WaviEvaluationWorld.ADMIN, confidence, routes);
+            assertThat(admin.ask("Which manager has the most direct reports?").text()).as(confidence)
+                    .contains("vasavi anna: 2 direct reports", "Most direct reports: vasavi anna (2).");
+            assertThat(admin.ask("Who has the largest team?").text()).contains("Most direct reports: vasavi anna (2).");
+            // The reporting direction is kept: the people who report TO vasavi anna, never vasavi anna's own manager.
+            String reports = admin.ask("Which employees report to vasavi anna?").text();
+            assertThat(reports).as(confidence).contains("reporting to vasavi anna", "Kiran Kumar", "Lata Rao")
+                    .doesNotContain("vasavi anna reports to", "TARDUADMIN");
+        }
+        // HR: a ranking over managers is never the HR user's own manager.
+        Conversation hr = liveChat(WaviEvaluationWorld.HR, "HIGH", routes);
+        String ranking = hr.ask("Which manager has the most active direct reports within my authorized scope?").text();
+        assertThat(ranking).contains("Most direct reports").doesNotContain("Your reporting manager is");
+        // Routing that abstains: the interpreter never turns the ranking into "who is my manager".
+        assertThat(abstaining(WaviEvaluationWorld.HR).ask("Which manager has the most active direct reports within my "
+                + "authorized scope?").text()).doesNotContain("Your reporting manager is");
+    }
+
+    @Test
+    void teamHoursQuestionsSentToOwnHoursToolsAreRepairedAndKeepTheirConditions() {
+        Map<String, String> routes = Map.of(
+                "most recorded hours last week", "get_my_timesheets|" + FULL_OWN_HOURS,
+                "fewer than 40 hours this week", "list_my_timesheets|{\"status\":\"UNSPECIFIED\"}",
+                "total approved hours last month", "get_my_timesheets|" + FULL_OWN_HOURS,
+                "compare the team", "get_my_timesheets|" + FULL_OWN_HOURS);
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = liveChat(WaviEvaluationWorld.ADMIN, confidence, routes);
+            assertThat(admin.ask("Who worked the most recorded hours last week?").text()).as(confidence)
+                    .startsWith("Sowmya Grandhi recorded the most hours in your organization for 2026-10-26 to 2026-11-01")
+                    .doesNotContain("Company Admin accounts don't submit timesheets");
+            assertThat(admin.ask("Show employees who submitted fewer than 40 hours this week.").text())
+                    .contains("fewer than 40 submitted hours", "2026-11-02 to 2026-11-05");
+            assertThat(admin.ask("What were the organization's total approved hours last month?").text())
+                    .startsWith("Total approved hours in your organization for 2026-10-01 to 2026-10-31");
+            assertThat(admin.ask("Compare the team's submitted hours this week with last week.").text())
+                    .contains("for the same 4 days of the previous week");
+        }
+        // A user's own hours question is never repaired into team hours.
+        Conversation employee = liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", Map.of("which week", "get_my_timesheets|" + FULL_OWN_HOURS));
+        assertThat(employee.ask("which week did I work the most hours").text()).doesNotContain("only to HR and Company Admin");
+    }
+
+    @Test
+    void payrollReadinessQuestionsSentToPolicyRetrievalAreAnsweredFromPayrollReadiness() {
+        Map<String, String> routes = Map.of(
+                "ready to run payroll", "policy_question|{}",
+                "percentage of employees", "policy_question|{}",
+                "preventing payroll", "general_help|{}",
+                "100% payroll readiness", "policy_question|{}",
+                "cutoff already past", "policy_question|{}");
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = liveChat(WaviEvaluationWorld.ADMIN, confidence, routes);
+            assertThat(admin.ask("Are we ready to run payroll for November 2026?").text()).as(confidence)
+                    .startsWith("Payroll readiness for November 2026: 1 of 4 employees are ready");
+            assertThat(admin.ask("What percentage of employees are payroll-ready?").text()).contains("25% (1 of 4");
+            assertThat(admin.ask("Which employees are preventing payroll readiness?").text()).contains("3 of 4 employees",
+                    "Ravi Teja");
+            assertThat(admin.ask("What should I do to reach 100% payroll readiness?").text()).startsWith("To reach 100%");
+            // Today 2026-11-05, fixture cutoff 2026-11-10.
+            // A yes/no question gets a yes or no (see loggedCutoffQuestionIsAnsweredYesOrNoFromTheDateAndToday).
+            assertThat(admin.ask("Is the November 2026 payroll cutoff already past?").text())
+                    .isEqualTo("No. The cutoff is 2026-11-10 (5 days away).");
+        }
+        // A genuine payroll policy question still goes to policy retrieval.
+        assertThat(WaviDecisionRepair.readinessAsk(List.of("what", "is", "the", "payroll", "policy", "for", "overtime"))).isNull();
+        // An Employee is never repaired onto the reviewers' readiness tool.
+        Conversation employee = liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", routes);
+        assertThat(employee.ask("Are we ready to run payroll for November 2026?").text()).doesNotContain("1 of 4");
+    }
+
+    @Test
+    void documentTypeQuestionsAreAnsweredEvenWhenTheRouterChoosesHowToGuidanceOrAbstains() {
+        Map<String, String> routes = Map.of("document", "workflow_help|{\"topic\":\"DOCUMENT_REQUEST\"}",
+                "request", "workflow_help|{\"topic\":\"DOCUMENT_REQUEST\"}");
+        for (Conversation chat : List.of(liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", routes), abstaining(WaviEvaluationWorld.EMPLOYEE),
+                fixedChat(WaviEvaluationWorld.EMPLOYEE))) {
+            assertThat(chat.ask("What documents can I request through Waypoint?").text()).startsWith("You can request these");
+            assertThat(chat.ask("List all the available document-request types.").text()).startsWith("You can request these");
+            assertThat(chat.ask("Can I request an LCA document?").text()).startsWith("Yes - LCA");
+            assertThat(chat.ask("Can I request a PERM document?").text()).startsWith("Yes - PERM");
+            assertThat(chat.ask("Can I request an I-140 document?").text()).startsWith("Yes - I-140");
+            assertThat(chat.ask("Can I request an H-1B transfer letter?").text()).startsWith("That isn't one of the document types");
+        }
+        // The status of the user's own requests is still a request lookup, not the type list.
+        assertThat(WaviRequestableDocuments.typesQuestion("is my document request approved")).isFalse();
+        assertThat(WaviRequestableDocuments.typesQuestion("what is the status of my LCA request")).isFalse();
+        assertThat(WaviRequestableDocuments.typesQuestion("can i request my relieving letter")).isTrue();
+    }
+
+    @Test
+    void reviewQueueListsKeepThePeriodAndAgeTheQuestionStates() {
+        for (Conversation admin : List.of(abstaining(WaviEvaluationWorld.ADMIN), fixedChat(WaviEvaluationWorld.ADMIN))) {
+            stubTeamHours(admin);
+            // Overlap with October 2026 by work period: Sam's Oct 19 - Nov 1 and Oct 26 - Nov 1 submissions; never
+            // Sowmya's Nov 2 - 8.
+            String october = admin.ask("Show pending timesheets covering October 2026.").text();
+            assertThat(october).contains("with a work period overlapping October 2026", "Sam Coder").doesNotContain("Sowmya Grandhi");
+            // By age: submitted before 2026-10-29 (more than seven days before 2026-11-05) - Sam's Oct 28 submission only.
+            String stale = admin.ask("Which submissions have been awaiting review for more than seven days?").text();
+            assertThat(stale).contains("submitted more than 7 days ago", "Sam Coder").doesNotContain("Sowmya Grandhi");
+        }
+        // A queue without per-item dates says it can't filter, instead of listing everything as if filtered.
+        String changes = fixedChat(WaviEvaluationWorld.ADMIN).ask("Show pending profile change requests from last month.").text();
+        assertThat(changes).startsWith("I can't filter profile change requests by date in chat");
+    }
+
+    @Test
+    void compoundQuestionsKeepTheirIntersectionAndBreakdown() {
+        Map<String, String> routes = Map.of("missing timesheets", "get_team_timesheets|{\"status\":\"UNSPECIFIED\",\"period\":\"UNSPECIFIED\","
+                        + "\"date\":\"\",\"month\":\"\",\"range\":\"\",\"relative\":\"UNSPECIFIED\",\"weeksAgo\":0,\"detail\":\"UNSPECIFIED\","
+                        + "\"ordinal\":0}",
+                "manager-wise", "get_my_pending_work|{\"area\":\"UNSPECIFIED\",\"ordinal\":0}");
+        Conversation admin = liveChat(WaviEvaluationWorld.ADMIN, "HIGH", routes);
+        assertThat(admin.ask("Which employees have both missing timesheets and open document requests?").text())
+                .contains("missing timesheet for November 2026 and an open document request");
+        assertThat(admin.ask("Give me a manager-wise breakdown of pending approvals.").text())
+                .contains("by reviewing manager", "aren't assigned per manager");
+    }
+
+    @Test
+    void selfProfileAndGreetingsAreNeverMisreadAsQuestionsAboutOthers() {
+        Map<String, String> routes = Map.of("address", "unsupported_field|{\"field\":\"HOME_ADDRESS\"}");
+        for (Conversation employee : List.of(liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", routes), abstaining(WaviEvaluationWorld.EMPLOYEE))) {
+            String address = employee.ask("What address is saved in my employee profile?").text();
+            assertThat(address).isNotEqualTo(MyHrChatService.OWN_DETAILS_ONLY).containsIgnoringCase("address")
+                    .doesNotStartWith("Your profile:");
+        }
+        // Still a refusal for another person's address, and for an employee's address asked about generally.
+        assertThat(liveChat(WaviEvaluationWorld.ADMIN, "HIGH", routes).ask("What is the employee Sowmya's address?").text())
+                .isEqualTo(MyHrChatService.OWN_DETAILS_ONLY);
+        for (String greeting : List.of("Hi Wavy, how are you doing today?", "hey wavy how r u", "Hello Wavi, how are you?")) {
+            assertThat(abstaining(WaviEvaluationWorld.EMPLOYEE).ask(greeting).text()).as(greeting)
+                    .isEqualTo("I'm doing well, thanks for asking! How can I help you today?");
+        }
+    }
+
+    @Test
+    void aRepairNeverRaisesConfidenceOrCrossesARole() {
+        // LOW stays LOW: the repaired decision is still not executed.
+        Conversation low = liveChat(WaviEvaluationWorld.ADMIN, "LOW", Map.of("most direct reports", "get_people_summary|{}"));
+        assertThat(low.ask("Which manager has the most direct reports?").text()).doesNotContain("Most direct reports:");
+        // An Employee's ranking question is never moved onto a reviewer tool.
+        Conversation employee = liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", Map.of("most direct reports", "get_people_summary|{}"));
+        assertThat(employee.ask("Which manager has the most direct reports?").text()).doesNotContain("vasavi", "Most direct reports:");
+        assertThat(WaviDecisionRepair.repair(new WaviRouterDecision(WaviRouterDecision.Intent.RECORD_LOOKUP,
+                "get_people_summary", Map.of(), WaviRouterDecision.Confidence.HIGH, List.of(), "english",
+                WaviRouterDecision.Source.CLAUDE), UserRole.EMPLOYEE,
+                "Which manager has the most direct reports?").repaired()).isFalse();
+    }
+    // === The November 28 live log: each logged Claude decision, replayed through the real chat entry ===========
+
+    @Test
+    void loggedGetTeamMemberForWhoReportsToIsAnsweredWithTheReportsOnTheRouterPath() {
+        // Logged: get_team_member, MEDIUM, field REPORTING_MANAGER.
+        Conversation admin = liveChat(WaviEvaluationWorld.ADMIN, "MEDIUM",
+                Map.of("report to vasavi", "get_team_member|{\"field\":\"REPORTING_MANAGER\",\"ordinal\":0}"));
+        Answer answer = admin.ask("Which employees report to vasavi anna?");
+        assertThat(answer.stage()).isEqualTo(MyHrChatService.RouteStage.ROUTER);
+        assertThat(answer.text()).contains("reporting to vasavi anna", "Kiran Kumar", "Lata Rao").doesNotContain("TARDUADMIN");
+        // The other direction keeps its meaning: whom vasavi reports to.
+        Conversation other = liveChat(WaviEvaluationWorld.ADMIN, "HIGH",
+                Map.of("vasavi anna report to", "get_team_member|{\"field\":\"REPORTING_MANAGER\",\"ordinal\":0}"));
+        assertThat(other.ask("Who does vasavi anna report to?").text()).contains("TARDUADMIN");
+    }
+
+    @Test
+    void loggedUnsupportedRequestsForSupportedOperationsAreRecoveredOnlyWhenEverythingIsExplicit() {
+        Map<String, String> routes = Map.of(
+                "total approved hours last month", "unsupported_request|{\"reason\":\"HISTORY_OR_DATE_RANGE\"}",
+                "most active direct reports", "unsupported_request|{\"reason\":\"PEOPLE_AGGREGATE\"}",
+                "missing timesheets and open document", "unsupported_request|{\"reason\":\"NOT_AVAILABLE_IN_WAYPOINT\"}",
+                "hours some time", "unsupported_request|{\"reason\":\"HISTORY_OR_DATE_RANGE\"}",
+                "salary", "unsupported_request|{\"reason\":\"NOT_AVAILABLE_IN_WAYPOINT\"}");
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = liveChat(WaviEvaluationWorld.ADMIN, confidence, routes);
+            Answer hours = admin.ask("What were the organization's total approved hours last month?");
+            assertThat(hours.stage()).isEqualTo(MyHrChatService.RouteStage.ROUTER);
+            assertThat(hours.text()).as(confidence).startsWith("Total approved hours in your organization for 2026-10-01 to 2026-10-31");
+            assertThat(admin.ask("Which employees have both missing timesheets and open document requests?").text())
+                    .contains("missing timesheet for November 2026 and an open document request");
+            // No named window: nothing is guessed, the honest unsupported answer stays.
+            assertThat(admin.ask("show the team's hours some time").text()).doesNotContain("Total submitted hours");
+            // A genuinely unsupported question keeps its answer.
+            assertThat(admin.ask("what is the salary of everyone").text()).doesNotContain("Most direct reports", "Total");
+        }
+        Conversation hr = liveChat(WaviEvaluationWorld.HR, "MEDIUM", routes);
+        assertThat(hr.ask("Which manager has the most active direct reports within my authorized scope?").text())
+                .contains("Most direct reports").doesNotContain("Your reporting manager is");
+        // An Employee's unsupported answer is never turned into a reviewer tool.
+        Conversation employee = liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", routes);
+        assertThat(employee.ask("Which manager has the most active direct reports within my authorized scope?").text())
+                .doesNotContain("Most direct reports");
+    }
+
+    @Test
+    void loggedDocumentDecisionsMatchTheToolContractAndNeverReachPolicyRetrieval() {
+        // The contract: the type Claude names is one of the form's types, nothing else validates.
+        Conversation tools = new Conversation(WaviEvaluationWorld.EMPLOYEE, true);
+        assertThat(tool(tools, WaviTools.GET_REQUESTABLE_DOCUMENTS, Map.of("type", "PERM"), "Can I request a PERM document?"))
+                .startsWith("Yes - PERM");
+        assertThat(tool(tools, WaviTools.GET_REQUESTABLE_DOCUMENTS, Map.of("type", "UNSPECIFIED"), "which documents can I request"))
+                .startsWith("You can request these");
+        assertThat(tool(tools, WaviTools.GET_REQUESTABLE_DOCUMENTS, Map.of("type", "H1B_EXTENSION"), "an H-1B extension?"))
+                .doesNotStartWith("Yes -");
+        // An argument outside the contract (the logged UNKNOWN_ARGUMENT) is answered from the catalog, never policy.
+        Conversation chat = liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH",
+                Map.of("perm document available", "get_requestable_documents|{\"document\":\"PERM\"}"));
+        Answer answer = chat.ask("PERM document available for me?");
+        assertThat(answer.text()).startsWith("Yes - PERM").doesNotContain("company policies", "couldn't find this");
+        verify(chat.world.claude, never()).chat(Mockito.any(MyHrGroundedPrompt.class));
+    }
+
+    @Test
+    void loggedOwnAddressDecisionIsTheUsersOwnAndOtherPeoplesAddressesStayRefused() {
+        // Logged: unsupported_field, HIGH, field HOME_ADDRESS.
+        Map<String, String> routes = Map.of("address", "unsupported_field|{\"field\":\"HOME_ADDRESS\"}");
+        Conversation employee = liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", routes);
+        assertThat(employee.ask("What address is saved in my employee profile?").text())
+                .isNotEqualTo(MyHrChatService.OWN_DETAILS_ONLY).containsIgnoringCase("address");
+        for (String other : List.of("What is his address?", "What is her home address?", "What is Ravi Teja's address?",
+                "What address does that employee have?")) {
+            Conversation chat = liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", routes);
+            chat.ask("Who is Ravi?");
+            assertThat(chat.ask(other).text()).as(other).isEqualTo(MyHrChatService.OWN_DETAILS_ONLY);
+        }
+    }
+
+    @Test
+    void loggedReviewQueueDecisionAppliesTheAgeConditionAndTheContinuationKeepsThePeriod() {
+        // Logged: get_review_queue, HIGH, TIMESHEETS LIST.
+        Conversation admin = liveChat(WaviEvaluationWorld.ADMIN, "HIGH",
+                Map.of("more than seven days", "get_review_queue|{\"queue\":\"TIMESHEETS\",\"detail\":\"LIST\"}"));
+        Answer stale = admin.ask("Which submissions have been awaiting review for more than seven days?");
+        assertThat(stale.stage()).isEqualTo(MyHrChatService.RouteStage.ROUTER);
+        assertThat(stale.text()).contains("submitted more than 7 days ago", "Sam Coder").doesNotContain("Sowmya Grandhi");
+        // Logged: answered by the continuation shortcut without the router. The period is kept on that path too.
+        Conversation queue = liveChat(WaviEvaluationWorld.ADMIN, "HIGH", Map.of());
+        queue.ask("What needs my approval?");
+        String october = queue.ask("Show pending timesheets covering October 2026.").text();
+        assertThat(october).contains("with a work period overlapping October 2026").doesNotContain("Sowmya Grandhi");
+    }
+
+    @Test
+    void loggedCutoffQuestionIsAnsweredYesOrNoFromTheDateAndToday() {
+        Map<String, String> routes = Map.of("cutoff", "get_payroll_readiness|{\"ask\":\"CUTOFF\",\"month\":\"\"}");
+        // Today 2026-11-05.
+        Conversation ahead = liveChat(WaviEvaluationWorld.ADMIN, "HIGH", routes);
+        ahead.world.service.usePayrollReadinessService(readinessWithCutoff(java.time.LocalDate.of(2026, 11, 10), false));
+        assertThat(ahead.ask("Is the November 2026 payroll cutoff already past?").text())
+                .isEqualTo("No. The cutoff is 2026-11-10 (5 days away).");
+        assertThat(ahead.ask("Is the payroll cutoff still open?").text()).isEqualTo("Yes. The cutoff is 2026-11-10 (5 days away).");
+        Conversation passed = liveChat(WaviEvaluationWorld.ADMIN, "HIGH", routes);
+        passed.world.service.usePayrollReadinessService(readinessWithCutoff(java.time.LocalDate.of(2026, 11, 1), false));
+        assertThat(passed.ask("Is the November 2026 payroll cutoff already past?").text())
+                .isEqualTo("Yes. The cutoff was 2026-11-01 (4 days ago).");
+        // Not a yes/no question: the date and its status, no "Yes".
+        assertThat(passed.ask("When is the payroll cutoff?").text()).startsWith("Payroll readiness for November 2026:");
+    }
+
+    @Test
+    void aLoggedRouterTimeoutIsReportedHonestlyAndNeverAnsweredWithTheWrongData() {
+        WaviEvaluationWorld.Options down = routedOptions();
+        down.semanticRouter = WaviEvaluationWorld.RouterBehaviour.UNAVAILABLE;
+        Conversation admin = new Conversation(WaviEvaluationWorld.ADMIN, down);
+        stubScopes(admin);
+        String reply = admin.ask("Which manager has the most direct reports?").text();
+        // No route may answer the ranking with headcounts, the user's own manager, or any list while the router is out.
+        assertThat(reply).isEqualTo(MyHrChatService.ROUTER_UNAVAILABLE_REPLY);
+    }
+    // === Pending age: items waiting NOW longer than N days, never "historical counts are unavailable" ===========
+
+    private static com.waypoint.dto.myhr.TimesheetResponse queued(String id, String userId, String name, String managerUserId,
+            com.waypoint.enums.TimesheetStatus status, java.time.LocalDate submitted) {
+        java.time.LocalDateTime at = submitted.atTime(9, 0);
+        return new com.waypoint.dto.myhr.TimesheetResponse(id, userId, userId, name, UserRole.EMPLOYEE, managerUserId, null,
+                null, submitted.minusDays(6), submitted, List.of(), java.math.BigDecimal.valueOf(40), List.of(), status, at,
+                at, at, null, null, null, null);
+    }
+
+    /** Today is 2026-11-05: A 16 days old, B exactly 7 days, C 2 days (all pending), D approved 35 days ago. */
+    private static void stubAgedQueue(Conversation chat) {
+        String hr = WaviEvaluationWorld.HR.userId();
+        var records = List.of(
+                queued("A", "t1", "Asha Rao", hr, com.waypoint.enums.TimesheetStatus.SUBMITTED, java.time.LocalDate.of(2026, 10, 20)),
+                queued("B", "t2", "Ravi Teja", hr, com.waypoint.enums.TimesheetStatus.SUBMITTED, java.time.LocalDate.of(2026, 10, 29)),
+                queued("C", "e1", "Sowmya Grandhi", null, com.waypoint.enums.TimesheetStatus.SUBMITTED, java.time.LocalDate.of(2026, 11, 3)),
+                queued("D", "e2", "Sam Coder", null, com.waypoint.enums.TimesheetStatus.APPROVED, java.time.LocalDate.of(2026, 10, 1)));
+        Mockito.when(chat.world.timesheets.listForUser(WaviEvaluationWorld.ADMIN.userId())).thenReturn(records);
+        Mockito.when(chat.world.timesheets.listForUser(hr)).thenReturn(records);
+    }
+
+    private static final String LOGGED_HISTORY = "unsupported_request|{\"reason\":\"HISTORY_OR_DATE_RANGE\"}";
+
+    @Test
+    void theLoggedUnsupportedHistoryDecisionForPendingAgeIsTheCurrentQueueFilteredBySubmissionAge() {
+        for (String confidence : CONFIDENCES) {
+            Conversation admin = liveChat(WaviEvaluationWorld.ADMIN, confidence, Map.of("seven days", LOGGED_HISTORY,
+                    "thirty days", LOGGED_HISTORY, "a week", LOGGED_HISTORY));
+            stubAgedQueue(admin);
+            Answer more = admin.ask("Which submissions have been awaiting review for more than seven days?");
+            assertThat(more.stage()).as(confidence).isEqualTo(MyHrChatService.RouteStage.ROUTER);
+            // More than seven days: A only. Exactly seven (B), two (C) and the approved one (D) are not listed.
+            assertThat(more.text()).as(confidence).contains("submitted more than 7 days ago", "Asha Rao")
+                    .doesNotContain("Ravi Teja", "Sowmya Grandhi", "Sam Coder", "historical", "History");
+            // At least seven days: exactly seven is included.
+            assertThat(admin.ask("Which timesheets have been pending for at least seven days?").text())
+                    .contains("submitted at least 7 days ago", "Asha Rao", "Ravi Teja").doesNotContain("Sowmya Grandhi", "Sam Coder");
+            // A week, in other words.
+            assertThat(admin.ask("anything still waiting on review for over a week?").text()).doesNotContain("Sowmya Grandhi", "Sam Coder");
+            // No match: said, with the condition, not the whole queue.
+            assertThat(admin.ask("Which submissions have been awaiting review for more than thirty days?").text())
+                    .startsWith("No timesheets are waiting for review in your organization, submitted more than 30 days ago");
+        }
+        // LOW confidence: the router decision is never executed (not the ROUTER stage); the deterministic route answers
+        // from the same authorized queue, with the same age condition applied.
+        Conversation low = liveChat(WaviEvaluationWorld.ADMIN, "LOW", Map.of("seven days", LOGGED_HISTORY));
+        stubAgedQueue(low);
+        Answer lowAnswer = low.ask("Which submissions have been awaiting review for more than seven days?");
+        assertThat(lowAnswer.stage()).isNotEqualTo(MyHrChatService.RouteStage.ROUTER);
+        assertThat(lowAnswer.text()).contains("submitted more than 7 days ago").doesNotContain("Ravi Teja", "Sowmya Grandhi", "Sam Coder");
+    }
+
+    @Test
+    void pastReviewDurationsAndOtherShapesStayUnsupportedNeverAnUnfilteredQueue() {
+        Map<String, String> routes = Map.of("approvals take", LOGGED_HISTORY, "less than seven days", LOGGED_HISTORY,
+                "approved more than", LOGGED_HISTORY);
+        Conversation admin = liveChat(WaviEvaluationWorld.ADMIN, "HIGH", routes);
+        stubAgedQueue(admin);
+        for (String history : List.of("How long did approvals take for submissions older than seven days?",
+                "Which timesheets were approved more than seven days ago?",
+                "Which submissions have been waiting for less than seven days?")) {
+            String reply = admin.ask(history).text();
+            assertThat(reply).as(history).doesNotContain("Asha Rao", "Ravi Teja", "Sowmya Grandhi", "waiting for review in your organization:");
+        }
+        assertThat(WaviDecisionRepair.currentQueueAgeQuestion(List.of("how", "long", "did", "approvals", "take", "over", "7", "days")))
+                .isFalse();
+        assertThat(WaviDecisionRepair.pendingAge(List.of("pending", "at", "least", "two", "weeks"))).isEqualTo(new WaviDecisionRepair.Age(14, true));
+        assertThat(WaviDecisionRepair.pendingAge(List.of("waiting", "more", "than", "7", "days"))).isEqualTo(new WaviDecisionRepair.Age(7, false));
+        assertThat(WaviDecisionRepair.pendingAge(List.of("waiting", "less", "than", "7", "days"))).isNull();
+    }
+
+    @Test
+    void pendingAgeQueuesStayInsideEachRolesReviewScope() {
+        Map<String, String> routes = Map.of("seven days", LOGGED_HISTORY);
+        // HR: only timesheets assigned to them from their active direct reports (A, B) - never C or D.
+        Conversation hr = liveChat(WaviEvaluationWorld.HR, "HIGH", routes);
+        stubAgedQueue(hr);
+        assertThat(hr.ask("Which submissions have been awaiting review for at least seven days?").text())
+                .contains("Asha Rao", "Ravi Teja").doesNotContain("Sowmya Grandhi", "Sam Coder");
+        // Employee: no review queue at all; the unsupported answer is never turned into a reviewer tool.
+        Conversation employee = liveChat(WaviEvaluationWorld.EMPLOYEE, "HIGH", routes);
+        stubAgedQueue(employee);
+        assertThat(employee.ask("Which submissions have been awaiting review for more than seven days?").text())
+                .doesNotContain("Asha Rao", "Ravi Teja", "Sowmya Grandhi");
+        // A queue without per-item dates says it can't apply the age.
+        Conversation changes = liveChat(WaviEvaluationWorld.ADMIN, "HIGH", Map.of("seven days", LOGGED_HISTORY));
+        assertThat(changes.ask("Which profile change requests have been pending for more than seven days?").text())
+                .startsWith("I can't filter profile change requests by date in chat");
+    }
+
+    // === Clarification keeps the original question: decision, age and period survive the scope reply ==============
+
+    private static com.waypoint.dto.myhr.TimesheetResponse decidedSheet(String id, String userId, String name, String managerUserId,
+            com.waypoint.enums.TimesheetStatus status, java.time.LocalDate reviewed) {
+        java.time.LocalDateTime submitted = reviewed.minusDays(2).atTime(9, 0);
+        return new com.waypoint.dto.myhr.TimesheetResponse(id, userId, userId, name, UserRole.EMPLOYEE, managerUserId, null,
+                null, reviewed.minusDays(9), reviewed.minusDays(3), List.of(), java.math.BigDecimal.valueOf(40), List.of(),
+                status, submitted, submitted, submitted, managerUserId, reviewed.atTime(15, 0), null, null);
+    }
+
+    /**
+     * Today is 2026-11-05. Pending: A (16 days), C (2 days). Approved: P 20 days ago (HR's report t1), Q 3 days ago (t2),
+     * R 30 days ago (e2, not HR's), the Company Admin's own S 12 days ago and HR's own H 10 days ago. Rejected: X 9 days ago.
+     */
+    private static void stubDecidedTimesheets(Conversation chat) {
+        String hr = WaviEvaluationWorld.HR.userId();
+        String admin = WaviEvaluationWorld.ADMIN.userId();
+        var approved = com.waypoint.enums.TimesheetStatus.APPROVED;
+        var records = List.of(
+                queued("A", "t1", "Asha Rao", hr, com.waypoint.enums.TimesheetStatus.SUBMITTED, java.time.LocalDate.of(2026, 10, 20)),
+                queued("C", "e1", "Sowmya Grandhi", null, com.waypoint.enums.TimesheetStatus.SUBMITTED, java.time.LocalDate.of(2026, 11, 3)),
+                decidedSheet("P", "t1", "Asha Rao", hr, approved, java.time.LocalDate.of(2026, 10, 16)),
+                decidedSheet("Q", "t2", "Ravi Teja", hr, approved, java.time.LocalDate.of(2026, 11, 2)),
+                decidedSheet("R", "e2", "Sam Coder", admin, approved, java.time.LocalDate.of(2026, 10, 6)),
+                decidedSheet("X", "t2", "Ravi Teja", hr, com.waypoint.enums.TimesheetStatus.REJECTED, java.time.LocalDate.of(2026, 10, 27)));
+        var adminOwn = decidedSheet("S", admin, "Admin Self", null, approved, java.time.LocalDate.of(2026, 10, 24));
+        var hrOwn = decidedSheet("H", hr, "Hr Self", admin, approved, java.time.LocalDate.of(2026, 10, 26));
+        var employeeOwn = decidedSheet("E", WaviEvaluationWorld.EMPLOYEE.userId(), "Employee Self", hr, approved,
+                java.time.LocalDate.of(2026, 10, 20));
+        var all = new ArrayList<>(records);
+        all.add(adminOwn);
+        all.add(hrOwn);
+        Mockito.when(chat.world.timesheets.listForUser(admin)).thenReturn(all);
+        Mockito.when(chat.world.timesheets.listForUser(hr)).thenReturn(all);
+        Mockito.when(chat.world.timesheets.listForUser(WaviEvaluationWorld.EMPLOYEE.userId())).thenReturn(List.of(employeeOwn));
+    }
+
+    private static final String APPROVED_QUESTION = "Which timesheets were approved more than seven days ago?";
+    /** The logged decision: the review history at MEDIUM, which the gate turns into the timesheet clarification. */
+    private static final String LOGGED_REVIEW_HISTORY = "get_my_review_history|{\"queue\":\"TIMESHEETS\",\"decision\":\"APPROVED\"}";
+    private static final String CLARIFY_TIMESHEETS = "clarify|{\"topic\":\"TIMESHEETS\",\"missing\":\"SCOPE\"}";
+
+    private static Conversation clarifyingAdmin(WaviEvaluationWorld.Person person, String confidence, String decision) {
+        Conversation chat = liveChat(person, confidence, Map.of("approved more than", decision, "rejected more than", decision,
+                "approved at least", decision));
+        stubDecidedTimesheets(chat);
+        return chat;
+    }
+
+    @Test
+    void theLoggedClarificationKeepsApprovedAndTheAgeAndNeverAnswersWithThePendingQueue() {
+        for (String[] route : List.of(new String[]{"MEDIUM", LOGGED_REVIEW_HISTORY}, new String[]{"HIGH", CLARIFY_TIMESHEETS},
+                new String[]{"MEDIUM", CLARIFY_TIMESHEETS})) {
+            Conversation admin = clarifyingAdmin(WaviEvaluationWorld.ADMIN, route[0], route[1]);
+            assertThat(admin.ask(APPROVED_QUESTION).text()).as(route[1])
+                    .isEqualTo("For timesheets approved more than 7 days ago: do you mean your own timesheets, or timesheets in your organization?");
+            String reply = admin.ask("Submissions assigned for my review").text();
+            // Approved more than 7 days before 2026-11-05, in the organization: H (HR's own, 10 days), P (20) and R (30).
+            assertThat(reply).as(route[1]).startsWith("3 timesheets in your organization were approved more than 7 days ago")
+                    .contains("Hr Self", "Asha Rao", "Sam Coder").doesNotContain("Ravi Teja", "Sowmya Grandhi", "Admin Self",
+                            "waiting for review", "pending");
+            assertThat(reply.indexOf("Asha Rao")).isLessThan(reply.indexOf("Sam Coder"));
+        }
+    }
+
+    @Test
+    void eachScopeReplyResolvesOnlyTheMissingDetail() {
+        java.util.Map<String, java.util.function.Consumer<String>> replies = new java.util.LinkedHashMap<>();
+        replies.put("My team's submissions", r -> assertThat(r).contains("Asha Rao", "Sam Coder").doesNotContain("Ravi Teja"));
+        replies.put("the ones assigned for my review", r -> assertThat(r).contains("Asha Rao", "Sam Coder"));
+        replies.put("My own", r -> assertThat(r).startsWith("1 of your own timesheets was approved more than 7 days ago")
+                .doesNotContain("Asha Rao", "Sam Coder"));
+        replies.put("mine", r -> assertThat(r).startsWith("1 of your own timesheets was approved"));
+        for (var entry : replies.entrySet()) {
+            Conversation admin = clarifyingAdmin(WaviEvaluationWorld.ADMIN, "MEDIUM", LOGGED_REVIEW_HISTORY);
+            admin.ask(APPROVED_QUESTION);
+            entry.getValue().accept(admin.ask(entry.getKey()).text());
+        }
+    }
+
+    @Test
+    void anUnclearReplyReasksOnceKeepingTheOriginalThenStopsWithoutLooping() {
+        for (String unclear : List.of("Yes", "No", "Timesheet", "The approved ones")) {
+            Conversation admin = clarifyingAdmin(WaviEvaluationWorld.ADMIN, "MEDIUM", LOGGED_REVIEW_HISTORY);
+            admin.ask(APPROVED_QUESTION);
+            Answer again = admin.ask(unclear);
+            assertThat(again.text()).as(unclear).startsWith("For timesheets approved more than 7 days ago: do you mean your own")
+                    .doesNotContain("Asha Rao", "Sowmya Grandhi");
+            // The re-ask still remembers the original: the scope reply now answers it.
+            assertThat(admin.ask("the ones I review").text()).as(unclear)
+                    .startsWith("3 timesheets in your organization were approved more than 7 days ago");
+        }
+        Conversation admin = clarifyingAdmin(WaviEvaluationWorld.ADMIN, "MEDIUM", LOGGED_REVIEW_HISTORY);
+        admin.ask(APPROVED_QUESTION);
+        admin.ask("Yes");
+        assertThat(admin.ask("Yes").text()).startsWith("I still can't tell which timesheets you mean")
+                .doesNotContain("Asha Rao");
+        // Ended: a third reply is not answered as a scope reply to the old question.
+        assertThat(admin.ask("the ones I review").text()).doesNotStartWith("2 of timesheets in your organization were approved");
+    }
+
+    @Test
+    void aPeriodReplyIsKeptAndANewTopicCancelsThePendingClarification() {
+        Conversation admin = clarifyingAdmin(WaviEvaluationWorld.ADMIN, "MEDIUM", LOGGED_REVIEW_HISTORY);
+        admin.ask(APPROVED_QUESTION);
+        assertThat(admin.ask("Last month").text()).startsWith("For timesheets approved more than 7 days ago in ")
+                .contains("do you mean your own");
+        // October 2026 and more than 7 days ago: P (Oct 16) and R (Oct 6); the period was kept across the re-ask.
+        assertThat(admin.ask("the ones I review").text()).contains("Asha Rao", "Sam Coder").doesNotContain("Ravi Teja");
+
+        Conversation fresh = clarifyingAdmin(WaviEvaluationWorld.ADMIN, "MEDIUM", LOGGED_REVIEW_HISTORY);
+        fresh.ask(APPROVED_QUESTION);
+        // A new, independent question is answered on its own; the old question is not resumed.
+        assertThat(fresh.ask("What is my employee ID?").text()).doesNotContain("approved more than 7 days ago");
+        assertThat(fresh.ask("Submissions assigned for my review").text())
+                .doesNotStartWith("3 timesheets in your organization were approved more than 7 days ago");
+    }
+
+    @Test
+    void theClarifiedRequestIsAuthorizedForTheVerifiedRoleNotByTheRememberedQuestion() {
+        // HR: only their active direct reports' timesheets assigned to them - P (Asha Rao); never R (another manager's).
+        Conversation hr = clarifyingAdmin(WaviEvaluationWorld.HR, "MEDIUM", LOGGED_REVIEW_HISTORY);
+        hr.ask(APPROVED_QUESTION);
+        assertThat(hr.ask("Submissions assigned for my review").text())
+                .startsWith("1 timesheet from your direct reports was approved more than 7 days ago")
+                .contains("Asha Rao").doesNotContain("Sam Coder", "Ravi Teja", "Hr Self");
+        Conversation hrOwn = clarifyingAdmin(WaviEvaluationWorld.HR, "MEDIUM", LOGGED_REVIEW_HISTORY);
+        hrOwn.ask(APPROVED_QUESTION);
+        assertThat(hrOwn.ask("My own").text()).startsWith("1 of your own timesheets was approved").doesNotContain("Asha Rao");
+        // Employee: own records only, answered without asking whose; never widened by a later reply.
+        Conversation employee = clarifyingAdmin(WaviEvaluationWorld.EMPLOYEE, "MEDIUM", CLARIFY_TIMESHEETS);
+        assertThat(employee.ask(APPROVED_QUESTION).text()).startsWith("1 of your own timesheets was approved more than 7 days ago");
+        assertThat(employee.ask("My team's submissions").text()).doesNotContain("Asha Rao", "Sam Coder");
+    }
+
+    @Test
+    void decisionAndAgeDistinctionsSurviveTheClarification() {
+        // Rejected, not approved: X (Ravi Teja, 9 days ago) only.
+        Conversation admin = clarifyingAdmin(WaviEvaluationWorld.ADMIN, "MEDIUM", CLARIFY_TIMESHEETS);
+        admin.ask("Which timesheets were rejected more than seven days ago?");
+        assertThat(admin.ask("Submissions assigned for my review").text())
+                .startsWith("1 timesheet in your organization was rejected more than 7 days ago").contains("Ravi Teja")
+                .doesNotContain("Asha Rao", "Sam Coder");
+        Conversation low = clarifyingAdmin(WaviEvaluationWorld.ADMIN, "LOW", LOGGED_REVIEW_HISTORY);
+        // LOW confidence never executes the router's choice; whatever answers never lists the pending queue.
+        assertThat(low.ask(APPROVED_QUESTION).text()).doesNotContain("Sowmya Grandhi", "waiting for review in your organization");
+    }
+
+    // === Live first turn: "approved more than seven days ago" logged as unsupported_request HIGH =====================
+
+    private static final String LIVE_UNSUPPORTED = "unsupported_request|{\"reason\":\"HISTORY_OR_DATE_RANGE\"}";
+    private static final String LIVE_TEAM_ANY = "get_team_timesheets|{\"status\":\"ANY\"}";
+    private static final String LIVE_PENDING = "get_review_queue|{\"queue\":\"TIMESHEETS\",\"detail\":\"LIST\"}";
+
+    /** Every message the live router saw, routed to the decision it logged. */
+    private static Conversation liveHistory(WaviEvaluationWorld.Person person, String confidence) {
+        Conversation chat = liveChat(person, confidence, Map.of("approved more than", LIVE_UNSUPPORTED,
+                "approve more than", LIVE_UNSUPPORTED, "over a week", LIVE_UNSUPPORTED,
+                "rejected more than", LIVE_UNSUPPORTED, "approvals take", LIVE_UNSUPPORTED,
+                "assigned for my review", LIVE_PENDING, "team's submissions", LIVE_TEAM_ANY, "my own", LIVE_TEAM_ANY,
+                "yes", LIVE_TEAM_ANY));
+        stubDecidedTimesheets(chat);
+        return chat;
+    }
+
+    @Test
+    void theLiveUnsupportedFirstTurnEntersARealClarificationAndTheReplyKeepsApprovedAndTheAge() {
+        for (String confidence : List.of("HIGH", "MEDIUM", "LOW")) {
+            Conversation admin = liveHistory(WaviEvaluationWorld.ADMIN, confidence);
+            Answer first = admin.ask(APPROVED_QUESTION);
+            // Never "historical timesheets are unsupported": an explicit clarification, created before the router.
+            assertThat(first.stage()).as(confidence).isEqualTo(MyHrChatService.RouteStage.PRECISE);
+            assertThat(first.text()).as(confidence).startsWith("For timesheets approved more than 7 days ago: do you mean")
+                    .doesNotContainIgnoringCase("unsupported").doesNotContain("historical");
+            Answer reply = admin.ask("Submissions assigned for my review");
+            assertThat(reply.stage()).as(confidence).isEqualTo(MyHrChatService.RouteStage.CONTINUATION);
+            assertThat(reply.text()).as(confidence)
+                    .startsWith("3 timesheets in your organization were approved more than 7 days ago")
+                    .doesNotContain("Sowmya Grandhi", "waiting for review", "Ravi Teja");
+        }
+    }
+
+    @Test
+    void theLiveHrSequencesKeepTheDecisionAndScopeNeverAllStatusesOrLoops() {
+        Conversation hr = liveHistory(WaviEvaluationWorld.HR, "HIGH");
+        hr.ask(APPROVED_QUESTION);
+        // Logged as get_team_timesheets status ANY: here the pending clarification answers it - approved, by date.
+        assertThat(hr.ask("My team's submissions").text())
+                .startsWith("1 timesheet from your direct reports was approved more than 7 days ago")
+                .contains("Asha Rao").doesNotContain("Ravi Teja", "submitted", "Sam Coder");
+        Conversation own = liveHistory(WaviEvaluationWorld.HR, "HIGH");
+        own.ask(APPROVED_QUESTION);
+        assertThat(own.ask("My own").text()).startsWith("1 of your own timesheets was approved more than 7 days ago");
+        // Repeated "Yes": one re-ask that names the kept condition, then a stop - never policy retrieval.
+        Conversation yes = liveHistory(WaviEvaluationWorld.HR, "HIGH");
+        yes.ask(APPROVED_QUESTION);
+        Mockito.clearInvocations(yes.world.retrieval);
+        assertThat(yes.ask("Yes").text()).startsWith("For timesheets approved more than 7 days ago: do you mean your own");
+        assertThat(yes.ask("Yes").text()).startsWith("I still can't tell which timesheets you mean");
+        Mockito.verifyNoInteractions(yes.world.retrieval);
+    }
+
+    @Test
+    void directAndClarifiedHistoryShareOneMeaning() {
+        Conversation admin = liveHistory(WaviEvaluationWorld.ADMIN, "HIGH");
+        String clarified = admin.ask(APPROVED_QUESTION).text();
+        assertThat(clarified).contains("do you mean");
+        String viaReply = admin.ask("timesheets in my organization").text();
+        // Named scope: answered directly, the same records as the clarified request.
+        assertThat(admin.ask("Show all timesheets approved more than seven days ago in my organization").text()).isEqualTo(viaReply);
+        // "Over a week": seven days, exclusive.
+        assertThat(admin.ask("Which approved timesheets in the organization are from over a week ago?").text())
+                .isEqualTo(viaReply);
+        // "Did I approve": only the reviewer's own decisions (R and H were decided by the admin; P by HR).
+        assertThat(admin.ask("Which timesheets did I approve more than seven days ago?").text())
+                .startsWith("2 timesheets in your organization were approved by you more than 7 days ago")
+                .contains("Sam Coder", "Hr Self").doesNotContain("Asha Rao");
+        // At least 10 days includes H (exactly 10); more than 10 does not.
+        assertThat(admin.ask("Which timesheets in my organization were approved at least ten days ago?").text())
+                .contains("Hr Self");
+        assertThat(admin.ask("Which timesheets in my organization were approved more than ten days ago?").text())
+                .doesNotContain("Hr Self").contains("Asha Rao");
+        // My own: the user's own records only.
+        assertThat(admin.ask("Which of my own timesheets were approved more than seven days ago?").text())
+                .startsWith("1 of your own timesheets was approved more than 7 days ago");
+    }
+
+    @Test
+    void otherDateMeaningsAndUnsupportedHistoryAnalyticsAreNotTurnedIntoApprovalDates() {
+        Conversation admin = liveHistory(WaviEvaluationWorld.ADMIN, "HIGH");
+        // Durations: still unsupported, never a list.
+        assertThat(admin.ask("How long did approvals take for timesheets approved more than seven days ago?").text())
+                .doesNotContain("Asha Rao", "Sam Coder", "do you mean");
+        // Pending age: the current queue by submission date, not approval history.
+        Conversation queue = liveChat(WaviEvaluationWorld.ADMIN, "HIGH", Map.of("seven days", LOGGED_HISTORY));
+        stubAgedQueue(queue);
+        assertThat(queue.ask("Which submissions have been awaiting review for more than seven days?").text())
+                .contains("submitted more than 7 days ago");
+        assertThat(MyHrChatService.decisionAge(List.of("from", "over", "a", "week", "ago")))
+                .isEqualTo(new WaviDecisionRepair.Age(7, false));
+    }
+
+    @Test
+    void aNewTopicClearsTheLiveClarificationAndRolesAreRecheckedOnResolution() {
+        Conversation admin = liveHistory(WaviEvaluationWorld.ADMIN, "HIGH");
+        admin.ask(APPROVED_QUESTION);
+        assertThat(admin.ask("What is my employee ID?").text()).doesNotContain("approved more than 7 days ago");
+        assertThat(admin.ask("Submissions assigned for my review").text()).doesNotContain("approved more than 7 days ago");
+        // Employee: never asked about other people's records; their own are answered directly.
+        Conversation employee = liveHistory(WaviEvaluationWorld.EMPLOYEE, "HIGH");
+        assertThat(employee.ask(APPROVED_QUESTION).text()).startsWith("1 of your own timesheets was approved more than 7 days ago")
+                .doesNotContain("Asha Rao", "Sam Coder");
+        assertThat(employee.ask("Which timesheets in my team were approved more than seven days ago?").text())
+                .startsWith("Only HR and Company Admin accounts can see timesheets reviewed for other people");
+    }
+
+    // === Combined directory filters: a recorded job title AND a reporting manager, in the reviewer's scope ===========
+
+    /** Synthetic organization: Meera Iyer manages three Software Engineers, a Developer and a QA Engineer. */
+    private static final List<com.waypoint.dto.myhr.EmployeeSummaryResponse> DIRECTORY = List.of(
+            person("d1", "Nina Park", "EMPLOYEE", "Software Engineer", java.time.LocalDate.of(2025, 1, 6), "Meera Iyer"),
+            person("d2", "Omar Haddad", "EMPLOYEE", "Software Engineer", java.time.LocalDate.of(2025, 3, 3), "Meera Iyer"),
+            person("d3", "Lena Fox", "EMPLOYEE", "Software Engineer", java.time.LocalDate.of(2025, 5, 5), "Meera Iyer"),
+            person("d4", "Raj Malik", "EMPLOYEE", "Developer", java.time.LocalDate.of(2025, 6, 2), "Meera Iyer"),
+            person("d5", "Ida Stone", "EMPLOYEE", "QA Engineer", java.time.LocalDate.of(2024, 2, 1), "Meera Iyer"),
+            person("d6", "Paul Kent", "EMPLOYEE", "Software Engineer", java.time.LocalDate.of(2024, 8, 1), "Tomas Berg"),
+            person("d7", "Meera Iyer", "HR", "HR Manager", java.time.LocalDate.of(2020, 1, 1), null),
+            person("d8", "Tomas Berg", "HR", "HR Manager", java.time.LocalDate.of(2020, 1, 1), null));
+
+    private static final String LIVE_OTHER_PERSON = "unsupported_request|{\"reason\":\"OTHER_PERSON\"}";
+    private static final String LIVE_MANAGER_TITLE = "get_team_member|{\"field\":\"JOB_TITLE\"}";
+
+    private static Conversation directoryChat(WaviEvaluationWorld.Person person, String confidence) {
+        Conversation chat = routedChat(person, confidence, Map.of("reporting to", LIVE_OTHER_PERSON, "report to", LIVE_OTHER_PERSON,
+                "under", LIVE_OTHER_PERSON, "direct reports", LIVE_OTHER_PERSON, "job titles", LIVE_MANAGER_TITLE,
+                "tell me about", "get_team_member|{\"field\":\"SUMMARY\"}"));
+        Mockito.when(chat.world.employees.list(WaviEvaluationWorld.ADMIN.userId())).thenReturn(DIRECTORY);
+        // HR scope: only part of the organization (Paul Kent and Lena Fox are outside it).
+        Mockito.when(chat.world.employees.list(WaviEvaluationWorld.HR.userId())).thenReturn(List.of(DIRECTORY.get(0),
+                DIRECTORY.get(1), DIRECTORY.get(3)));
+        return chat;
+    }
+
+    @Test
+    void aJobTitleAndAReportingManagerAreOneIntersectionNeverAnotherPersonRefusalOrTheManagersTitle() {
+        for (String confidence : List.of("HIGH", "MEDIUM", "LOW")) {
+            for (String question : List.of("Show me all Software Engineers reporting to Meera Iyer.",
+                    "Show Software Engineers who report to meera iyer, including their job titles.",
+                    "Software Engineers under Meera Iyer",
+                    "Show Meera Iyer's direct reports who are Software Engineers")) {
+                Conversation admin = directoryChat(WaviEvaluationWorld.ADMIN, confidence);
+                Answer answer = admin.ask(question);
+                assertThat(answer.text()).as(confidence + " " + question)
+                        .startsWith("3 people with the job title software engineer reporting to Meera Iyer in your organization:")
+                        .contains("Nina Park (Software Engineer; reports to Meera Iyer)", "Omar Haddad", "Lena Fox")
+                        // Not the Developer, the QA Engineer, another manager's engineer, or the manager's own title.
+                        .doesNotContain("Raj Malik", "Ida Stone", "Paul Kent", "HR Manager", "only access");
+            }
+        }
+    }
+
+    @Test
+    void singleFiltersStayAsTheyWereAndTitlesAreNotTreatedAsSynonyms() {
+        Conversation admin = directoryChat(WaviEvaluationWorld.ADMIN, "HIGH");
+        // Developers are the stored title "Developer" only, never the Software Engineers.
+        assertThat(admin.ask("Which developers report to Meera Iyer?").text())
+                .startsWith("1 person with the job title developer reporting to Meera Iyer").contains("Raj Malik")
+                .doesNotContain("Nina Park");
+        // Reports-to alone: all five direct reports.
+        assertThat(admin.ask("Which employees report to Meera Iyer?").text()).contains("Nina Park", "Raj Malik", "Ida Stone")
+                .doesNotContain("Paul Kent");
+        // Title alone: every Software Engineer, whoever their manager (the tool's own path).
+        assertThat(admin.ask("List all Software Engineers in my organization").text()).contains("Paul Kent", "Nina Park")
+                .doesNotContain("Raj Malik");
+        // No match: said with both conditions, not either list.
+        assertThat(admin.ask("Show QA Engineers reporting to Tomas Berg").text())
+                .startsWith("I don't see anyone with the job title qa engineer reporting to Tomas Berg");
+    }
+
+    @Test
+    void aCompleteNewQuestionIsNotReadAsAFieldOfThePersonJustDiscussed() {
+        Conversation admin = directoryChat(WaviEvaluationWorld.ADMIN, "HIGH");
+        // A long conversation about the manager herself first.
+        admin.ask("Tell me about Meera Iyer");
+        admin.ask("Which employees report to Meera Iyer?");
+        Answer combined = admin.ask("Show Software Engineers who report to Meera Iyer, including their job titles.");
+        assertThat(combined.stage()).isEqualTo(MyHrChatService.RouteStage.PRECISE);
+        assertThat(combined.text()).startsWith("3 people with the job title software engineer reporting to Meera Iyer")
+                .doesNotContain("job title is HR");
+        // A real follow-up still works: "their job titles" after a list is not hijacked when no group is named.
+        assertThat(admin.ask("what about Tomas Berg?").text()).doesNotContain("3 people with the job title software engineer");
+    }
+
+    @Test
+    void combinedDirectoryFiltersStayInsideEachRolesScope() {
+        // HR: only their scope - Lena Fox (outside it) never appears.
+        Conversation hr = directoryChat(WaviEvaluationWorld.HR, "HIGH");
+        assertThat(hr.ask("Show me all Software Engineers reporting to Meera Iyer.").text())
+                .startsWith("2 people with the job title software engineer reporting to Meera Iyer among your active direct reports")
+                .doesNotContain("Lena Fox", "Paul Kent");
+        // Employee: no colleague directory, whatever the phrasing or router decision.
+        Conversation employee = directoryChat(WaviEvaluationWorld.EMPLOYEE, "HIGH");
+        assertThat(employee.ask("Show me all Software Engineers reporting to Meera Iyer.").text())
+                .doesNotContain("Nina Park", "Omar Haddad", "Lena Fox", "Raj Malik");
+        // Another organization's manager is not in scope: no match, never someone else's records.
+        Conversation admin = directoryChat(WaviEvaluationWorld.ADMIN, "HIGH");
+        assertThat(admin.ask("Show Software Engineers reporting to Zed Outsider").text())
+                .doesNotContain("Nina Park", "Paul Kent", "Omar Haddad");
+        // Only work directory fields: never contact, address or pay details.
+        assertThat(admin.ask("Show me all Software Engineers reporting to Meera Iyer.").text())
+                .doesNotContainIgnoringCase("phone").doesNotContainIgnoringCase("address").doesNotContainIgnoringCase("salary");
+    }
+
+    // === Document requests by person: which employees, at which stage =================================================
+
+    private static com.waypoint.dto.myhr.DocumentRequestResponse requestBy(String id, String byId, String byName, String forId,
+            com.waypoint.enums.RequestedDocumentType type, com.waypoint.enums.DocumentRequestStatus status, String title) {
+        return new com.waypoint.dto.myhr.DocumentRequestResponse(id, byId, null, null, null, null, null, null, byName,
+                UserRole.EMPLOYEE, forId, null, null, UserRole.HR, type, title, List.of(), null, null, null, null, List.of(),
+                List.of(), null, status, null, null, null, null, null, null, java.time.LocalDateTime.of(2026, 11, 1, 9, 0),
+                null, null, null, false);
+    }
+
+    /** Synthetic requests at every stage; one requester has two, one record has no requester name. */
+    private static void stubRequesters(Conversation chat) {
+        String hr = WaviEvaluationWorld.HR.userId();
+        var type = com.waypoint.enums.RequestedDocumentType.OFFER_LETTER;
+        var records = List.of(
+                requestBy("R1", "d1", "Nina Park", hr, type, com.waypoint.enums.DocumentRequestStatus.PENDING, "Offer Letter"),
+                requestBy("R2", "d1", "Nina Park", hr, type, com.waypoint.enums.DocumentRequestStatus.SUBMITTED, "Experience Letter"),
+                requestBy("R3", "d2", "Omar Haddad", "hr-other", type, com.waypoint.enums.DocumentRequestStatus.PENDING, "Salary Verification"),
+                requestBy("R4", "d3", "Lena Fox", hr, type, com.waypoint.enums.DocumentRequestStatus.FULFILLED, "Employment Verification"),
+                requestBy("R5", "d4", "Raj Malik", hr, type, com.waypoint.enums.DocumentRequestStatus.REJECTED, "LCA"),
+                requestBy("R6", null, null, hr, type, com.waypoint.enums.DocumentRequestStatus.PENDING, "PERM"),
+                requestBy("R7", "d5", "Ida Stone", hr, com.waypoint.enums.RequestedDocumentType.I983,
+                        com.waypoint.enums.DocumentRequestStatus.SUBMITTED, "I-983"));
+        Mockito.when(chat.world.documents.list(WaviEvaluationWorld.ADMIN.userId())).thenReturn(records);
+        Mockito.when(chat.world.documents.list(hr)).thenReturn(records);
+        Mockito.when(chat.world.documents.list(WaviEvaluationWorld.EMPLOYEE.userId())).thenReturn(List.of());
+    }
+
+    /** The logged decisions: the overview for "pending", and a one-person clarification for "prepared by HR". */
+    private static Conversation requestersChat(WaviEvaluationWorld.Person person, String confidence) {
+        Conversation chat = routedChat(person, confidence, Map.of(
+                "pending document requests", "get_review_queue|{\"queue\":\"DOCUMENT_REQUESTS\"}",
+                "prepared by hr", "clarify|{\"missing\":\"PERSON\"}",
+                "tell me about them", "clarify|{\"missing\":\"PERSON\"}"));
+        stubRequesters(chat);
+        return chat;
+    }
+
+    private static final String PREPARED_BY_HR = "Which employees have document requests that are still being prepared by HR? "
+            + "Please provide their names and request statuses.";
+
+    @Test
+    void whichEmployeesHavePendingDocumentRequestsNamesEachWithEveryOpenStageNeverACountOnly() {
+        for (String confidence : List.of("HIGH", "MEDIUM", "LOW")) {
+            Conversation admin = requestersChat(WaviEvaluationWorld.ADMIN, confidence);
+            String reply = admin.ask("Which employees have pending document requests?").text();
+            assertThat(reply).as(confidence)
+                    .startsWith("3 employees have document requests being prepared by HR or awaiting approval or returned "
+                            + "for correction in your organization:")
+                    .contains("- Ida Stone: I-983 (I-983 submitted for review)",
+                            "- Nina Park: Offer Letter (being prepared by HR); Experience Letter (awaiting Company Admin approval)",
+                            "- Omar Haddad: Salary Verification (being prepared by HR)",
+                            "1 matching request has no requester name recorded")
+                    .doesNotContain("Lena Fox", "Raj Malik", "No document requests are waiting");
+        }
+    }
+
+    @Test
+    void preparedByHrIsAListOfEmployeesNeverAOnePersonClarification() {
+        for (String confidence : List.of("HIGH", "MEDIUM")) {
+            Conversation admin = requestersChat(WaviEvaluationWorld.ADMIN, confidence);
+            assertThat(admin.ask(PREPARED_BY_HR).text()).as(confidence)
+                    .startsWith("2 employees have document requests being prepared by HR in your organization:")
+                    .contains("- Nina Park: Offer Letter (being prepared by HR)", "- Omar Haddad: Salary Verification")
+                    .doesNotContain("Experience Letter", "Ida Stone", "Which person");
+        }
+        // Multi-turn: after the overview, and while a one-person clarification is pending, it is still the list.
+        Conversation admin = requestersChat(WaviEvaluationWorld.ADMIN, "HIGH");
+        admin.ask("Which employees have pending document requests?");
+        admin.ask("tell me about them");
+        assertThat(admin.ask(PREPARED_BY_HR).text()).startsWith("2 employees have document requests being prepared by HR");
+    }
+
+    @Test
+    void approvalCompletedRejectedAndNoMatchStagesStaySeparate() {
+        Conversation admin = requestersChat(WaviEvaluationWorld.ADMIN, "HIGH");
+        assertThat(admin.ask("Which employees have document requests awaiting my approval?").text())
+                .startsWith("2 employees have document requests awaiting approval in your organization:")
+                .contains("Nina Park: Experience Letter (awaiting Company Admin approval)", "Ida Stone")
+                .doesNotContain("Offer Letter", "Omar Haddad");
+        assertThat(admin.ask("Which employees have completed document requests?").text())
+                .startsWith("1 employee has document requests completed").contains("Lena Fox: Employment Verification (completed)");
+        assertThat(admin.ask("Who has rejected document requests?").text()).contains("Raj Malik: LCA (rejected)")
+                .doesNotContain("Nina Park");
+        assertThat(admin.ask("Which employees have cancelled document requests?").text())
+                .isEqualTo("No employees have document requests cancelled in your organization.");
+        // Own and one named person keep their own routes.
+        assertThat(admin.ask("Does Nina Park have pending document requests?").text()).doesNotStartWith("3 employees have");
+    }
+
+    @Test
+    void documentRequestersStayInsideEachRolesScope() {
+        // HR: only the requests assigned to them - Omar Haddad's (another HR's) never appears.
+        Conversation hr = requestersChat(WaviEvaluationWorld.HR, "HIGH");
+        assertThat(hr.ask(PREPARED_BY_HR).text()).startsWith("1 employee has document requests being prepared by HR assigned to you:")
+                .contains("Nina Park: Offer Letter").doesNotContain("Omar Haddad");
+        // Employee: never other employees' requests.
+        Conversation employee = requestersChat(WaviEvaluationWorld.EMPLOYEE, "HIGH");
+        assertThat(employee.ask("Which employees have pending document requests?").text())
+                .startsWith("I can only show your own document requests").doesNotContain("Nina Park", "Omar Haddad");
+        // Organization isolation: only the records the document service returns for this admin are ever read.
+        Conversation other = requestersChat(WaviEvaluationWorld.ADMIN, "HIGH");
+        Mockito.when(other.world.documents.list(WaviEvaluationWorld.ADMIN.userId())).thenReturn(List.of());
+        assertThat(other.ask("Which employees have pending document requests?").text())
+                .startsWith("No employees have document requests").doesNotContain("Nina Park");
+        Mockito.verify(other.world.documents, Mockito.never()).list(WaviEvaluationWorld.HR.userId());
+    }
+
+    // === Compound own-timesheet question: coverage of a day AND the hours entered on that day ========================
+
+    private static final java.time.LocalDate ASKED_DAY = java.time.LocalDate.of(2026, 11, 3);
+
+    private static com.waypoint.dto.myhr.MyHrTimesheetPeriodStatus covering(java.time.LocalDate from,
+            com.waypoint.enums.TimesheetStatus status) {
+        return new com.waypoint.dto.myhr.MyHrTimesheetPeriodStatus(from, from.plusDays(6), status,
+                status == com.waypoint.enums.TimesheetStatus.DRAFT ? null : from.plusDays(7).atTime(9, 0));
+    }
+
+    private static com.waypoint.dto.myhr.MyHrDailyHours dayHours(java.time.LocalDate day, String hours,
+            com.waypoint.enums.TimesheetStatus status) {
+        var entries = hours == null ? List.<com.waypoint.dto.myhr.MyHrDailyHours.Entry>of()
+                : List.of(new com.waypoint.dto.myhr.MyHrDailyHours.Entry(day, new java.math.BigDecimal(hours)));
+        return new com.waypoint.dto.myhr.MyHrDailyHours(day, day, status == null ? List.of()
+                : List.of(new com.waypoint.dto.myhr.MyHrDailyHours.Submission(day.minusDays(1), day.plusDays(5), status, entries)),
+                false);
+    }
+
+    private static Conversation dayChat(List<com.waypoint.dto.myhr.MyHrTimesheetPeriodStatus> coverage,
+                                        com.waypoint.dto.myhr.MyHrDailyHours hours) {
+        Conversation chat = abstaining(WaviEvaluationWorld.EMPLOYEE);
+        Mockito.when(chat.world.timesheets.getOwnStatusesOverlapping(Mockito.eq(WaviEvaluationWorld.EMPLOYEE.userId()),
+                Mockito.any(), Mockito.any())).thenReturn(coverage);
+        Mockito.when(chat.world.timesheets.getOwnDailyHours(Mockito.eq(WaviEvaluationWorld.EMPLOYEE.userId()),
+                Mockito.any(), Mockito.any())).thenReturn(hours);
+        return chat;
+    }
+
+    private static final String BOTH_PARTS = "Did I submit a timesheet covering November 3, 2026, and did I enter any hours "
+            + "specifically on November 3?";
+
+    @Test
+    void aCompoundDayQuestionAnswersCoverageAndTheDaysOwnHoursEachTime() {
+        var submitted = com.waypoint.enums.TimesheetStatus.SUBMITTED;
+        // 1. Submitted, zero hours that day.
+        String zero = dayChat(List.of(covering(ASKED_DAY.minusDays(1), submitted)), dayHours(ASKED_DAY, "0", submitted))
+                .ask(BOTH_PARTS).text();
+        assertThat(zero).startsWith("Timesheet covering Tue Nov 3, 2026: ").contains("\nHours entered on Tue Nov 3, 2026 itself: ");
+        String zeroHours = zero.substring(zero.indexOf("itself: "));
+        assertThat(zeroHours).contains("0 hours");
+        // 2. Submitted, positive hours that day - the day's hours, never the period total.
+        String eight = dayChat(List.of(covering(ASKED_DAY.minusDays(1), submitted)), dayHours(ASKED_DAY, "8", submitted))
+                .ask(BOTH_PARTS).text();
+        assertThat(eight.substring(eight.indexOf("itself: "))).contains("8").doesNotContain("40");
+        // 3. Several overlapping timesheets: both parts still present.
+        String several = dayChat(List.of(covering(ASKED_DAY.minusDays(1), submitted),
+                covering(ASKED_DAY.minusDays(2), com.waypoint.enums.TimesheetStatus.APPROVED)), dayHours(ASKED_DAY, "6", submitted))
+                .ask(BOTH_PARTS).text();
+        assertThat(several).contains("Timesheet covering", "itself: ");
+        // 4. Draft only, and 5. none covering the day: said, and the day's hours part is still answered.
+        String draft = dayChat(List.of(covering(ASKED_DAY.minusDays(1), com.waypoint.enums.TimesheetStatus.DRAFT)),
+                dayHours(ASKED_DAY, null, null)).ask(BOTH_PARTS).text();
+        assertThat(draft).containsIgnoringCase("draft").contains("itself: ");
+        String none = dayChat(List.of(), dayHours(ASKED_DAY, null, null)).ask(BOTH_PARTS).text();
+        assertThat(none).contains("I don't see a timesheet of yours covering", "itself: ");
+    }
+
+    @Test
+    void standaloneQuestionsAndDayFollowUpsKeepTheirMeaning() {
+        var submitted = com.waypoint.enums.TimesheetStatus.SUBMITTED;
+        Conversation chat = dayChat(List.of(covering(ASKED_DAY.minusDays(1), submitted)), dayHours(ASKED_DAY, "8", submitted));
+        // Standalone coverage: no daily-hours part added.
+        assertThat(chat.ask("Did I submit a timesheet covering November 3, 2026?").text()).doesNotContain("itself: ");
+        // Standalone daily hours: the existing answer.
+        assertThat(chat.ask("How many hours did I enter specifically on November 3, 2026?").text()).doesNotContain("Timesheet covering");
+        // Follow-up after the compound answer keeps daily hours, for the new day.
+        Conversation follow = dayChat(List.of(covering(ASKED_DAY.minusDays(1), submitted)), dayHours(ASKED_DAY, "8", submitted));
+        follow.ask(BOTH_PARTS);
+        Mockito.clearInvocations(follow.world.timesheets);
+        follow.ask("what about November 4?");
+        Mockito.verify(follow.world.timesheets).getOwnDailyHours(WaviEvaluationWorld.EMPLOYEE.userId(),
+                ASKED_DAY.plusDays(1), ASKED_DAY.plusDays(1));
+    }
+
+    @Test
+    void theCompoundDayQuestionReadsOnlyTheUsersOwnRecords() {
+        Conversation chat = dayChat(List.of(), dayHours(ASKED_DAY, null, null));
+        chat.ask(BOTH_PARTS);
+        Mockito.verify(chat.world.timesheets, Mockito.never()).getOwnDailyHours(
+                Mockito.argThat(id -> !WaviEvaluationWorld.EMPLOYEE.userId().equals(id)), Mockito.any(), Mockito.any());
+        // Another person's day is not this route and never reads their records through it.
+        Conversation other = dayChat(List.of(), dayHours(ASKED_DAY, null, null));
+        assertThat(other.ask("Did Nina Park submit a timesheet covering November 3, 2026, and did she enter hours on November 3?")
+                .text()).doesNotContain("itself: ");
+        // Company Admin: no own timesheets.
+        Conversation admin = abstaining(WaviEvaluationWorld.ADMIN);
+        assertThat(admin.ask(BOTH_PARTS).text()).isEqualTo(MyHrChatService.ADMIN_NO_TIMESHEET_SUBMISSIONS);
+    }
+
+    // === Employee's own timesheets: draft reason, awaiting approval, latest of that list, latest approver ============
+
+    private static com.waypoint.dto.myhr.TimesheetResponse mine(String id, String userId, java.time.LocalDate start,
+            com.waypoint.enums.TimesheetStatus status, java.time.LocalDateTime submitted, String reviewedBy,
+            java.time.LocalDateTime reviewed) {
+        java.time.LocalDateTime saved = start.plusDays(2).atTime(17, 0);
+        return new com.waypoint.dto.myhr.TimesheetResponse(id, userId, userId, "Self Person", UserRole.EMPLOYEE, "mgr-1", null,
+                "Maya Lead", start, start.plusDays(6), List.of(), java.math.BigDecimal.valueOf(40), List.of(), status,
+                submitted, saved, saved, reviewedBy, reviewed, null, null);
+    }
+
+    /** Today 2026-11-05. Drafts, two awaiting review, two approved (one by the manager), one rejected, a colleague's. */
+    private static void stubOwnTimesheets(Conversation chat, String latestApprover) {
+        String me = WaviEvaluationWorld.EMPLOYEE.userId();
+        var records = new ArrayList<>(List.of(
+                mine("D1", me, java.time.LocalDate.of(2026, 11, 2), com.waypoint.enums.TimesheetStatus.DRAFT, null, null, null),
+                mine("D0", me, java.time.LocalDate.of(2026, 9, 28), com.waypoint.enums.TimesheetStatus.DRAFT, null, null, null),
+                mine("S1", me, java.time.LocalDate.of(2026, 10, 26), com.waypoint.enums.TimesheetStatus.SUBMITTED,
+                        java.time.LocalDateTime.of(2026, 11, 2, 9, 0), null, null),
+                mine("S2", me, java.time.LocalDate.of(2026, 10, 19), com.waypoint.enums.TimesheetStatus.SUBMITTED,
+                        java.time.LocalDateTime.of(2026, 10, 26, 9, 0), null, null),
+                mine("A1", me, java.time.LocalDate.of(2026, 10, 5), com.waypoint.enums.TimesheetStatus.APPROVED,
+                        java.time.LocalDateTime.of(2026, 10, 12, 9, 0), "mgr-1", java.time.LocalDateTime.of(2026, 10, 20, 9, 0)),
+                mine("A2", me, java.time.LocalDate.of(2026, 10, 12), com.waypoint.enums.TimesheetStatus.APPROVED,
+                        java.time.LocalDateTime.of(2026, 10, 19, 9, 0), latestApprover, java.time.LocalDateTime.of(2026, 10, 25, 9, 0)),
+                mine("R1", me, java.time.LocalDate.of(2026, 9, 21), com.waypoint.enums.TimesheetStatus.REJECTED,
+                        java.time.LocalDateTime.of(2026, 9, 28, 9, 0), "mgr-1", java.time.LocalDateTime.of(2026, 9, 30, 9, 0)),
+                mine("X1", "colleague", java.time.LocalDate.of(2026, 10, 26), com.waypoint.enums.TimesheetStatus.SUBMITTED,
+                        java.time.LocalDateTime.of(2026, 11, 3, 9, 0), null, null)));
+        Mockito.when(chat.world.timesheets.listForUser(me)).thenReturn(records);
+    }
+
+    private static Conversation ownChat(String confidence, String latestApprover) {
+        Conversation chat = routedChat(WaviEvaluationWorld.EMPLOYEE, confidence, Map.of(
+                "waiting for approval", "get_review_queue|{\"queue\":\"TIMESHEETS\"}",
+                "submitted most recently", "clarify|{\"topic\":\"TIMESHEETS\"}",
+                "who approved", "get_my_timesheets|{}"));
+        stubOwnTimesheets(chat, latestApprover);
+        return chat;
+    }
+
+    @Test
+    void whyIsMyLatestTimesheetStillInDraftNamesTheLatestDraftAndInventsNoReason() {
+        for (String confidence : List.of("HIGH", "MEDIUM", "LOW")) {
+            String reply = ownChat(confidence, "someone-else").ask("Why is my latest timesheet still in draft?").text();
+            assertThat(reply).as(confidence).startsWith("Your latest draft is ").contains("Nov 2, 2026",
+                    "hasn't been submitted", "doesn't record why", "You have 2 drafts")
+                    .doesNotContain("waiting for review", "Oct 26, 2026", "Maya Lead to review");
+        }
+    }
+
+    @Test
+    void myOwnTimesheetsAwaitingApprovalThenTheLatestOfThatListKeepTheContext() {
+        for (String confidence : List.of("HIGH", "MEDIUM", "LOW")) {
+            Conversation chat = ownChat(confidence, "someone-else");
+            String waiting = chat.ask("Which of my timesheets is waiting for approval?").text();
+            assertThat(waiting).as(confidence).contains("Oct 26, 2026", "Oct 19, 2026")
+                    .doesNotContain("available only to HR", "Mon Nov 2, 2026 to", "Oct 5, 2026", "Sep 21, 2026", "draft");
+            String latest = chat.ask("Which one was submitted most recently?").text();
+            assertThat(latest).as(confidence).startsWith("Of your submitted (awaiting approval) timesheets, the most recently "
+                    + "submitted is ").contains("Oct 26, 2026", "It is one of 2").doesNotContain("Which one do you mean");
+        }
+    }
+
+    @Test
+    void whoApprovedMyMostRecentlyApprovedTimesheetUsesTheApprovalTimeAndOnlyARecordedApprover() {
+        // A2 was approved after A1; its approver isn't the manager on the record, so no name is invented.
+        String unnamed = ownChat("HIGH", "someone-else").ask("Who approved my most recently approved timesheet?").text();
+        assertThat(unnamed).startsWith("Your most recently approved timesheet is ").contains("Oct 12, 2026", "approved on Sun Oct 25, 2026",
+                "approver's name isn't recorded").doesNotContain("not reviewed yet", "Maya Lead", "Oct 26, 2026");
+        // Approved by the reporting manager on the record: named.
+        assertThat(ownChat("MEDIUM", "mgr-1").ask("Who approved my most recently approved timesheet?").text())
+                .contains("approved on Sun Oct 25, 2026 by Maya Lead");
+    }
+
+    @Test
+    void ownTimesheetIntentsNeverReachOtherPeopleOrTheReviewerQueue() {
+        Conversation chat = ownChat("HIGH", "someone-else");
+        // A colleague's submission (X1, submitted Nov 3 - the newest) never appears in the employee's own answers.
+        chat.ask("Which of my timesheets is waiting for approval?");
+        assertThat(chat.ask("Which one was submitted most recently?").text()).doesNotContain("Nov 3, 2026");
+        // A new topic after the list: not answered from the list.
+        Conversation fresh = ownChat("HIGH", "someone-else");
+        fresh.ask("Which of my timesheets is waiting for approval?");
+        assertThat(fresh.ask("What is my employee ID?").text()).doesNotContain("most recently submitted");
+        // Company Admin: no own timesheets.
+        Conversation admin = abstaining(WaviEvaluationWorld.ADMIN);
+        assertThat(admin.ask("Which of my timesheets is waiting for approval?").text())
+                .isEqualTo(MyHrChatService.ADMIN_NO_TIMESHEET_SUBMISSIONS);
+        // A reviewer's own queue question keeps the reviewer route.
+        Conversation hr = abstaining(WaviEvaluationWorld.HR);
+        assertThat(hr.ask("Which timesheets are waiting for my approval?").text()).doesNotStartWith("Of your");
+    }
+
+    // === Precedence: own pending timesheets after an own-timesheet answer, never the reviewer-only queue ============
+
+    private static final String OWN_WAITING = "Which of my timesheets is waiting for approval?";
+
+    @Test
+    void afterAnOwnTimesheetAnswerTheEmployeesPendingQuestionListsTheirOwnNeverTheReviewerQueue() {
+        for (String confidence : List.of("HIGH", "MEDIUM", "LOW")) {
+            for (String earlier : List.of("What is the status of my latest timesheet?", "Show my timesheets",
+                    "Why is my latest timesheet still in draft?")) {
+                Conversation chat = ownChat(confidence, "someone-else");
+                chat.ask(earlier);
+                Answer waiting = chat.ask(OWN_WAITING);
+                assertThat(waiting.text()).as(confidence + " after " + earlier)
+                        .startsWith("Your submitted (awaiting approval) timesheets (2):")
+                        .doesNotContain("available only to HR", "draft");
+                Answer latest = chat.ask("Which one was submitted most recently?");
+                assertThat(latest.text()).as(confidence + " after " + earlier)
+                        .startsWith("Of your submitted (awaiting approval) timesheets, the most recently submitted is Mon Oct 26, 2026")
+                        .doesNotContain("Nov 3, 2026", "policy", "Which one do you mean");
+                Mockito.verifyNoInteractions(chat.world.retrieval);
+            }
+        }
+    }
+
+    @Test
+    void equivalentWordingNoPendingAndNoPrecedingListStayOnOwnRecords() {
+        Conversation chat = ownChat("HIGH", "someone-else");
+        chat.ask("Show my timesheets");
+        assertThat(chat.ask("Are any of my timesheets still pending approval?").text())
+                .startsWith("Your submitted (awaiting approval) timesheets (2):");
+        // No pending submissions: said, never the reviewer refusal.
+        Conversation none = abstaining(WaviEvaluationWorld.EMPLOYEE);
+        Mockito.when(none.world.timesheets.listForUser(WaviEvaluationWorld.EMPLOYEE.userId())).thenReturn(List.of());
+        none.ask("Show my timesheets");
+        assertThat(none.ask(OWN_WAITING).text()).doesNotContain("available only to HR").contains("submitted (awaiting approval)");
+        // No preceding list: nothing inferred, no policy retrieval.
+        Conversation fresh = ownChat("LOW", "someone-else");
+        assertThat(fresh.ask("Which one was submitted most recently?").text())
+                .startsWith("I don't have a list from earlier in this conversation");
+        Mockito.verifyNoInteractions(fresh.world.retrieval);
+        // A prior unrelated subject is not a list.
+        Conversation unrelated = ownChat("HIGH", "someone-else");
+        unrelated.ask("What is my employee ID?");
+        assertThat(unrelated.ask("Which one was submitted most recently?").text()).doesNotStartWith("Of your submitted");
+    }
+
+    @Test
+    void reviewerQueuesAndOtherOwnRoutesAreUnchanged() {
+        // HR after an own-timesheet answer: "waiting for MY approval" is their review queue.
+        Conversation hr = abstaining(WaviEvaluationWorld.HR);
+        hr.ask("Show my timesheets");
+        assertThat(hr.ask("Which timesheets are waiting for my approval?").text()).doesNotStartWith("Your submitted");
+        // Company Admin: no own timesheets.
+        assertThat(abstaining(WaviEvaluationWorld.ADMIN).ask(OWN_WAITING).text())
+                .isEqualTo(MyHrChatService.ADMIN_NO_TIMESHEET_SUBMISSIONS);
+        // Latest draft and latest approved still answer.
+        Conversation chat = ownChat("HIGH", "mgr-1");
+        chat.ask(OWN_WAITING);
+        assertThat(chat.ask("Why is my latest timesheet still in draft?").text()).startsWith("Your latest draft is ");
+        assertThat(chat.ask("Who approved my most recently approved timesheet?").text()).contains("by Maya Lead");
     }
 }

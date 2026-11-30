@@ -36,12 +36,13 @@ final class WaviExternalDisclosure {
             WaviTools.EXPLAIN_TERM, WaviTools.GET_PAYROLL_SCHEDULE,
             WaviTools.UNSUPPORTED_REQUEST, WaviTools.GENERAL_HELP, WaviTools.POLICY_QUESTION, WaviTools.CLARIFY,
             WaviTools.OUT_OF_SCOPE);
-    private static final Set<String> RECORD_TOOLS = Set.of(WaviAgentTools.CHECK_PERSON_IN_SCOPE, WaviAgentTools.LIST_POLICY_CATALOG,
+    private static final Set<String> RECORD_TOOLS = Set.of(WaviTools.GET_REQUESTABLE_DOCUMENTS, WaviAgentTools.CHECK_PERSON_IN_SCOPE, WaviAgentTools.LIST_POLICY_CATALOG,
             WaviAgentTools.GET_WORK_TOTALS,
             WaviTools.GET_MY_TIMESHEETS, WaviTools.LIST_MY_TIMESHEETS,
             WaviTools.GET_MY_REQUESTS, WaviTools.LIST_MY_REQUESTS, WaviTools.GET_PEOPLE_SUMMARY, WaviTools.GET_MY_ROLE);
     private static final Set<String> NAMED_TOOLS = Set.of(WaviAgentTools.LIST_PEOPLE, WaviTools.GET_DIRECT_REPORTS, WaviTools.GET_TEAM_TIMESHEETS,
-            WaviTools.GET_MY_REVIEW_HISTORY, WaviTools.FIND_PEOPLE, WaviTools.GET_PAYROLL_READINESS);
+            WaviTools.GET_MY_REVIEW_HISTORY, WaviTools.FIND_PEOPLE, WaviTools.GET_PAYROLL_READINESS,
+            WaviTools.ANALYZE_TEAM_HOURS, WaviTools.GET_ORGANIZATION_OVERVIEW);
 
     /** Per tool, the argument values (of its "field" argument) that put the answer in a stricter level. */
     private static final Map<String, Map<String, Level>> FIELD_LEVELS = Map.of(

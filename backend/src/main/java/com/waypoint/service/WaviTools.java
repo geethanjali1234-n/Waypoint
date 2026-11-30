@@ -49,6 +49,9 @@ final class WaviTools {
     static final String GET_PEOPLE_SUMMARY = "get_people_summary";
     static final String GET_PAYROLL_READINESS = "get_payroll_readiness";
     static final String FIND_PEOPLE = "find_people";
+    static final String ANALYZE_TEAM_HOURS = "analyze_team_hours";
+    static final String GET_REQUESTABLE_DOCUMENTS = "get_requestable_documents";
+    static final String GET_ORGANIZATION_OVERVIEW = "get_organization_overview";
 
     enum ReviewHistoryQueue { TIMESHEETS, PROFILE_CHANGES }
 
@@ -57,7 +60,8 @@ final class WaviTools {
     /** The work details of a person in the reviewer's scope that chat shows. Never personal contact, pay or dates. */
     enum TeamField { SUMMARY, JOB_TITLE, EMPLOYEE_ID, ROLE, REPORTING_MANAGER, WORK_EMAIL, START_DATE }
 
-    enum TimesheetStatusFilter { ANY, NEEDS_ACTION, DRAFT, SUBMITTED, APPROVED, REJECTED }
+    /** SUBMITTED: awaiting approval now. EVER_SUBMITTED: every non-draft timesheet, whatever its review status. */
+    enum TimesheetStatusFilter { ANY, NEEDS_ACTION, DRAFT, SUBMITTED, EVER_SUBMITTED, APPROVED, REJECTED }
 
     enum RequestListKind { DOCUMENT_REQUEST, PROFILE_CHANGE }
 
@@ -67,9 +71,20 @@ final class WaviTools {
     enum ProfileField { PROFILE, NAME, FIRST_NAME, LAST_NAME, EMPLOYEE_ID, JOB_TITLE, DEPARTMENT, WORK_EMAIL,
         REPORTING_MANAGER, ORGANIZATION_NAME, ORGANIZATION_CODE, ORGANIZATION_EMAIL, ACCOUNT_EMAIL, LOGIN_ID }
 
-    enum PayrollReadinessAsk { SUMMARY, CUTOFF, NOT_READY }
+    enum PayrollReadinessAsk { SUMMARY, CUTOFF, NOT_READY, PERCENT, EXPLAIN, ACTIONS, PARTIAL }
 
-    enum PeopleFilter { ALL, JOINED, JOB_TITLE, REPORTS_TO, MISSING_DETAILS, DEPARTMENT }
+    enum PeopleFilter { ALL, JOINED, JOB_TITLE, REPORTS_TO, NO_MANAGER, MANAGERS, MISSING_DETAILS, ROLE_COUNTS,
+        ACCOUNT_COUNTS, DEPARTMENT }
+
+    enum HoursWindow { THIS_WEEK, LAST_WEEK, THIS_MONTH, LAST_MONTH }
+
+    /** The Request Documents form's own types (WaviRequestableDocuments.TYPES ids); nothing else can be named. */
+    enum RequestableType { OFFER_LETTER, EMPLOYMENT_VERIFICATION, EXPERIENCE_LETTER, SALARY_VERIFICATION, LCA, PERM, I140,
+        I983, OTHER }
+
+    enum HoursAnalysis { RANK, TOTAL, BELOW, NOT_RECORDED, PENDING, COMPARE }
+
+    enum OverviewFocus { SUMMARY, PRIORITIES, MANAGER_APPROVALS, MISSING_AND_PENDING }
 
     enum ReviewQueue { TIMESHEETS, PROFILE_CHANGES, DOCUMENT_REQUESTS }
 
@@ -90,6 +105,13 @@ final class WaviTools {
 
     enum ClarificationTopic { TIMESHEETS, REQUESTS, PEOPLE, WORK, GENERAL }
     enum MissingSlot { SUBJECT, SCOPE, PERIOD, PERSON, DETAIL }
+
+    /** A third-person reference with no first-person subject: the question is about someone other than the user. */
+    static boolean aboutAnotherPerson(String message) {
+        if (message == null || message.isBlank()) return false;
+        String normalized = WaviSpelling.correct(message.toLowerCase(java.util.Locale.ROOT).strip());
+        return WaviContinuation.refersToPerson(normalized) && !WaviContinuation.hasFirstPerson(normalized);
+    }
 
     enum RequestKind { PROFILE_CHANGE, DOCUMENT_REQUEST, OFFER_LETTER }
 
@@ -229,8 +251,17 @@ final class WaviTools {
                         + "another person's profile; not phone, email, address, pay or leave balance (see unsupported_field).",
                 Schema.of(Spec.enumOf("field", true, ProfileField.class, "The detail asked about")),
                 ALL_ROLES, WaviTool.DataClass.PERSONAL, false, null,
-                (actor, arguments, context) -> WaviToolResult.answer(
-                        answers.profileField(actor, arguments.enumValue("field", ProfileField.class).name()), null),
+                (actor, arguments, context) -> {
+                    ProfileField field = arguments.enumValue("field", ProfileField.class);
+                    // Asked about someone else ("what is his job title?"): never the user's own value, whatever the
+                    // router chose. Reporting-manager fields are the user's own record ("my manager ... her name").
+                    if (aboutAnotherPerson(context.message()) && !field.name().startsWith("REPORTING_MANAGER")) {
+                        return WaviToolResult.notAvailable("OTHER_PERSON", actor.role() == com.waypoint.enums.UserRole.EMPLOYEE
+                                ? MyHrChatService.OTHER_PERSON_REPLY
+                                : WaviClarification.prompt(null, MissingSlot.PERSON, actor.role()), List.of());
+                    }
+                    return WaviToolResult.answer(answers.profileField(actor, field.name()), null);
+                },
                 null));
 
         tools.add(new Definition(UNSUPPORTED_FIELD,
@@ -285,7 +316,9 @@ final class WaviTools {
                         return WaviToolResult.answer(answers.latestTimesheet(actor), null);
                     }
                     if (hours) {
-                        var recorded = answers.timesheetHours(actor, WaviTimesheetPeriod.range(arguments, context.today()));
+                        // The metric the question names ("approved hours") is kept, as the deterministic route keeps it.
+                        var recorded = answers.timesheetHours(actor, WaviTimesheetPeriod.range(arguments, context.today()),
+                                context.message());
                         return recorded == null ? WaviToolResult.notAvailable("NO_LOOKUP",
                                 WaviRouterPolicyGate.CANNOT_HELP_REPLY, null)
                                 : WaviToolResult.answer(recorded.message(), recorded.actions());
@@ -319,7 +352,8 @@ final class WaviTools {
 
         tools.add(new Definition(GET_REVIEW_QUEUE,
                 "HR and Company Admin: the timesheets, profile change requests or document requests waiting for the "
-                        + "user's review RIGHT NOW. detail COUNT (default): how many. detail LIST: who and what is "
+                        + "user's review RIGHT NOW, including items waiting longer than N days (detail LIST). "
+                        + "detail COUNT (default): how many. detail LIST: who and what is "
                         + "waiting (employee names with periods, change types or document types and dates), e.g. \"who "
                         + "needs my approval\", \"for whom?\", \"who submitted them?\". Only the user's own review "
                         + "scope. Not history, not past date ranges, not other employees' details.",
@@ -466,8 +500,9 @@ final class WaviTools {
                 (role, arguments, context) -> WaviToolResult.notAvailable("UNSUPPORTED_PEOPLE_AGGREGATE",
                         PEOPLE_AGGREGATE_REPLY, List.of())));
 
-        tools.add(new Definition(GET_PAYROLL_READINESS, "HR/Admin payroll readiness.",
-                Schema.of(Spec.enumOf("ask", false, PayrollReadinessAsk.class, ""),
+        tools.add(new Definition(GET_PAYROLL_READINESS, "HR/Admin operational payroll readiness: ready %, blockers, cutoff "
+                + "status, next steps. Not pay or policy.",
+                Schema.of(Spec.enumOf("ask", false, PayrollReadinessAsk.class, "EXPLAIN=why; ACTIONS=next steps"),
                         Spec.month("month", false, 12, 1, "")),
                 REVIEWERS, WaviTool.DataClass.ORG_AGGREGATE, false, null,
                 (actor, arguments, context) -> WaviToolResult.answer(answers.payrollReadiness(actor,
@@ -477,8 +512,40 @@ final class WaviTools {
                 (role, arguments, context) -> WaviToolResult.notAvailable("PAYROLL_READINESS_REVIEWERS",
                         "Payroll readiness is available only to HR and Company Admin accounts.", List.of())));
 
-        tools.add(new Definition(FIND_PEOPLE, "HR/Admin people list, filterable.",
-                Schema.of(Spec.enumOf("filter", false, PeopleFilter.class, ""),
+        tools.add(new Definition(GET_REQUESTABLE_DOCUMENTS, "Document types the user can request, or whether a named type "
+                + "(e.g. I-140) can be requested.",
+                Schema.of(Spec.enumOf("type", false, RequestableType.class, "The type asked about, if one of these")),
+                ALL_ROLES, WaviTool.DataClass.PERSONAL, false, null,
+                (actor, arguments, context) -> WaviToolResult.answer(answers.requestableDocuments(actor, context.message(),
+                        arguments.has("type") ? arguments.enumValue("type", RequestableType.class).name() : null),
+                        List.of(MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name())),
+                null));
+
+        tools.add(new Definition(ANALYZE_TEAM_HOURS, "HR/Admin: OTHER people's hours by work date: rank, total "
+                + "(approved too), below N, none, pending, compare.",
+                Schema.of(Spec.enumOf("window", false, HoursWindow.class, ""),
+                        Spec.enumOf("analysis", false, HoursAnalysis.class, "RANK most; BELOW threshold; COMPARE prior"),
+                        Spec.integer("threshold", false, 1, 200, "Hours, for BELOW")),
+                REVIEWERS, WaviTool.DataClass.ORG_AGGREGATE, false, null,
+                (actor, arguments, context) -> WaviToolResult.answer(answers.teamHours(actor,
+                        arguments.has("window") ? arguments.enumValue("window", HoursWindow.class) : HoursWindow.THIS_WEEK,
+                        arguments.has("analysis") ? arguments.enumValue("analysis", HoursAnalysis.class) : HoursAnalysis.RANK,
+                        arguments.has("threshold") ? arguments.integer("threshold") : null, context.message()),
+                        List.of(MyHrConversationIntents.Page.TIMESHEETS.name())),
+                (role, arguments, context) -> WaviToolResult.notAvailable("TEAM_HOURS_REVIEWERS",
+                        "Team hours are available only to HR and Company Admin accounts.", List.of())));
+
+        tools.add(new Definition(GET_ORGANIZATION_OVERVIEW, "HR/Admin: health summary, top priorities, approvals by manager.",
+                Schema.of(Spec.enumOf("focus", false, OverviewFocus.class, "")),
+                REVIEWERS, WaviTool.DataClass.ORG_AGGREGATE, false, null,
+                (actor, arguments, context) -> WaviToolResult.answer(answers.organizationOverview(actor,
+                        arguments.has("focus") ? arguments.enumValue("focus", OverviewFocus.class) : OverviewFocus.SUMMARY), List.of()),
+                (role, arguments, context) -> WaviToolResult.notAvailable("OVERVIEW_REVIEWERS",
+                        "Organization overviews are available only to HR and Company Admin accounts.", List.of())));
+
+        tools.add(new Definition(FIND_PEOPLE, "HR/Admin people list or analysis; MANAGERS = direct-report counts per manager, "
+                + "most/least.",
+                Schema.of(Spec.enumOf("filter", false, PeopleFilter.class, "JOINED, no range: newest joiner"),
                         Spec.dateRange("joined", false, 36500, 366, "Join dates; 'recently' = last 90 days")),
                 REVIEWERS, WaviTool.DataClass.ORG_AGGREGATE, false, null,
                 (actor, arguments, context) -> WaviToolResult.answer(answers.findPeople(actor,

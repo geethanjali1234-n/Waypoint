@@ -33,6 +33,12 @@ record WaviCapabilityContract(List<Binding> backends, String result, String cont
                     "List your active direct reports.", bind(EmployeeManagementService.class, "listDirectReports"));
             case WaviTools.FIND_PEOPLE -> contract("People in the authorized scope, optionally filtered", "Filter and join range",
                     scoped, null, bind(EmployeeManagementService.class, "list"));
+            case WaviTools.GET_REQUESTABLE_DOCUMENTS -> contract("The Request Documents form's types and the user's eligibility",
+                    "Named type, if any", scoped, null, bind(EmployeeManagementService.class, "getOwnDetail"));
+            case WaviTools.ANALYZE_TEAM_HOURS -> contract("Submitted hours by work date for people in the authorized scope",
+                    "Window, analysis and threshold", scoped, null, bind(TimesheetService.class, "listForUser"));
+            case WaviTools.GET_ORGANIZATION_OVERVIEW -> contract("Counts and priorities from the reviewer's existing summaries",
+                    "Requested focus", scoped, null, bind(TimesheetService.class, "queueSummary"));
             case WaviTools.GET_PAYROLL_READINESS -> contract("Payroll readiness summary, cutoff or not-ready people",
                     "Payroll month and requested detail", scoped, null, bind(PayrollReadinessService.class, "getReadiness"));
             case WaviTools.GET_TEAM_MEMBER -> contract("Permitted work fields of one currently authorized person", "Selected person and requested field", scoped,

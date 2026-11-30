@@ -17,6 +17,15 @@ import java.util.regex.Pattern;
 /** Builds policy replies from current authorized source sentences, never from generated factual claims. */
 final class WaviPolicyEvidence {
     private static final int MAX_SENTENCES = 3;
+    /** A summary request shows more of the best-matching document, in its own order. */
+    private static final int MAX_SUMMARY_SENTENCES = 8;
+    private static final int MAX_SUMMARY_EXPLANATION_CHARS = 2_400;
+    private static final Set<String> SUMMARY_WORDS = Set.of("summarize", "summarise", "summary", "overview", "outline",
+            "recap", "gist", "highlights");
+    /** Languages a user may ask an explanation in; only their names are read, never the reply's script. */
+    private static final Set<String> LANGUAGES = Set.of("telugu", "hindi", "tamil", "kannada", "malayalam", "marathi",
+            "bengali", "gujarati", "punjabi", "urdu", "spanish", "french", "german", "portuguese", "italian", "chinese",
+            "mandarin", "japanese", "korean", "arabic", "russian", "vietnamese", "tagalog");
     private static final int MAX_SENTENCE_CHARS = 650;
     private static final Pattern SOURCE_NUMBER = Pattern.compile(
             "(?i)(?:\\[\\s*(\\d{1,2})\\s*]|\\b(?:source|citation|reference)\\s*#?\\s*(\\d{1,2})\\b)");
@@ -63,14 +72,23 @@ final class WaviPolicyEvidence {
         if (!grounding.policyQuestion()) return withSampleNote(answer); // a cited answer from a sample document is labelled too
         MyHrKnowledgeGrounding.GroundedAnswer evidence = answer(grounding.sources(), evidenceQuestion, currentQuestion);
         if (evidence.status() != MyHrKnowledgeStatus.GROUNDED) return evidence;
+        String language = requestedLanguage(currentQuestion);
         // The question is relevant to current authorized text. If the provider's own wording is a cited explanation
         // that the cited sources fully support, show IT (a plain-language answer); otherwise show the quoted evidence.
-        String explanation = answer.cited().isEmpty() ? null : supportedExplanation(answer.message(), answer.cited());
+        String explanation = answer.cited().isEmpty() ? null : supportedExplanation(answer.message(), answer.cited(),
+                summaryRequested(currentQuestion) ? MAX_SUMMARY_EXPLANATION_CHARS : MAX_EXPLANATION_CHARS);
         // It must also cover exactly the sources the evidence selection found relevant (so a second relevant, possibly
         // disagreeing, document is never left out and an unrelated one never added) and speak to what was asked.
         if (explanation != null && (!sameSources(evidence.cited(), answer.cited())
                 || !addressesQuestion(explanation, evidenceQuestion))) explanation = null;
-        if (explanation == null) return evidence;
+        if (explanation == null) {
+            if (language == null) return evidence;
+            // The explanation in another language could not be checked against the approved text, so that text is
+            // shown as it is, and the reply says why instead of presenting an unverified translation.
+            return new MyHrKnowledgeGrounding.GroundedAnswer("I can't verify a " + capitalize(language) + " translation "
+                    + "against the approved policy, so here is the approved policy text in its original wording: "
+                    + evidence.message(), evidence.status(), evidence.cited());
+        }
         return new MyHrKnowledgeGrounding.GroundedAnswer(explanation + sampleNote(answer.cited()),
                 MyHrKnowledgeStatus.GROUNDED, answer.cited());
     }
@@ -96,10 +114,15 @@ final class WaviPolicyEvidence {
      * at least four in five of its content words occur in the cited text. Otherwise null (the quoted evidence is shown).
      */
     static String supportedExplanation(String message, List<MyHrKnowledgeGrounding.Source> cited) {
+        return supportedExplanation(message, cited, MAX_EXPLANATION_CHARS);
+    }
+
+    /** As above, with a longer limit for a requested summary; every support check is the same. */
+    static String supportedExplanation(String message, List<MyHrKnowledgeGrounding.Source> cited, int maxChars) {
         if (message == null || cited == null || cited.isEmpty()) return null;
         String text = message.replaceAll("[*_`#>|]+", " ").replaceAll("[ \\t]+", " ").strip();
         text = text.replaceAll(" ([.,;:!?])", "$1");
-        if (text.isBlank() || text.length() > MAX_EXPLANATION_CHARS || !MARKER.matcher(text).find()) return null;
+        if (text.isBlank() || text.length() > maxChars || !MARKER.matcher(text).find()) return null;
         // never two markers for the same source back to back, never a bare marker with no sentence
         text = text.replaceAll("(\\[\\d{1,2}])(\\s*\\1)+", "$1");
         String claims = MARKER.matcher(text).replaceAll(" ");
@@ -225,6 +248,7 @@ final class WaviPolicyEvidence {
                 .thenComparing(match -> match.source().title(), String.CASE_INSENSITIVE_ORDER)
                 .thenComparingInt(Match::position));
         int best = matches.getFirst().score();
+        if (summaryRequested(currentQuestion)) return summaryEvidence(matches.getFirst().source(), currentQuestion);
         // Include similarly relevant independent documents so an existing disagreement is not silently hidden.
         List<Match> selected = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
@@ -252,6 +276,45 @@ final class WaviPolicyEvidence {
         }
         return new MyHrKnowledgeGrounding.GroundedAnswer(text.toString() + sampleNote(List.copyOf(cited.values())),
                 MyHrKnowledgeStatus.GROUNDED, List.copyOf(cited.values()));
+    }
+
+    static boolean summaryRequested(String question) {
+        Set<String> tokens = rawTerms(question);
+        return tokens.stream().anyMatch(SUMMARY_WORDS::contains)
+                || (tokens.contains("key") && (tokens.contains("points") || tokens.contains("rules")));
+    }
+
+    /** The other language an explanation is asked in ("explain the rules in Telugu"), or null. */
+    static String requestedLanguage(String question) {
+        List<String> tokens = new ArrayList<>(rawTerms(question));
+        for (String language : LANGUAGES) if (tokens.contains(language)) return language;
+        return null;
+    }
+
+    private static String capitalize(String word) {
+        return word.isEmpty() ? word : Character.toUpperCase(word.charAt(0)) + word.substring(1);
+    }
+
+    /** Up to MAX_SUMMARY_SENTENCES of one authorized document's own sentences, in document order, each quoted. */
+    private static MyHrKnowledgeGrounding.GroundedAnswer summaryEvidence(MyHrKnowledgeGrounding.Source source,
+                                                                        String currentQuestion) {
+        List<String> sentences = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (String excerpt : source.excerpts()) {
+            for (String sentence : readableSentences(excerpt)) {
+                if (sentences.size() == MAX_SUMMARY_SENTENCES) break;
+                if (sentence.length() > MAX_SENTENCE_CHARS) continue;
+                if (seen.add(sentence.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").strip())) sentences.add(sentence);
+            }
+        }
+        StringBuilder text = new StringBuilder("Key points of ").append(source.title()).append(" [")
+                .append(source.number()).append("]:");
+        for (String sentence : sentences) text.append("\n- “").append(sentence).append("” [").append(source.number()).append(']');
+        String language = requestedLanguage(currentQuestion);
+        String lead = language == null ? "" : "I can't verify a " + capitalize(language) + " translation against the "
+                + "approved policy, so here is the approved policy text in its original wording. ";
+        return new MyHrKnowledgeGrounding.GroundedAnswer(lead + text + sampleNote(List.of(source)),
+                MyHrKnowledgeStatus.GROUNDED, List.of(source));
     }
 
     static boolean applicationWorkflowRequested(String question) {
