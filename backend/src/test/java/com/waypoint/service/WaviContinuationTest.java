@@ -5375,4 +5375,205 @@ class WaviContinuationTest {
                     .as(mode).isEqualTo("I can only look up your own Waypoint records, not another person's.");
         }
     }
+
+    // === People versus timesheet records, follow-up filters, identity =============================================
+
+    /**
+     * Today is 2026-11-05. HR's active direct reports: Nina Park (c1), Omar Haddad (c2). Raj Malik (c4) and the HR users
+     * Meera Iyer (c5) and Tomas Berg (c6) report elsewhere. Submitted in November: Nina twice, Meera, Raj. Omar submitted
+     * on Oct 28 (an October work period). Tomas only has a draft.
+     */
+    private static Conversation peopleChat(WaviEvaluationWorld.Person person, String mode) {
+        Map<String, String> routes = Map.of("employees who submitted", "get_team_timesheets|{\"status\":\"EVER_SUBMITTED\"}",
+                "exclude", "clarify|{\"topic\":\"TIMESHEETS\"}");
+        Conversation chat = mode.equals("LOW") ? abstaining(person) : mode.equals("DOWN") ? routerDown(person)
+                : routedChat(person, mode, routes);
+        stubRcc(chat);
+        String hr = WaviEvaluationWorld.HR.userId();
+        var submitted = com.waypoint.enums.TimesheetStatus.SUBMITTED;
+        var records = List.of(
+                rccSheet("N1", "c1", "Nina Park", hr, java.time.LocalDate.of(2026, 10, 26), submitted,
+                        java.time.LocalDateTime.of(2026, 11, 2, 9, 0), null),
+                rccSheet("N2", "c1", "Nina Park", hr, java.time.LocalDate.of(2026, 11, 2), submitted,
+                        java.time.LocalDateTime.of(2026, 11, 4, 9, 0), null),
+                rccSheet("O1", "c2", "Omar Haddad", hr, java.time.LocalDate.of(2026, 10, 19), submitted,
+                        java.time.LocalDateTime.of(2026, 10, 28, 9, 0), null),
+                rccSheet("M1", "c5", "Meera Iyer", "mgr-other", java.time.LocalDate.of(2026, 10, 26), submitted,
+                        java.time.LocalDateTime.of(2026, 11, 3, 9, 0), null),
+                rccSheet("R1", "c4", "Raj Malik", "mgr-other", java.time.LocalDate.of(2026, 11, 2), submitted,
+                        java.time.LocalDateTime.of(2026, 11, 3, 10, 0), null),
+                rccSheet("T1", "c6", "Tomas Berg", "mgr-other", java.time.LocalDate.of(2026, 11, 2),
+                        com.waypoint.enums.TimesheetStatus.DRAFT, null, null));
+        Mockito.when(chat.world.timesheets.listForUser(WaviEvaluationWorld.ADMIN.userId())).thenReturn(records);
+        Mockito.when(chat.world.timesheets.listForUser(hr)).thenReturn(records);
+        Mockito.when(chat.world.employees.listDirectReports(hr)).thenReturn(List.of(RCC_PEOPLE.get(0), RCC_PEOPLE.get(1)));
+        return chat;
+    }
+
+    private static final List<String> PEOPLE_MODES = List.of("LOW", "HIGH", "DOWN");
+    private static final String PEOPLE_Q = "Show me all employees who submitted timesheets in November 2026.";
+
+    private static long lines(String text, String name) {
+        return text.lines().filter(line -> line.contains(name)).count();
+    }
+
+    @Test
+    void peopleQuestionsGetDistinctPeopleInTheRolesScopeNeverTimesheetRecords() {
+        for (String mode : PEOPLE_MODES) {
+            for (String asked : List.of(PEOPLE_Q, "1. " + PEOPLE_Q, "Which employees submitted timesheets in November 2026?",
+                    "2. Which employees submitted timesheets in November 2026?", "- Which employees submitted timesheets in November 2026?")) {
+                String admin = askTurn(peopleChat(WaviEvaluationWorld.ADMIN, mode), asked).text();
+                String as = mode + " " + asked;
+                // Distinct people who submitted in November (by submission date): Nina once, though she submitted twice.
+                assertThat(admin).as(as).startsWith("3 people among the HR and Employee accounts in your organization "
+                        + "submitted a timesheet in November 2026:");
+                assertThat(lines(admin, "Nina Park")).as(as).isEqualTo(1);
+                assertThat(admin).as(as).contains("Meera Iyer", "Raj Malik").doesNotContain("Omar Haddad", "Tomas Berg",
+                        "submitted, awaiting review");
+                // HR: only their direct reports - never another manager's report or an HR user they don't review.
+                String hr = askTurn(peopleChat(WaviEvaluationWorld.HR, mode), asked).text();
+                assertThat(hr).as(as).startsWith("1 person among your active direct reports submitted a timesheet in November 2026:")
+                        .contains("Nina Park").doesNotContain("Raj Malik", "Meera Iyer", "Omar Haddad");
+                // Employee: no list of other people.
+                assertThat(askTurn(peopleChat(WaviEvaluationWorld.EMPLOYEE, mode), asked).text()).as(as)
+                        .doesNotContain("Nina Park", "Raj Malik", "Meera Iyer", "people among");
+            }
+        }
+    }
+
+    @Test
+    void peopleCountsAreDistinctPeopleAndTimesheetCountsAndRecordListsStayRecords() {
+        for (String mode : PEOPLE_MODES) {
+            assertThat(askTurn(peopleChat(WaviEvaluationWorld.ADMIN, mode), "How many employees submitted timesheets in November 2026?")
+                    .text()).as(mode).isEqualTo("3 of 6 people among the HR and Employee accounts in your organization "
+                    + "submitted a timesheet in November 2026.");
+            // Timesheets, not people: the existing record answers (no people wording).
+            assertThat(askTurn(peopleChat(WaviEvaluationWorld.ADMIN, mode), "How many timesheets were submitted in November 2026?")
+                    .text()).as(mode).doesNotContain("people among");
+            String records = askTurn(peopleChat(WaviEvaluationWorld.ADMIN, mode), "Show timesheets submitted in November 2026.").text();
+            assertThat(records).as(mode).doesNotContain("people among");
+            assertThat(lines(records, "Nina Park")).as(mode).isEqualTo(2);
+            // The work period, when the question says "covering": Nina (Oct 26 - Nov 1), Omar (Oct 19), Meera (Oct 26).
+            assertThat(askTurn(peopleChat(WaviEvaluationWorld.ADMIN, mode),
+                    "Which employees have a submitted timesheet covering October 2026?").text()).as(mode)
+                    .startsWith("3 people among the HR and Employee accounts in your organization have a submitted timesheet "
+                            + "covering October 2026:").contains("Nina Park", "Omar Haddad", "Meera Iyer").doesNotContain("Raj Malik");
+        }
+    }
+
+    @Test
+    void followUpsNarrowCountAndMoveTheSameListOfPeople() {
+        for (String mode : PEOPLE_MODES) {
+            Conversation chat = peopleChat(WaviEvaluationWorld.ADMIN, mode);
+            chat.ask(PEOPLE_Q);
+            // Exclude a role: the same scope, month and date event, without HR users.
+            String withoutHr = chat.ask("Exclude HR employees from that list.").text();
+            assertThat(withoutHr).as(mode).startsWith("2 people among the HR and Employee accounts in your organization, "
+                    + "excluding HR users submitted a timesheet in November 2026:").contains("Nina Park", "Raj Malik")
+                    .doesNotContain("Meera Iyer", "Do you mean", "own timesheets", "General guidance");
+            // Count the narrowed list, then list it again.
+            assertThat(chat.ask("How many is that?").text()).as(mode).isEqualTo("2 of 4 people among the HR and Employee "
+                    + "accounts in your organization, excluding HR users submitted a timesheet in November 2026.");
+            assertThat(chat.ask("List them.").text()).as(mode).contains("Nina Park", "Raj Malik").doesNotContain("Meera Iyer");
+            // Change the month: October submissions, the HR exclusion kept.
+            assertThat(chat.ask("And October?").text()).as(mode).contains("October 2026", "Omar Haddad", "excluding HR users")
+                    .doesNotContain("Nina Park", "Raj Malik");
+            // Only HR users (a new conversation: the verified history only reaches back a limited number of turns).
+            Conversation onlyHr = peopleChat(WaviEvaluationWorld.ADMIN, mode);
+            onlyHr.ask(PEOPLE_Q);
+            assertThat(onlyHr.ask("Only HR users in November.").text()).as(mode).contains("Meera Iyer")
+                    .doesNotContain("Nina Park", "Raj Malik");
+            // A filter the list cannot take: said, and the list is kept for the next follow-up.
+            assertThat(onlyHr.ask("Exclude people in Chicago from that list.").text()).as(mode)
+                    .isEqualTo(MyHrChatService.PEOPLE_LIST_FILTERS);
+            assertThat(onlyHr.ask("How many is that?").text()).as(mode).startsWith("1 of 2 people among HR users");
+            // HR named without "only" or "exclude": the missing direction is asked, the list is kept, nothing is ignored.
+            Conversation ambiguous = peopleChat(WaviEvaluationWorld.ADMIN, mode);
+            ambiguous.ask(PEOPLE_Q);
+            for (String followUp : List.of("The HR ones", "HR folks too")) {
+                assertThat(ambiguous.ask(followUp).text()).as(mode + " " + followUp).isEqualTo(MyHrChatService.PEOPLE_LIST_ROLE_QUESTION);
+            }
+            assertThat(ambiguous.ask("Only the HR users.").text()).as(mode).contains("Meera Iyer").doesNotContain("Nina Park");
+            // HR's follow-up stays within their direct reports.
+            Conversation hr = peopleChat(WaviEvaluationWorld.HR, mode);
+            hr.ask(PEOPLE_Q);
+            assertThat(hr.ask("Exclude HR employees from that list.").text()).as(mode).contains("Nina Park")
+                    .doesNotContain("Raj Malik", "Meera Iyer", "own timesheets");
+        }
+    }
+
+    @Test
+    void aRouterClarificationAfterAPeopleListUsesTheSavedListAndRunsNoTool() {
+        for (WaviEvaluationWorld.Person reviewer : List.of(WaviEvaluationWorld.ADMIN, WaviEvaluationWorld.HR)) {
+            Conversation chat = peopleChat(reviewer, "HIGH");
+            Mockito.doAnswer(call -> {
+                String text = call.<String>getArgument(1).toLowerCase(java.util.Locale.ROOT);
+                String question = text.contains("current message") ? text.substring(text.lastIndexOf("current message")) : text;
+                return WaviEvaluationWorld.routed(question.contains("payroll staff") ? decision("clarify", "{\"topic\":\"TIMESHEETS\"}", "HIGH")
+                        : decision("clarify", "{}", "LOW"));
+            }).when(chat.world.claude).routeJsonWithUsage(anyString(), anyString(), Mockito.anyMap(), Mockito.anyInt(), anyString());
+            chat.ask(PEOPLE_Q);
+            List<String> ran = new ArrayList<>();
+            chat.world.service.toolLayer().observe(outcome -> ran.add(outcome.tool() + ":" + outcome.executed()));
+            Answer reply = chat.ask("What about payroll staff");
+            assertThat(reply.stage()).as(reviewer.role().name()).isEqualTo(MyHrChatService.RouteStage.ROUTER_CONTEXT);
+            assertThat(reply.text()).as(reviewer.role().name()).isEqualTo(MyHrChatService.PEOPLE_LIST_FILTERS)
+                    .doesNotContain("own timesheets", "assigned for your review");
+            assertThat(ran).as(reviewer.role().name()).isEmpty();
+        }
+    }
+
+    @Test
+    void anIndependentQuestionAfterAPeopleListDoesNotInheritIt() {
+        for (String mode : PEOPLE_MODES) {
+            Conversation chat = peopleChat(WaviEvaluationWorld.ADMIN, mode);
+            chat.ask(PEOPLE_Q);
+            // A new question with its own subject: never the people list again (its wording or its November filter).
+            String pending = chat.ask("What needs my approval?").text();
+            assertThat(pending).as(mode).doesNotContain("people among", "November 2026", "Nina Park:");
+            if (!mode.equals("HIGH")) assertThat(pending).as(mode).startsWith("Waiting for you (in your organization):");
+            // An Employee's follow-up never becomes an organization-wide list.
+            Conversation employee = peopleChat(WaviEvaluationWorld.EMPLOYEE, mode);
+            employee.ask(PEOPLE_Q);
+            assertThat(employee.ask("Exclude HR employees from that list.").text()).as(mode)
+                    .doesNotContain("Nina Park", "Raj Malik", "Meera Iyer", "people among");
+        }
+    }
+
+    @Test
+    void aListMarkerBeforeTheQuestionIsNotPartOfIt() {
+        assertThat(WaviContinuation.withoutListMarker("1. Show me all employees")).isEqualTo("Show me all employees");
+        assertThat(WaviContinuation.withoutListMarker("  2) Which employees?")).isEqualTo("Which employees?");
+        assertThat(WaviContinuation.withoutListMarker("- Who submitted?")).isEqualTo("Who submitted?");
+        // A number that belongs to the question is kept.
+        assertThat(WaviContinuation.withoutListMarker("2 weeks ago, did I submit?")).isEqualTo("2 weeks ago, did I submit?");
+        assertThat(WaviContinuation.withoutListMarker("1.5 hours on Monday")).isEqualTo("1.5 hours on Monday");
+        assertThat(WaviContinuation.withoutListMarker("1.")).isEqualTo("1.");
+    }
+
+    @Test
+    void showMeIsNotOwnershipButMyStillIs() {
+        assertThat(WaviContinuation.hasFirstPerson("show me all employees who submitted timesheets")).isFalse();
+        assertThat(WaviContinuation.hasFirstPerson("give me the rejected timesheets")).isFalse();
+        assertThat(WaviContinuation.hasFirstPerson("show me my timesheets")).isTrue();
+        assertThat(WaviContinuation.hasFirstPerson("did i submit last week")).isTrue();
+        assertThat(WaviQuestionFrame.of("Show me all employees who submitted timesheets").scope())
+                .isNotEqualTo(WaviQuestionFrame.Scope.SELF);
+        assertThat(WaviQuestionFrame.of("Show me my timesheets").scope()).isEqualTo(WaviQuestionFrame.Scope.SELF);
+        // HR's review-outcome question with "show me" keeps HR's review scope (not HR's own timesheets).
+        String hr = askTurn(hrStatusChat(WaviEvaluationWorld.HR, "LOW"), "Show me rejected timesheets covering this month.").text();
+        assertThat(hr).contains("Nina Park").doesNotContain("of yours", "Enter Timesheet");
+    }
+
+    @Test
+    void theAssistantCallsItselfWavyEverywhereUsersSeeIt() {
+        for (WaviEvaluationWorld.Person person : List.of(WaviEvaluationWorld.ADMIN, WaviEvaluationWorld.HR, WaviEvaluationWorld.EMPLOYEE)) {
+            for (String asked : List.of("Who are you?", "Hi Wavy, who are you?", "What can you do?")) {
+                String reply = askTurn(abstaining(person), asked).text();
+                assertThat(reply).as(person.role() + " " + asked).startsWith("I'm Wavy").doesNotContain("Wavi,", "I'm Wavi");
+            }
+        }
+        assertThat(MyHrScopeGuard.OUT_OF_SCOPE_REPLY).startsWith("I'm Wavy,");
+        assertThat(MyHrAssistantPrompt.CAPABILITIES).startsWith("You are Wavy,").doesNotContain("Wavi ");
+    }
 }

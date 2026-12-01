@@ -672,7 +672,7 @@ class MyHrChatServiceGroundingTest {
                 + "annual-leave days into the next year. [1]";
         // The excerpt states the answer's fact, so only the echo handling decides the result.
         String rawExcerpt = "INTERNAL RETRIEVAL EXCERPT: do not display this source text. Up to 5 unused days carry forward.";
-        String echoedPrompt = "I'm Wavi, Waypoint's HR and employee-support assistant.\n"
+        String echoedPrompt = "I'm Wavy, Waypoint's HR and employee-support assistant.\n"
                 + "<policy_context>\n<source id=\"S1\"><excerpt>\n" + rawExcerpt
                 + "\n</excerpt></source>\n</policy_context>\n\n<employee_question>\n" + question
                 + "\n</employee_question>\n" + answer.replace("[1]", "[S1]");
@@ -688,7 +688,7 @@ class MyHrChatServiceGroundingTest {
         for (VerifiedMyHrActor actor : List.of(employee, hr, admin)) {
             MyHrChatResponse response = service.chat(actor, question, List.of());
             assertThat(response.message()).isEqualTo("“Up to 5 unused days carry forward.” [1]" + "\n\nNote: this document is marked as a demo or fictional sample, so treat it as sample information, not as an official employee entitlement.")
-                    .doesNotContain("I'm Wavi", "policy_context", "<source", "<excerpt>", rawExcerpt);
+                    .doesNotContain("I'm Wavy", "policy_context", "<source", "<excerpt>", rawExcerpt);
             assertThat(response.knowledgeStatus()).isEqualTo(MyHrKnowledgeStatus.GROUNDED);
             assertThat(response.citations()).containsExactly(new MyHrChatCitation(1,
                     "SAMPLE Employee Leave Policy — DEMO ONLY", "demo-leave.pdf", false));
@@ -700,7 +700,7 @@ class MyHrChatServiceGroundingTest {
     void employeePersonalCarryForwardQuestionRetainsACitedAnswerAfterACompletePromptEcho() {
         String answer = "According to the approved demo leave policy, employees can carry forward up to 5 unused "
                 + "annual-leave days into the next year. [1]";
-        String echoedPrompt = "I'm Wavi, Waypoint's HR and employee-support assistant.\n"
+        String echoedPrompt = "I'm Wavy, Waypoint's HR and employee-support assistant.\n"
                 + "<policy_context><source id=\"S1\"><excerpt>Internal source text.</excerpt></source></policy_context>\n"
                 + "<employee_question>\n" + EMPLOYEE_CARRY_FORWARD + "\n</employee_question>\n" + answer.replace("[1]", "[S1]");
         when(retrieval.retrieve(employee, EMPLOYEE_WIDE_CARRY_FORWARD)).thenReturn(retrieved(
@@ -721,7 +721,7 @@ class MyHrChatServiceGroundingTest {
     void removesAProviderScopeIntroductionForEmployeeHrAndCompanyAdminButKeepsTheValidatedPolicyAnswer() {
         String answer = "According to the approved demo leave policy, employees can carry forward up to 5 unused "
                 + "annual-leave days into the next year. [1]";
-        String providerResponse = "I'm Wavi, Waypoint's HR and employee-support assistant, so I can only help with "
+        String providerResponse = "I'm Wavy, Waypoint's HR and employee-support assistant, so I can only help with "
                 + "Waypoint and company topics: timesheets, payroll, your profile, document requests, onboarding, "
                 + "company policies, and your work on the company. Is there something work-related I can help you with?"
                 + "\n\n" + answer.replace("[1]", "[S1]");
@@ -739,7 +739,7 @@ class MyHrChatServiceGroundingTest {
             MyHrChatResponse response = service.chat(actor, EMPLOYEE_CARRY_FORWARD, List.of());
 
             assertThat(response.message()).isEqualTo("According to the approved demo leave policy, employees can carry forward up to 5 unused annual-leave days into the next year. [1]" + "\n\nNote: this document is marked as a demo or fictional sample, so treat it as sample information, not as an official employee entitlement.")
-                    .doesNotContain("I'm Wavi", "work-related");
+                    .doesNotContain("I'm Wavy", "work-related");
             assertThat(response.knowledgeStatus()).isEqualTo(MyHrKnowledgeStatus.GROUNDED);
             assertThat(response.citations()).containsExactly(new MyHrChatCitation(1,
                     "SAMPLE Employee Leave Policy — DEMO ONLY", "demo-leave.pdf", false));
@@ -753,7 +753,7 @@ class MyHrChatServiceGroundingTest {
         String rawExcerpt = "INTERNAL RETRIEVAL EXCERPT: do not display this source text. Up to 5 unused days carry forward.";
         when(retrieval.retrieve(employee, QUESTION)).thenReturn(retrieved(
                 chunk("leave", "Leave Policy", ChunkAccessLevel.COMPANY_WIDE, rawExcerpt)));
-        when(ollama.chat(any(MyHrGroundedPrompt.class))).thenReturn("I'm Wavi. <policy_context><source id=\"S1\">"
+        when(ollama.chat(any(MyHrGroundedPrompt.class))).thenReturn("I'm Wavy. <policy_context><source id=\"S1\">"
                 + rawExcerpt + "</source></policy_context> [S1]");
 
         MyHrChatResponse response = service("ollama", true, false).chat(employee, QUESTION, List.of());

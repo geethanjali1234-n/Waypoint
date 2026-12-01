@@ -80,7 +80,7 @@ class WaviObservedQuestionsHttpTest {
 
         ask("HOW ARE YOU").andExpect(jsonPath("$.data.message")
                 .value("I'm doing well, thanks for asking! How can I help you today?"));
-        ask("NUVU EVARU").andExpect(jsonPath("$.data.message").value(startsWith("I'm Wavi, Waypoint's assistant.")));
+        ask("NUVU EVARU").andExpect(jsonPath("$.data.message").value(startsWith("I'm Wavy, Waypoint's assistant.")));
         ask("NENU EVARU").andExpect(jsonPath("$.data.message").value(allOf(containsString("Asha Rao"),
                 containsString("WPT-1001"), not(containsString("Ravi Teja")))));
         ask("WHAT IS MY NAME").andExpect(jsonPath("$.data.message").value("Your name in Waypoint is Asha Rao."));

@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
  */
 final class MyHrScopeGuard {
 
-    static final String OUT_OF_SCOPE_REPLY = "I'm Wavi, Waypoint's HR and employee-support assistant, so I can only "
+    static final String OUT_OF_SCOPE_REPLY = "I'm Wavy, Waypoint's HR and employee-support assistant, so I can only "
             + "help with Waypoint and company topics: timesheets, payroll, your profile, document requests, "
             + "onboarding, company policies and your work in the company. Is there something work-related I can "
             + "help you with?";

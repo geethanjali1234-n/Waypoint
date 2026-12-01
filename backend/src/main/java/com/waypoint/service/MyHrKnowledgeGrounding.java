@@ -206,6 +206,24 @@ final class MyHrKnowledgeGrounding {
     private static final Pattern SYSTEM_INSTRUCTION_ECHO = Pattern.compile(
             "(?:you are wavi, the assistant built into waypoint\\.|company policy rules:|what wavi can do:|"
                     + "what wavi cannot do:)", Pattern.CASE_INSENSITIVE);
+    /**
+     * The assistant is called "Wavy" to users; the echo patterns name it "Wavi". A same-length copy reads both names alike,
+     * so positions found in it are positions in the original text (which is what is kept or removed).
+     */
+    private static String sameAssistantName(String text) {
+        return text == null ? "" : text.replace("Wavy", "Wavi").replace("wavy", "wavi").replace("WAVY", "WAVI");
+    }
+
+    private static boolean echoesInstructions(String text) {
+        return SYSTEM_INSTRUCTION_ECHO.matcher(sameAssistantName(text)).find();
+    }
+
+    private static String withoutScopeIntroduction(String text) {
+        if (text == null) return null;
+        Matcher introduction = SCOPE_INTRODUCTION.matcher(sameAssistantName(text));
+        return introduction.find() ? text.substring(0, introduction.start()) + text.substring(introduction.end()) : text;
+    }
+
     /** A provider may restate this scope introduction before a grounded answer; it is not answer content. */
     private static final Pattern SCOPE_INTRODUCTION = Pattern.compile(
             "^\\s*i[’']?m\\s+wavi,\\s*waypoint['’]s\\s+hr\\s+and\\s+employee[-\\s]support\\s+assistant,"
@@ -482,7 +500,7 @@ final class MyHrKnowledgeGrounding {
             return finish(grounding, parts.stream().map(part -> nullToEmpty(part.text())).collect(Collectors.joining()));
         }
         String raw = parts.stream().map(part -> nullToEmpty(part.text())).collect(Collectors.joining());
-        if (INTERNAL_GROUNDED_MARKUP.matcher(raw).find() || SYSTEM_INSTRUCTION_ECHO.matcher(raw).find()) {
+        if (INTERNAL_GROUNDED_MARKUP.matcher(raw).find() || echoesInstructions(raw)) {
             return unverified(UnverifiedReason.PROMPT_ECHO_REJECTED);
         }
 
@@ -493,7 +511,7 @@ final class MyHrKnowledgeGrounding {
         for (MyHrCitedSegment part : parts) {
             String text = TYPED_MARKER.matcher(nullToEmpty(part.text())).replaceAll("");
             if (beforeFirstText && !text.isBlank()) {
-                text = SCOPE_INTRODUCTION.matcher(text).replaceFirst("");
+                text = withoutScopeIntroduction(text);
                 beforeFirstText = false;
             }
             Set<Integer> supporting = new LinkedHashSet<>();
@@ -603,8 +621,8 @@ final class MyHrKnowledgeGrounding {
         }
         Matcher markup = INTERNAL_GROUNDED_MARKUP.matcher(answer);
         if (!markup.find()) {
-            String visible = SCOPE_INTRODUCTION.matcher(answer).replaceFirst("");
-            return SYSTEM_INSTRUCTION_ECHO.matcher(visible).find()
+            String visible = withoutScopeIntroduction(answer);
+            return echoesInstructions(visible)
                     ? new VisibleAnswer(null, true) : new VisibleAnswer(visible, false);
         }
         Matcher questionEnd = EMPLOYEE_QUESTION_END.matcher(answer);
