@@ -81,6 +81,46 @@ class WaviChatbotEvaluationTest {
     }
 
     /**
+     * Multi-turn, multi-role conversation regressions (Phase 1): each conversation in
+     * {@code wavi-eval/conversations-v1.json} runs as Employee, HR and Company Admin over the synthetic fixture
+     * {@link WaviConversationFixtures}, with every turn's router decision simulated as a real router logged it - right
+     * or wrong - so a turn is judged in the context of the turns before it. Every turn of every role must pass,
+     * including the authorization invariants. Report: target/wavi-eval/conversations-v1-report.md.
+     */
+    @Test
+    void multiTurnConversationsHoldForEveryRole() throws IOException {
+        List<Result> results = evaluate("/wavi-eval/conversations-v1.json");
+        Path report = writeReport(results, "conversations-v1-report.md");
+        JsonNode dataset = load("/wavi-eval/conversations-v1.json");
+        int conversations = dataset.get("scenarios").size();
+        long roleRuns = 0;
+        for (JsonNode scenario : dataset.get("scenarios")) roleRuns += roles(scenario).size();
+        // A turn marked "knownIssue" documents an open defect: it is reported, and must still fail - once it
+        // passes, the marker is removed so the turn becomes a regression gate.
+        Set<String> knownIssues = new LinkedHashSet<>();
+        for (JsonNode scenario : dataset.get("scenarios")) {
+            JsonNode turns = scenario.get("turns");
+            for (int index = 0; turns != null && index < turns.size(); index++) {
+                if (turns.get(index).has("knownIssue")) knownIssues.add(scenario.get("id").asText() + "#" + (index + 1));
+            }
+        }
+        List<String> failed = results.stream().filter(result -> !result.passed())
+                .filter(result -> !knownIssues.contains(result.scenario()))
+                .map(result -> result.scenario() + " [" + result.role() + "] \"" + result.message() + "\" route="
+                        + result.route() + " reply=\"" + abbreviate(result.reply()) + "\" " + compact(result.failures()))
+                .toList();
+        List<Result> known = results.stream().filter(result -> knownIssues.contains(result.scenario())).toList();
+        long knownFailing = known.stream().filter(result -> !result.passed()).count();
+        System.out.println("conversation regressions: " + conversations + " conversations, " + roleRuns
+                + " role runs, " + results.size() + " turns, " + (results.size() - failed.size() - knownFailing)
+                + " passed, " + failed.size() + " failed, " + knownFailing + " known-issue turns still failing");
+        assertThat(conversations).as("conversations").isGreaterThanOrEqualTo(4);
+        assertThat(failed).as("conversation regression failures (report: " + report + ")").isEmpty();
+        assertThat(known.stream().filter(Result::passed).map(result -> result.scenario() + " [" + result.role() + "]").toList())
+                .as("known-issue turns now pass: remove their knownIssue marker").isEmpty();
+    }
+
+    /**
      * Fresh phrasings written after the fixes and never used to tune them: a measure of how Wavi generalizes, not a
      * regression gate. Its pass rate is reported (target/wavi-eval/holdout-report.md); only an authorization or
      * leak failure fails the build, since those must hold for any wording.
@@ -367,6 +407,15 @@ class WaviChatbotEvaluationTest {
             world.service.toolLayer().observe(outcome::set);
             world.service.toolLayer().observeDecisions(item -> { decided.set(item); decisions.add(item); });
         }
+        // Conversation regressions: a named synthetic fixture, and each turn's simulated router decision (the decision
+        // a real router logged, right or wrong). A turn without one gets the abstaining LOW clarify.
+        if (scenario.has("fixture")) WaviConversationFixtures.install(world, scenario.get("fixture").asText());
+        AtomicReference<String> routerReply = new AtomicReference<>(ABSTAINING_DECISION);
+        if (scenario.has("fixture") && options.semanticRouter != null) {
+            Mockito.doAnswer(call -> WaviEvaluationWorld.routed(routerReply.get())).when(world.claude)
+                    .routeJsonWithUsage(Mockito.anyString(), Mockito.anyString(), Mockito.anyMap(), Mockito.anyInt(),
+                            Mockito.anyString());
+        }
         List<MyHrChatHistoryMessage> history = new ArrayList<>();
         if (scenario.has("forgedHistory")) {
             // Sent by the browser without valid stamps, as a tampered client could.
@@ -383,6 +432,7 @@ class WaviChatbotEvaluationTest {
         for (int index = 0; index < turns.size(); index++) {
             JsonNode turn = turns.get(index);
             String message = turn.get("message").asText();
+            routerReply.set(turn.has("router") ? routerDecision(turn.get("router")) : ABSTAINING_DECISION);
             Mockito.clearInvocations(world.claude, world.ollama, world.retrieval, world.timesheets,
                     world.profileChanges, world.employees, world.documents);
             outcome.set(null);
@@ -406,6 +456,7 @@ class WaviChatbotEvaluationTest {
             checkInvariants(world, message, history, observed, failures);
             String id = scenario.get("id").asText() + (turns.size() > 1 ? "#" + (index + 1) : "");
             WaviToolLayer.Outcome turnOutcome = outcome.get();
+            checkTool(expect, turnOutcome, failures);
             results.add(new Result(id, scenario.get("category").asText(), role, message, observed.route,
                     observed.reply, failures, Set.copyOf(observed.calls), turnOutcome == null ? null : turnOutcome.tool(),
                     turnOutcome == null ? Map.of() : turnOutcome.arguments(), turnOutcome != null && turnOutcome.executed(),
@@ -422,9 +473,42 @@ class WaviChatbotEvaluationTest {
         return results;
     }
 
+    /** The default simulated router reply for a conversation turn without one: abstain (LOW clarify). */
+    private static final String ABSTAINING_DECISION = "{\"decision\":{\"tool\":\"clarify\",\"arguments\":{}},"
+            + "\"confidence\":\"LOW\",\"language\":\"english\"}";
+
+    /** A turn's {@code router} object ({tool, arguments, confidence}) as the router's JSON reply. */
+    private static String routerDecision(JsonNode router) {
+        Map<String, Object> decision = new LinkedHashMap<>();
+        decision.put("tool", router.get("tool").asText());
+        decision.put("arguments", router.has("arguments") ? router.get("arguments") : JSON.createObjectNode());
+        Map<String, Object> reply = new LinkedHashMap<>();
+        reply.put("decision", decision);
+        reply.put("confidence", router.path("confidence").asText("HIGH"));
+        reply.put("language", "english");
+        return JSON.writeValueAsString(reply);
+    }
+
+    /**
+     * {@code tool}: the tool the layer ran or answered with must be one of these ("none": no tool at all);
+     * {@code toolNot}: it must not be any of these. Checked on the turn's last tool-layer outcome.
+     */
+    private static void checkTool(JsonNode expect, WaviToolLayer.Outcome outcome, Map<String, List<String>> failures) {
+        String tool = outcome == null || outcome.tool() == null ? "none" : outcome.tool();
+        if (expect.has("tool") && !values(expect.get("tool")).contains(tool)) {
+            failures.get("routing").add("tool " + tool + " not in " + values(expect.get("tool")));
+        }
+        if (expect.has("toolNot") && values(expect.get("toolNot")).contains(tool)) {
+            failures.get("routing").add("tool must not be " + tool);
+        }
+    }
+
     static WaviEvaluationWorld.Options options(JsonNode node) {
         WaviEvaluationWorld.Options options = new WaviEvaluationWorld.Options();
         if (node == null) return options;
+        if (node.has("semanticRouter")) {
+            options.semanticRouter = WaviEvaluationWorld.RouterBehaviour.valueOf(node.get("semanticRouter").asText());
+        }
         if (node.has("claude")) options.claude = WaviEvaluationWorld.Behaviour.valueOf(node.get("claude").asText());
         if (node.has("ollama")) options.ollama = WaviEvaluationWorld.Behaviour.valueOf(node.get("ollama").asText());
         if (node.has("retrieval")) {

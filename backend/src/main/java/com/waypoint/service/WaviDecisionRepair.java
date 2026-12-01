@@ -116,8 +116,11 @@ final class WaviDecisionRepair {
         // Hours of other people sent to the user's own-hours tools.
         boolean hours = frame.has(WaviQuestionFrame.Concept.HOURS) || frame.has(WaviQuestionFrame.Concept.TIMESHEET);
         // A group named, or "who/which" with no first-person subject ("which week did I work most" is the user's own).
+        // A Company Admin has no hours of their own: without a first-person subject, their hours question is about the
+        // organization (the same rule MyHrChatService.resolveScope applies).
         boolean others = tokens.stream().anyMatch(GROUP_WORDS::contains)
-                || (asksWho && !WaviContinuation.hasFirstPerson(normalized));
+                || (asksWho && !WaviContinuation.hasFirstPerson(normalized))
+                || (role == UserRole.COMPANY_ADMIN && !WaviContinuation.hasFirstPerson(normalized));
         // From unsupported_request only when nothing is guessed: a named window and a named operation.
         boolean explicit = namedWindow(tokens) && namedHoursOperation(tokens);
         if (hours && others && (WaviTools.GET_MY_TIMESHEETS.equals(tool) || WaviTools.LIST_MY_TIMESHEETS.equals(tool)
@@ -125,8 +128,11 @@ final class WaviDecisionRepair {
             Map<String, Object> arguments = new LinkedHashMap<>();
             arguments.put("window", hoursWindow(tokens).name());
             arguments.put("analysis", hoursAnalysis(tokens).name());
-            Integer threshold = threshold(tokens);
-            if (threshold != null) arguments.put("threshold", threshold);
+            HoursCondition condition = hoursCondition(tokens);
+            if (condition != null) {
+                arguments.put("threshold", condition.hours());
+                arguments.put("comparison", condition.comparison().name());
+            }
             return to(decision, WaviTools.ANALYZE_TEAM_HOURS, arguments, "team-hours");
         }
         return new Outcome(decision, null);
@@ -138,7 +144,9 @@ final class WaviDecisionRepair {
     private static final Map<String, Integer> NUMBER_WORDS = Map.ofEntries(Map.entry("one", 1), Map.entry("two", 2),
             Map.entry("three", 3), Map.entry("four", 4), Map.entry("five", 5), Map.entry("six", 6), Map.entry("seven", 7),
             Map.entry("eight", 8), Map.entry("nine", 9), Map.entry("ten", 10), Map.entry("fourteen", 14),
-            Map.entry("fifteen", 15), Map.entry("twenty", 20), Map.entry("thirty", 30));
+            Map.entry("fifteen", 15), Map.entry("twenty", 20), Map.entry("thirty", 30), Map.entry("eleven", 11),
+            Map.entry("twelve", 12), Map.entry("sixteen", 16), Map.entry("forty", 40), Map.entry("fifty", 50),
+            Map.entry("sixty", 60), Map.entry("eighty", 80));
 
     /** "More than / longer than / older than / over / at least N days|weeks": the age, or null. */
     static Age pendingAge(List<String> tokens) {
@@ -154,8 +162,10 @@ final class WaviDecisionRepair {
                     ? Integer.valueOf(amount) : NUMBER_WORDS.get(amount);
             if (value == null || value <= 0) continue;
             String unit = tokens.get(at + 1);
-            Integer days = unit.startsWith("week") ? value * 7 : unit.startsWith("day") ? value : null;
-            if (days != null) return new Age(days, atLeast);
+            // Only days and weeks are ages; any other unit ("40 hours", "2 people") is not. Written without a mixed
+            // int/Integer conditional, which would unbox the null and throw.
+            if (unit.startsWith("week")) return new Age(value * 7, atLeast);
+            if (unit.startsWith("day")) return new Age(value, atLeast);
         }
         return null;
     }
@@ -212,16 +222,21 @@ final class WaviDecisionRepair {
         return WaviTools.PayrollReadinessAsk.SUMMARY;
     }
 
+    /**
+     * Whether the question names a period: "last / this week / month", or any period the shared period reader
+     * recognises ("in October", "between Oct 5 and Oct 18", "two weeks ago"). The hours analysis applies the stated
+     * period itself; the window argument is only its fallback.
+     */
     private static boolean namedWindow(List<String> tokens) {
         for (int i = 0; i + 1 < tokens.size(); i++) {
             if (Set.of("last", "previous", "this", "current").contains(tokens.get(i))
                     && Set.of("week", "month").contains(tokens.get(i + 1))) return true;
         }
-        return false;
+        return MyHrConversationIntents.periodIn(String.join(" ", tokens), java.time.LocalDate.now()) != null;
     }
 
     private static boolean namedHoursOperation(List<String> tokens) {
-        return threshold(tokens) != null || tokens.stream().anyMatch(Set.of("total", "sum", "most", "top", "highest", "compare",
+        return hoursCondition(tokens) != null || tokens.stream().anyMatch(Set.of("total", "sum", "most", "top", "highest", "compare",
                 "versus", "vs", "pending", "awaiting")::contains) || bigram(tokens, "not", "submitted");
     }
 
@@ -240,7 +255,11 @@ final class WaviDecisionRepair {
 
     private static WaviTools.HoursAnalysis hoursAnalysis(List<String> tokens) {
         if (tokens.contains("compare") || tokens.contains("versus") || tokens.contains("vs")) return WaviTools.HoursAnalysis.COMPARE;
-        if (threshold(tokens) != null) return WaviTools.HoursAnalysis.BELOW;
+        HoursCondition condition = hoursCondition(tokens);
+        if (condition != null) {
+            return condition.comparison() == WaviTools.HoursComparison.LESS_THAN ? WaviTools.HoursAnalysis.BELOW
+                    : WaviTools.HoursAnalysis.THRESHOLD;
+        }
         if (tokens.contains("most") || tokens.contains("top") || tokens.contains("highest")) return WaviTools.HoursAnalysis.RANK;
         if (tokens.contains("pending") || tokens.contains("awaiting")) return WaviTools.HoursAnalysis.PENDING;
         if (tokens.contains("hasn") || tokens.contains("haven") || tokens.contains("hasnt") || tokens.contains("havent")
@@ -248,18 +267,73 @@ final class WaviDecisionRepair {
         return WaviTools.HoursAnalysis.TOTAL;
     }
 
-    /** "Fewer / less / under / below N": the number, or null. */
-    private static Integer threshold(List<String> tokens) {
-        for (int i = 0; i + 1 < tokens.size(); i++) {
-            if (!Set.of("fewer", "less", "under", "below").contains(tokens.get(i))) continue;
-            for (int j = i + 1; j < Math.min(tokens.size(), i + 3); j++) {
-                if (tokens.get(j).matches("\\d{1,3}")) {
-                    int value = Integer.parseInt(tokens.get(j));
-                    return value >= 1 && value <= 200 ? value : null;
+    /** An hours threshold as the question states it: its direction and number of hours. */
+    record HoursCondition(WaviTools.HoursComparison comparison, int hours) { }
+
+    /** Units that make a number something other than hours ("more than 2 people", "over 3 weeks"). */
+    private static final Set<String> NOT_HOURS = Set.of("day", "days", "week", "weeks", "month", "months", "year", "years",
+            "people", "person", "persons", "employees", "employee", "timesheets", "timesheet", "requests", "request",
+            "reports", "times", "percent", "minutes", "minute");
+
+    /**
+     * The hours comparison a question states, or null: "more than / over / above / exceeding N" (MORE_THAN), "at least
+     * N", "N or more", "no less than N" (AT_LEAST), "less / fewer than / under / below N" (LESS_THAN), "at most N",
+     * "up to N", "N or fewer", "no more than N" (AT_MOST), "exactly N" (EXACTLY). N is 1-200, as digits or a number
+     * word, and must not be followed by another unit (days, people, ...).
+     */
+    static HoursCondition hoursCondition(List<String> tokens) {
+        for (int i = 0; i < tokens.size(); i++) {
+            String word = tokens.get(i);
+            String next = i + 1 < tokens.size() ? tokens.get(i + 1) : "";
+            boolean negated = i > 0 && (tokens.get(i - 1).equals("no") || tokens.get(i - 1).equals("not"));
+            WaviTools.HoursComparison comparison = null;
+            int numberAt = -1;
+            if (Set.of("more", "greater", "higher").contains(word) && next.equals("than")) {
+                comparison = negated ? WaviTools.HoursComparison.AT_MOST : WaviTools.HoursComparison.MORE_THAN;
+                numberAt = i + 2;
+            } else if ((word.equals("less") || word.equals("fewer") || word.equals("lower")) && next.equals("than")) {
+                comparison = negated ? WaviTools.HoursComparison.AT_LEAST : WaviTools.HoursComparison.LESS_THAN;
+                numberAt = i + 2;
+            } else if (word.equals("at") && (next.equals("least") || next.equals("most"))) {
+                comparison = next.equals("least") ? WaviTools.HoursComparison.AT_LEAST : WaviTools.HoursComparison.AT_MOST;
+                numberAt = i + 2;
+            } else if (word.equals("up") && next.equals("to")) {
+                comparison = WaviTools.HoursComparison.AT_MOST;
+                numberAt = i + 2;
+            } else if (Set.of("over", "above", "exceeding", "exceeds", "exceeded").contains(word)) {
+                comparison = WaviTools.HoursComparison.MORE_THAN;
+                numberAt = i + 1;
+            } else if (word.equals("under") || word.equals("below")) {
+                comparison = WaviTools.HoursComparison.LESS_THAN;
+                numberAt = i + 1;
+            } else if (word.equals("exactly")) {
+                comparison = WaviTools.HoursComparison.EXACTLY;
+                numberAt = i + 1;
+            } else {
+                Integer value = hoursNumber(word);
+                // "40 or more hours", "40 or fewer".
+                if (value != null && next.equals("or") && i + 2 < tokens.size()) {
+                    String which = tokens.get(i + 2);
+                    WaviTools.HoursComparison trailing = Set.of("more", "above", "over", "greater").contains(which)
+                            ? WaviTools.HoursComparison.AT_LEAST : Set.of("less", "fewer", "below", "under").contains(which)
+                            ? WaviTools.HoursComparison.AT_MOST : null;
+                    if (trailing != null && value >= 1 && value <= 200) return new HoursCondition(trailing, value);
                 }
+                continue;
             }
+            if (numberAt >= tokens.size()) continue;
+            Integer value = hoursNumber(tokens.get(numberAt));
+            if (value == null || value < 1 || value > 200) continue;
+            String unit = numberAt + 1 < tokens.size() ? tokens.get(numberAt + 1) : "";
+            if (NOT_HOURS.contains(unit)) continue;
+            return new HoursCondition(comparison, value);
         }
         return null;
+    }
+
+    private static Integer hoursNumber(String token) {
+        if (!token.isEmpty() && token.length() <= 3 && token.chars().allMatch(Character::isDigit)) return Integer.valueOf(token);
+        return NUMBER_WORDS.get(token);
     }
 
     private static boolean bigram(List<String> tokens, String first, String second) {
@@ -267,6 +341,26 @@ final class WaviDecisionRepair {
             if (tokens.get(i).equals(first) && tokens.get(i + 1).equals(second)) return true;
         }
         return false;
+    }
+
+    /**
+     * An own-timesheet decision for a question about the organization or a team (decided by the caller's scope
+     * resolution): the same request over the reviewer's permitted scope - the team timesheet tool with the same period
+     * arguments, the same status where the team tool has it, and hours as HOURS. The tool re-checks the role.
+     */
+    static Outcome ownTimesheetsToScope(WaviRouterDecision decision) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        for (String key : List.of("period", "date", "month", "range", "relative", "weeksAgo")) {
+            if (decision.arguments().containsKey(key)) arguments.put(key, decision.arguments().get(key));
+        }
+        Object status = decision.arguments().get("status");
+        if (status != null && java.util.Arrays.stream(WaviTools.TimesheetStatusFilter.values())
+                .anyMatch(value -> value.name().equals(String.valueOf(status)))) arguments.put("status", status);
+        Object detail = decision.arguments().get("detail");
+        if ("HOURS".equals(String.valueOf(detail)) || "DAILY_HOURS".equals(String.valueOf(detail))) {
+            arguments.put("detail", WaviTools.TeamTimesheetDetail.HOURS.name());
+        }
+        return to(decision, WaviTools.GET_TEAM_TIMESHEETS, arguments, "own-to-scope");
     }
 
     private static Outcome to(WaviRouterDecision decision, String tool, Map<String, Object> arguments, String reason) {

@@ -171,7 +171,7 @@ class MyHrChatServiceIntentRoutingMatrixTest {
                 row(COMPANY_ADMIN, "What is Sarah's timesheet status?", Route.SCOPE_ONLY, MyHrChatService.PERSON_NOT_IN_SCOPE_ADMIN),
                 row(EMPLOYEE, "How many timesheets were rejected this month?", Route.FIXED, "available only to HR and Company Admin"),
                 // A status count over a period is now answered from the reviewer's own scoped list (none here), not refused.
-                row(HR, "How many timesheets were rejected this month?", Route.TEAM_TIMESHEETS, "timesheets for your review scope covering this month"),
+                row(HR, "How many timesheets were rejected this month?", Route.TEAM_TIMESHEETS, "timesheets for your review scope rejected this month"),
                 row(COMPANY_ADMIN, "How many profile change requests are still open?", Route.FIXED, "in your organization"),
 
                 // --- General and how-to questions keep their routes ---

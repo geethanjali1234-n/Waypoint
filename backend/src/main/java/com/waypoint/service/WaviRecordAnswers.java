@@ -97,7 +97,7 @@ interface WaviRecordAnswers {
 
     /** Team hours by work date in a window, from records the reviewer may already see; HR and Company Admin only. */
     default String teamHours(VerifiedMyHrActor actor, WaviTools.HoursWindow window, WaviTools.HoursAnalysis analysis,
-                             Integer threshold, String message) {
+                             Integer threshold, WaviTools.HoursComparison comparison, String message) {
         return null;
     }
 

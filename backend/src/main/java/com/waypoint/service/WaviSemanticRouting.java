@@ -387,6 +387,9 @@ public class WaviSemanticRouting {
                 }
             }
         }
+        // No provider was called (every circuit open, none usable, or a configuration error): nothing was spent, so
+        // the user's and the day's admission is given back. A call that reached a provider stays counted.
+        if (trace.attempts == 0) refund(actor.userId());
         return result(null, outcome, lastProvider, started, trace);
     }
 
@@ -485,6 +488,13 @@ public class WaviSemanticRouting {
         calls.addLast(now);
         if (userCalls.size() > 50_000) userCalls.entrySet().removeIf(entry -> entry.getValue().isEmpty());
         return true;
+    }
+
+    /** Gives back the admission just taken when no provider was called for it. */
+    private synchronized void refund(String userId) {
+        Deque<Instant> calls = userCalls.get(userId);
+        if (calls != null && !calls.isEmpty()) calls.pollLast();
+        if (callsToday > 0) callsToday--;
     }
 
     private synchronized boolean admitToday() {

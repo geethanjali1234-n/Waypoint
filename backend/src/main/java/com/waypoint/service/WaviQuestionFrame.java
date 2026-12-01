@@ -96,6 +96,9 @@ record WaviQuestionFrame(AnswerType answer, Set<Concept> concepts, Scope scope, 
     /** Words that only refer back to the previous answer. */
     private static final Set<String> BACK_REFERENCE = Set.of("it", "its", "them", "they", "those", "these", "that",
             "this", "one", "ones", "she", "he", "her", "him", "his", "their");
+    /** Units of time: "this" / "that" before one is a time expression ("this month"), not a reference back. */
+    private static final Set<String> TIME_UNITS = Set.of("day", "week", "weekend", "fortnight", "month", "quarter", "year",
+            "morning", "afternoon", "evening", "period", "time");
     /** The complete set, asked as a bare quantifier ("all", "everything please", "all of them"). */
     private static final Set<String> QUANTIFIER = Set.of("all", "everything", "entire", "complete", "full", "every");
     private static final Set<String> QUANTIFIER_FILLER = Set.of("the", "of", "them", "it", "details", "detail", "list",
@@ -157,7 +160,18 @@ record WaviQuestionFrame(AnswerType answer, Set<Concept> concepts, Scope scope, 
         Set<Concept> named = EnumSet.copyOf(concepts.isEmpty() ? EnumSet.noneOf(Concept.class) : concepts);
         named.remove(Concept.APPROVAL);
         named.remove(Concept.ACCESS);
-        boolean refers = tokens.stream().anyMatch(BACK_REFERENCE::contains);
+        // A reference back to the previous answer - but "this month" / "that week" is a time expression, not one.
+        boolean refers = false;
+        for (int index = 0; index < tokens.size(); index++) {
+            String token = tokens.get(index);
+            if (!BACK_REFERENCE.contains(token)) continue;
+            boolean timeExpression = (token.equals("this") || token.equals("that")) && index + 1 < tokens.size()
+                    && TIME_UNITS.contains(tokens.get(index + 1));
+            if (!timeExpression) {
+                refers = true;
+                break;
+            }
+        }
         boolean contextual = tokens.size() <= FOLLOW_UP_WORDS && (named.isEmpty() || (refers && named.size() <= 1
                 && !concepts.contains(Concept.POLICY) && namePart == NamePart.NONE && answer != AnswerType.PEOPLE_COUNT));
         // A follow-up's own business noun outranks a pronoun: "which timesheets were approved?" is self-contained.

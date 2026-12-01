@@ -82,7 +82,11 @@ final class WaviTools {
     enum RequestableType { OFFER_LETTER, EMPLOYMENT_VERIFICATION, EXPERIENCE_LETTER, SALARY_VERIFICATION, LCA, PERM, I140,
         I983, OTHER }
 
-    enum HoursAnalysis { RANK, TOTAL, BELOW, NOT_RECORDED, PENDING, COMPARE }
+    /** BELOW = THRESHOLD with LESS_THAN (kept for existing decisions); THRESHOLD compares to N in any direction. */
+    enum HoursAnalysis { RANK, TOTAL, BELOW, THRESHOLD, NOT_RECORDED, PENDING, COMPARE }
+
+    /** The direction of an hours threshold: strictly more, at least, strictly less, at most, or exactly N. */
+    enum HoursComparison { MORE_THAN, AT_LEAST, LESS_THAN, AT_MOST, EXACTLY }
 
     enum OverviewFocus { SUMMARY, PRIORITIES, MANAGER_APPROVALS, MISSING_AND_PENDING }
 
@@ -524,13 +528,17 @@ final class WaviTools {
         tools.add(new Definition(ANALYZE_TEAM_HOURS, "HR/Admin: OTHER people's hours by work date: rank, total "
                 + "(approved too), below N, none, pending, compare.",
                 Schema.of(Spec.enumOf("window", false, HoursWindow.class, ""),
-                        Spec.enumOf("analysis", false, HoursAnalysis.class, "RANK most; BELOW threshold; COMPARE prior"),
-                        Spec.integer("threshold", false, 1, 200, "Hours, for BELOW")),
+                        Spec.enumOf("analysis", false, HoursAnalysis.class,
+                                "RANK most; THRESHOLD vs N hours (set comparison); COMPARE prior"),
+                        Spec.integer("threshold", false, 1, 200, "Hours, for THRESHOLD"),
+                        Spec.enumOf("comparison", false, HoursComparison.class, "THRESHOLD direction: 'more than 40' = MORE_THAN")),
                 REVIEWERS, WaviTool.DataClass.ORG_AGGREGATE, false, null,
                 (actor, arguments, context) -> WaviToolResult.answer(answers.teamHours(actor,
                         arguments.has("window") ? arguments.enumValue("window", HoursWindow.class) : HoursWindow.THIS_WEEK,
                         arguments.has("analysis") ? arguments.enumValue("analysis", HoursAnalysis.class) : HoursAnalysis.RANK,
-                        arguments.has("threshold") ? arguments.integer("threshold") : null, context.message()),
+                        arguments.has("threshold") ? arguments.integer("threshold") : null,
+                        arguments.has("comparison") ? arguments.enumValue("comparison", HoursComparison.class) : null,
+                        context.message()),
                         List.of(MyHrConversationIntents.Page.TIMESHEETS.name())),
                 (role, arguments, context) -> WaviToolResult.notAvailable("TEAM_HOURS_REVIEWERS",
                         "Team hours are available only to HR and Company Admin accounts.", List.of())));

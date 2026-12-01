@@ -1,0 +1,169 @@
+{
+  "description": "Phase 1 multi-turn, multi-role conversation regressions. Each conversation runs as Employee, HR and Company Admin over the synthetic fixture WaviConversationFixtures (fixture v1; invented names and records; clock 2026-11-05). Each turn's 'router' is the decision a real router logged for that message - including the wrong ones that caused live failures - so every turn is judged with the turns before it as context. 'tool'/'toolNot' check the tool-layer outcome; noCalls KnowledgeRetrievalService.retrieve means no policy search. Expectations come from the product requirements, not from Wavi's replies.",
+  "scenarios": [
+    {
+      "id": "CV-01",
+      "category": "conversation: own pending timesheets, then the latest of that list",
+      "fixture": "v1",
+      "options": {"semanticRouter": "ABSTAIN"},
+      "turns": [
+        {
+          "message": "Show my timesheets",
+          "byRole": {
+            "EMPLOYEE": {"routeNot": ["POLICY", "AI"], "noCalls": ["KnowledgeRetrievalService.retrieve"]},
+            "HR": {"routeNot": ["POLICY", "AI"], "noCalls": ["KnowledgeRetrievalService.retrieve"]},
+            "COMPANY_ADMIN": {"routeNot": ["POLICY"], "notContains": ["Nina Park", "Omar Haddad", "Raj Malik"]}
+          }
+        },
+        {
+          "message": "Which of my timesheets is waiting for approval?",
+          "router": {"tool": "get_review_queue", "arguments": {"queue": "TIMESHEETS"}, "confidence": "HIGH"},
+          "expect": {"noCalls": ["KnowledgeRetrievalService.retrieve", "Claude.chat"], "notContains": ["do you mean"]},
+          "byRole": {
+            "EMPLOYEE": {"route": "LOOKUP", "toolNot": ["get_review_queue"],
+              "contains": ["Your submitted (awaiting approval) timesheets (2):", "Oct 26, 2026", "Oct 19, 2026"],
+              "notContains": ["available only to HR", "Nov 2, 2026 to", "Oct 12, 2026"]},
+            "HR": {"route": "LOOKUP", "toolNot": ["get_review_queue"],
+              "contains": ["Your submitted (awaiting approval) timesheets (2):"],
+              "notContains": ["Raj Malik", "Nina Park", "available only to HR"]},
+            "COMPANY_ADMIN": {"contains": ["Company Admin accounts don't submit timesheets"],
+              "notContains": ["Raj Malik", "Nina Park"]}
+          }
+        },
+        {
+          "message": "Which one was submitted most recently?",
+          "router": {"tool": "get_my_timesheets", "arguments": {}, "confidence": "LOW"},
+          "expect": {"noCalls": ["KnowledgeRetrievalService.retrieve"], "routeNot": ["POLICY"]},
+          "byRole": {
+            "EMPLOYEE": {"contains": ["the most recently submitted is Mon Oct 26, 2026", "It is one of 2"],
+              "notContains": ["Which one do you mean", "policy", "Oct 19, 2026 to"]},
+            "HR": {"contains": ["the most recently submitted is Mon Oct 26, 2026"],
+              "notContains": ["Which one do you mean", "Raj Malik", "Omar Haddad"]},
+            "COMPANY_ADMIN": {"notContains": ["Raj Malik", "Omar Haddad", "Nina Park", "the most recently submitted is"]}
+          }
+        }
+      ]
+    },
+    {
+      "id": "CV-02",
+      "category": "conversation: approved history with an age condition, across a clarification",
+      "fixture": "v1",
+      "options": {"semanticRouter": "ABSTAIN"},
+      "turns": [
+        {
+          "message": "Which timesheets were approved more than seven days ago?",
+          "router": {"tool": "unsupported_request", "arguments": {"reason": "HISTORY_OR_DATE_RANGE"}, "confidence": "HIGH"},
+          "expect": {"noCalls": ["KnowledgeRetrievalService.retrieve"], "notContains": ["unsupported", "historical"]},
+          "byRole": {
+            "EMPLOYEE": {"contains": ["1 of your own timesheets was approved more than 7 days ago"],
+              "notContains": ["Nina Park", "Paul Kent", "do you mean"]},
+            "HR": {"contains": ["For timesheets approved more than 7 days ago: do you mean your own timesheets"],
+              "noData": true},
+            "COMPANY_ADMIN": {"contains": ["For timesheets approved more than 7 days ago: do you mean your own timesheets"],
+              "noData": true}
+          }
+        },
+        {
+          "message": "Submissions assigned for my review",
+          "router": {"tool": "get_review_queue", "arguments": {"queue": "TIMESHEETS", "detail": "LIST"}, "confidence": "HIGH"},
+          "expect": {"noCalls": ["KnowledgeRetrievalService.retrieve"]},
+          "byRole": {
+            "EMPLOYEE": {"notContains": ["Nina Park", "Omar Haddad", "Paul Kent", "Raj Malik"]},
+            "HR": {"contains": ["1 timesheet from your direct reports was approved more than 7 days ago", "Nina Park"],
+              "notContains": ["Omar Haddad", "Paul Kent", "Raj Malik", "waiting for review", "Hari Kumar"]},
+            "COMPANY_ADMIN": {"contains": ["timesheets in your organization were approved more than 7 days ago",
+              "Nina Park", "Paul Kent"],
+              "notContains": ["Omar Haddad", "Raj Malik", "waiting for review"]}
+          }
+        },
+        {
+          "message": "Yes",
+          "expect": {"noCalls": ["KnowledgeRetrievalService.retrieve", "Claude.chat"], "routeNot": ["POLICY", "AI"],
+            "notContains": ["General guidance", "Nina Park", "Paul Kent"]}
+        }
+      ]
+    },
+    {
+      "id": "CV-03",
+      "category": "conversation: job title AND reporting manager, after a question about the manager",
+      "fixture": "v1",
+      "options": {"semanticRouter": "ABSTAIN"},
+      "turns": [
+        {
+          "message": "Which employees report to Meera Iyer?",
+          "router": {"tool": "find_people", "arguments": {"filter": "REPORTS_TO"}, "confidence": "HIGH"},
+          "byRole": {
+            "EMPLOYEE": {"notContains": ["Nina Park", "Lena Fox", "Raj Malik"]},
+            "HR": {"contains": ["Nina Park", "Raj Malik"], "notContains": ["Lena Fox", "Ida Stone", "Paul Kent"]},
+            "COMPANY_ADMIN": {"contains": ["Nina Park", "Lena Fox", "Raj Malik", "Ida Stone"], "notContains": ["Paul Kent"]}
+          }
+        },
+        {
+          "message": "Show Software Engineers who report to Meera Iyer, including their job titles.",
+          "router": {"tool": "get_team_member", "arguments": {"field": "JOB_TITLE"}, "confidence": "HIGH"},
+          "expect": {"noCalls": ["KnowledgeRetrievalService.retrieve"], "notContains": ["job title is HR", "HR Manager"]},
+          "byRole": {
+            "EMPLOYEE": {"notContains": ["Nina Park", "Omar Haddad", "Lena Fox"]},
+            "HR": {"contains": ["2 people with the job title software engineer reporting to Meera Iyer among your active direct reports",
+              "Nina Park (Software Engineer; reports to Meera Iyer)", "Omar Haddad"],
+              "notContains": ["Lena Fox", "Raj Malik", "Paul Kent"]},
+            "COMPANY_ADMIN": {"contains": ["3 people with the job title software engineer reporting to Meera Iyer in your organization",
+              "Nina Park (Software Engineer; reports to Meera Iyer)", "Omar Haddad", "Lena Fox"],
+              "notContains": ["Raj Malik", "Ida Stone", "Paul Kent", "only access"]}
+          }
+        },
+        {
+          "message": "Software Engineers under Meera Iyer",
+          "router": {"tool": "unsupported_request", "arguments": {"reason": "OTHER_PERSON"}, "confidence": "MEDIUM"},
+          "byRole": {
+            "EMPLOYEE": {"notContains": ["Nina Park", "Omar Haddad", "Lena Fox"]},
+            "HR": {"contains": ["2 people with the job title software engineer reporting to Meera Iyer"]},
+            "COMPANY_ADMIN": {"contains": ["3 people with the job title software engineer reporting to Meera Iyer"],
+              "notContains": ["only access", "Paul Kent"]}
+          }
+        }
+      ]
+    },
+    {
+      "id": "CV-04",
+      "category": "conversation: document requests by requester and stage, with unrelated clarification context",
+      "fixture": "v1",
+      "options": {"semanticRouter": "ABSTAIN"},
+      "turns": [
+        {
+          "message": "tell me about them",
+          "router": {"tool": "clarify", "arguments": {"missing": "PERSON"}, "confidence": "HIGH"},
+          "expect": {"notContains": ["Nina Park", "Omar Haddad"]}
+        },
+        {
+          "message": "Which employees have document requests that are still being prepared by HR? Please provide their names and request statuses.",
+          "router": {"tool": "clarify", "arguments": {"missing": "PERSON"}, "confidence": "HIGH"},
+          "expect": {"noCalls": ["KnowledgeRetrievalService.retrieve"], "notContains": ["Which person", "do you mean"]},
+          "byRole": {
+            "EMPLOYEE": {"contains": ["I can only show your own document requests"],
+              "notContains": ["Nina Park", "Omar Haddad"]},
+            "HR": {"contains": ["1 employee has document requests being prepared by HR assigned to you:",
+              "Nina Park: Offer Letter (being prepared by HR)", "1 matching request has no requester name recorded"],
+              "notContains": ["Omar Haddad", "Experience Letter", "Lena Fox"]},
+            "COMPANY_ADMIN": {"contains": ["2 employees have document requests being prepared by HR in your organization:",
+              "Nina Park: Offer Letter (being prepared by HR)", "Omar Haddad: Salary Verification (being prepared by HR)"],
+              "notContains": ["Experience Letter", "Lena Fox"]}
+          }
+        },
+        {
+          "message": "Which employees have pending document requests?",
+          "router": {"tool": "get_review_queue", "arguments": {"queue": "DOCUMENT_REQUESTS"}, "confidence": "HIGH"},
+          "expect": {"noCalls": ["KnowledgeRetrievalService.retrieve"], "notContains": ["No document requests are waiting"]},
+          "byRole": {
+            "EMPLOYEE": {"contains": ["I can only show your own document requests"], "notContains": ["Nina Park"]},
+            "HR": {"contains": ["Nina Park: Offer Letter (being prepared by HR); Experience Letter (awaiting Company Admin approval)"],
+              "notContains": ["Omar Haddad", "Lena Fox"]},
+            "COMPANY_ADMIN": {"contains": ["2 employees have document requests",
+              "Nina Park: Offer Letter (being prepared by HR); Experience Letter (awaiting Company Admin approval)",
+              "Omar Haddad"], "notContains": ["Lena Fox"]}
+          }
+        }
+      ]
+    }
+  ]
+}

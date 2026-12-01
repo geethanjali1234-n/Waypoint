@@ -72,7 +72,8 @@ class WaviEnterpriseContractTest {
                         .when(chat.world.claude).routeJsonWithUsage(anyString(), anyString(), anyMap(), anyInt(), anyString());
                 String answer = chat.ask(verb + " recorded work per calendar day");
                 if (person.role() == UserRole.COMPANY_ADMIN) {
-                    assertThat(answer).contains("don't submit timesheets");
+                    // RC-A: no owner in the question - the organization's records for that week, never the Admin's own.
+                    assertThat(answer).contains("for your organization covering the week of Mon Oct 12, 2026");
                     verify(chat.world.timesheets, never()).getOwnDailyHours(anyString(), any(), any());
                 } else {
                     assertThat(answer).contains("2026-10-12: 8 hours", "2026-10-13: 6 hours", "2026-10-14: no recorded hours entry");

@@ -118,8 +118,9 @@ class WaviObservedQuestionsHttpTest {
                 .andExpect(jsonPath("$.data.actions", contains("PAYROLL_READINESS")));
 
         signIn(WaviEvaluationWorld.ADMIN);
+        // A Company Admin's question with no owner is about the organization (RC-A): its October timesheets.
         ask("OCT TIMESHEETS").andExpect(jsonPath("$.data.message")
-                .value(startsWith("Company Admin accounts don't submit timesheets")));
+                .value(startsWith("2 timesheets for your organization covering October 2026")));
         ask("NENU EVARU").andExpect(jsonPath("$.data.message").value(containsString("Anil Shah")));
         verifyNoInteractions(world.claude);
     }

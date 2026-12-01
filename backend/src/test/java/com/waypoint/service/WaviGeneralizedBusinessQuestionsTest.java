@@ -240,9 +240,11 @@ class WaviGeneralizedBusinessQuestionsTest {
         // Two weeks ago (Oct 19-25) nobody in HR's scope submitted; a rejected-only week is named as such.
         assertThat(reviewer(HR).ask("who didn't submit timesheets for the week of oct 19?")).contains("2 of 2",
                 "- Asha Rao", "- Ravi Teja");
+        // "Submitted this week" is by submission date (2026-11-02 onward): the five submissions made this week, including
+        // last week's timesheets submitted on Nov 2 and Nov 3 - not only the two that cover this week.
         assertThat(reviewer(ADMIN).ask("who submitted timesheets this week?"))
-                .contains("2 timesheets for your organization covering this week", "Asha Rao - ", "Ravi Teja - ")
-                .doesNotContain("don't submit");
+                .contains("5 timesheets for your organization submitted this week", "Asha Rao - ", "Ravi Teja - ")
+                .doesNotContain("don't submit", "covering this week");
     }
 
     // --- Granularity, latest record and follow-ups -----------------------------------------------------------------
@@ -411,9 +413,11 @@ class WaviGeneralizedBusinessQuestionsTest {
         assertThat(reply).contains("I don't see any approved timesheets for Ravi Teja covering last week",
                 "In other statuses I see", "rejected, returned to the employee to correct and resubmit",
                 "submitted, awaiting review").doesNotContain("Asha", "Nov 2, 2026 to");
+        // "Rejected last month" is by the rejection date; the rejected record has no recorded review date, so it is
+        // said, not placed in October by its work period.
         assertThat(reviewer(HR).ask("how many timesheets were rejected last month?"))
-                .contains("1 rejected (waiting for the employee to correct and resubmit) timesheet for your review scope",
-                        "Ravi Teja - Mon Oct 26, 2026 to Sun Nov 1, 2026").doesNotContain("can't count");
+                .contains("I don't see any rejected", "rejected last month", "1 matching timesheet has no recorded review date")
+                .doesNotContain("can't count", "In other statuses");
     }
 
     @Test
