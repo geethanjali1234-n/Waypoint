@@ -2239,7 +2239,17 @@ public class MyHrChatService {
         if (grammar != RecordScope.OWN) return grammar;
         if (WaviContinuation.hasFirstPerson(normalized)) return RecordScope.OWN;
         if (WaviContinuation.namesPerson(message)) return RecordScope.PERSON;
-        return actor.role() == UserRole.COMPANY_ADMIN ? RecordScope.ORGANIZATION : RecordScope.OWN;
+        if (actor.role() == UserRole.COMPANY_ADMIN) return RecordScope.ORGANIZATION;
+        // HR, no owner named: timesheets (plural) selected by a REVIEW OUTCOME - rejected or approved, read by the shared
+        // status reader - are the reviews HR makes, so the question is about HR's review scope (their direct reports'),
+        // never HR's own timesheets. A singular timesheet or a question without a decided status keeps the own default.
+        if (actor.role() == UserRole.HR && List.of(normalized.split("[^a-z]+")).contains("timesheets")) {
+            WaviQuestionFrame.Selection decided = WaviQuestionFrame.of(message).selection();
+            if (decided == WaviQuestionFrame.Selection.REJECTED || decided == WaviQuestionFrame.Selection.APPROVED) {
+                return RecordScope.TEAM;
+            }
+        }
+        return RecordScope.OWN;
     }
 
     /**
@@ -2831,6 +2841,14 @@ public class MyHrChatService {
                 }
                 return viaTools(actor, turn, WaviRouterDecision.Intent.RECORD_LOOKUP, WaviTools.GET_MY_TIMESHEETS,
                         arguments, () -> timesheetHoursResponse(actor, range));
+            }
+            // A status the question names (the shared status reader) is kept: the user's own timesheets with that
+            // status for the period - never the period lookup that drops it ("rejected") and answers with entry guidance.
+            // A yes/no ("was last week's timesheet approved?") is answered by the period lookup, which states the status.
+            String ownStatus = WaviContinuation.timesheetStatusFilter(normalized);
+            if (ownStatus != null && WaviQuestionFrame.of(message).answer() != WaviQuestionFrame.AnswerType.YES_NO) {
+                turn.answeredWith(WaviTools.LIST_MY_TIMESHEETS, ownListState(ownStatus, range));
+                return myTimesheetListResponse(actor, ownStatus, range);
             }
             return timesheetRangeViaTools(actor, turn, range);
         }

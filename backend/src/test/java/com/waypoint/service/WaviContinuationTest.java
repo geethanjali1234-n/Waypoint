@@ -5286,4 +5286,93 @@ class WaviContinuationTest {
         assertThat(askRecording(statusChat(WaviEvaluationWorld.EMPLOYEE, "DOWN", Map.of()), "Show approved timesheets last week.")
                 .answer().text()).startsWith("Your approved timesheets covering last week (1):");
     }
+
+    // === HR status-filtered timesheets: the status, the period and HR's review scope are all kept ===================
+
+    /**
+     * Today is 2026-11-05. HR's active direct reports: Nina Park (c1) and Omar Haddad (c2). Raj Malik (c4) reports to
+     * another manager. "Hilda Reviewer" is the HR user's OWN timesheet. Nothing is rejected in October.
+     */
+    private static Conversation hrStatusChat(WaviEvaluationWorld.Person person, String mode) {
+        Conversation chat = mode.equals("LOW") ? abstaining(person) : mode.equals("DOWN") ? routerDown(person)
+                : routedChat(person, mode, ACV_ROUTES);
+        stubRcc(chat);
+        String hr = WaviEvaluationWorld.HR.userId();
+        var rejected = com.waypoint.enums.TimesheetStatus.REJECTED;
+        var records = List.of(
+                rccSheet("H1", "c1", "Nina Park", hr, java.time.LocalDate.of(2026, 11, 2), rejected,
+                        java.time.LocalDateTime.of(2026, 11, 3, 9, 0), java.time.LocalDateTime.of(2026, 11, 4, 9, 0)),
+                rccSheet("H2", "c4", "Raj Malik", "mgr-other", java.time.LocalDate.of(2026, 11, 2), rejected,
+                        java.time.LocalDateTime.of(2026, 11, 3, 9, 0), java.time.LocalDateTime.of(2026, 11, 4, 9, 0)),
+                rccSheet("H3", hr, "Hilda Reviewer", "mgr-other", java.time.LocalDate.of(2026, 11, 2), rejected,
+                        java.time.LocalDateTime.of(2026, 11, 3, 9, 0), java.time.LocalDateTime.of(2026, 11, 4, 9, 0)),
+                rccSheet("H4", "c2", "Omar Haddad", hr, java.time.LocalDate.of(2026, 11, 2),
+                        com.waypoint.enums.TimesheetStatus.APPROVED, java.time.LocalDateTime.of(2026, 11, 3, 10, 0),
+                        java.time.LocalDateTime.of(2026, 11, 4, 10, 0)),
+                rccSheet("H5", "c2", "Omar Haddad", hr, java.time.LocalDate.of(2026, 10, 26),
+                        com.waypoint.enums.TimesheetStatus.SUBMITTED, java.time.LocalDateTime.of(2026, 11, 1, 10, 0), null));
+        Mockito.when(chat.world.timesheets.listForUser(WaviEvaluationWorld.ADMIN.userId())).thenReturn(records);
+        Mockito.when(chat.world.timesheets.listForUser(hr)).thenReturn(records);
+        Mockito.when(chat.world.employees.listDirectReports(hr)).thenReturn(List.of(RCC_PEOPLE.get(0), RCC_PEOPLE.get(1)));
+        return chat;
+    }
+
+    private static final List<String> HR_MODES = List.of("LOW", "HIGH", "DOWN");
+
+    @Test
+    void hrRejectedTimesheetsCoveringThisMonthAreTheirDirectReportsNeverTheirOwnOrEntryGuidance() {
+        for (String mode : HR_MODES) {
+            Turned turned = askTurn(hrStatusChat(WaviEvaluationWorld.HR, mode), "Show rejected timesheets covering this month.");
+            assertThat(turned.text()).as(mode).contains("rejected", "Nina Park", "covering this month")
+                    // Only HR's review scope: never another manager's report, never HR's own record, never guidance.
+                    .doesNotContain("Raj Malik", "Hilda Reviewer", "Omar Haddad", "of yours", "Enter Timesheet",
+                            "I don't see a timesheet");
+        }
+    }
+
+    @Test
+    void hrApprovedAndNoResultQuestionsKeepTheStatusPeriodAndScope() {
+        for (String mode : HR_MODES) {
+            String approved = askTurn(hrStatusChat(WaviEvaluationWorld.HR, mode), "Show approved timesheets covering this month.").text();
+            assertThat(approved).as(mode).contains("approved", "Omar Haddad").doesNotContain("Nina Park", "Raj Malik",
+                    "Hilda Reviewer", "Enter Timesheet");
+            // Nothing rejected in October: an accurate empty result for HR's scope - not "none of yours", not guidance.
+            String none = askTurn(hrStatusChat(WaviEvaluationWorld.HR, mode), "Show rejected timesheets covering last month.").text();
+            assertThat(none).as(mode).startsWith("I don't see any rejected").contains("last month")
+                    .doesNotContain("of yours", "Enter Timesheet", "Nina Park", "Raj Malik");
+        }
+    }
+
+    @Test
+    void hrFollowUpsAndHrsOwnStatusQuestionsStayInTheirScope() {
+        for (String mode : HR_MODES) {
+            Conversation chat = hrStatusChat(WaviEvaluationWorld.HR, mode);
+            chat.ask("Show rejected timesheets covering this month.");
+            // A follow-up changes the status, keeping HR's review scope and the period.
+            String approved = chat.ask("What about approved ones?").text();
+            assertThat(approved).as(mode).contains("Omar Haddad").doesNotContain("Raj Malik", "Hilda Reviewer", "Enter Timesheet");
+            // HR's OWN rejected timesheets, asked in the first person: only HR's own record, the status kept.
+            String own = askTurn(hrStatusChat(WaviEvaluationWorld.HR, mode), "Show my rejected timesheets covering this month.").text();
+            assertThat(own).as(mode).contains("rejected").doesNotContain("Nina Park", "Raj Malik", "Omar Haddad",
+                    "Enter Timesheet");
+            // Pending (not a review outcome) keeps its existing route; never the own entry guidance.
+            String pending = askTurn(hrStatusChat(WaviEvaluationWorld.HR, mode), "Show pending timesheets covering this month.").text();
+            assertThat(pending).as(mode).doesNotContain("Raj Malik", "Enter Timesheet");
+        }
+    }
+
+    @Test
+    void companyAdminAndEmployeeRejectedTimesheetsKeepTheirOwnScopes() {
+        for (String mode : HR_MODES) {
+            // Company Admin: the organization's rejected timesheets covering this month.
+            String admin = askTurn(hrStatusChat(WaviEvaluationWorld.ADMIN, mode), "Show rejected timesheets covering this month.").text();
+            assertThat(admin).as(mode).contains("for your organization covering this month", "Nina Park", "Raj Malik")
+                    .doesNotContain("Omar Haddad", "Enter Timesheet");
+            // Employee: their own only - never another employee's record.
+            Turned employee = askTurn(hrStatusChat(WaviEvaluationWorld.EMPLOYEE, mode), "Show rejected timesheets covering this month.");
+            assertThat(employee.text()).as(mode).isEqualTo("I don't see any rejected timesheets of yours covering this month.");
+            assertThat(askTurn(hrStatusChat(WaviEvaluationWorld.EMPLOYEE, mode), "Show Nina Park's rejected timesheets.").text())
+                    .as(mode).isEqualTo("I can only look up your own Waypoint records, not another person's.");
+        }
+    }
 }
