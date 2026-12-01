@@ -58,7 +58,12 @@ final class WaviTools {
     enum ReviewDecision { ANY, APPROVED, REJECTED }
 
     /** The work details of a person in the reviewer's scope that chat shows. Never personal contact, pay or dates. */
-    enum TeamField { SUMMARY, JOB_TITLE, EMPLOYEE_ID, ROLE, REPORTING_MANAGER, WORK_EMAIL, START_DATE }
+    /**
+     * ACCOUNT_STATUS: the current account status; ACCOUNT_CREATED: when the Waypoint account was created (not the joining
+     * date - START_DATE); ACCOUNT_HISTORY: recorded account creation and status changes (Company Admin only).
+     */
+    enum TeamField { SUMMARY, JOB_TITLE, EMPLOYEE_ID, ROLE, REPORTING_MANAGER, WORK_EMAIL, START_DATE, ACCOUNT_STATUS,
+        ACCOUNT_CREATED, ACCOUNT_HISTORY }
 
     /** SUBMITTED: awaiting approval now. EVER_SUBMITTED: every non-draft timesheet, whatever its review status. */
     enum TimesheetStatusFilter { ANY, NEEDS_ACTION, DRAFT, SUBMITTED, EVER_SUBMITTED, APPROVED, REJECTED }

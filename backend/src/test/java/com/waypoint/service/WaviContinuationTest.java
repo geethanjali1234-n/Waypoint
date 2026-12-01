@@ -4699,9 +4699,13 @@ class WaviContinuationTest {
             assertThat(askRcc(WaviEvaluationWorld.EMPLOYEE, mode, "How many active employees do we have?").text()).as(mode)
                     .doesNotContain("There are 2", "Nina Park");
         }
-        Turned inactive = askRcc(WaviEvaluationWorld.ADMIN, "HIGH", "How many inactive employees do we have?");
+        // Answered by the deterministic people-count route (the shared account-status filter) before semantic routing:
+        // the exact organization-scoped count, with no router call and no tool needed.
+        Conversation inactiveChat = routedChat(WaviEvaluationWorld.ADMIN, "HIGH", RCC_ROUTES);
+        stubRcc(inactiveChat);
+        Turned inactive = askTurn(inactiveChat, "How many inactive employees do we have?");
         assertThat(inactive.text()).isEqualTo("There is 1 inactive Employee account in your organization.");
-        assertThat(inactive.tools()).anyMatch(tool -> tool.startsWith("get_people_summary"));
+        assertThat(routerCalls(inactiveChat)).isZero();
         assertThat(askRcc(WaviEvaluationWorld.HR, "HIGH", "How many inactive employees do we have?").text())
                 .startsWith("Your scope is your active direct reports, so I can't count inactive accounts.");
         // A count with no status or role named keeps the full summary.
@@ -5575,5 +5579,180 @@ class WaviContinuationTest {
         }
         assertThat(MyHrScopeGuard.OUT_OF_SCOPE_REPLY).startsWith("I'm Wavy,");
         assertThat(MyHrAssistantPrompt.CAPABILITIES).startsWith("You are Wavy,").doesNotContain("Wavi ");
+    }
+
+    // === Employee information: account status, account dates and account history ==================================
+
+    /** Audit events in the Company Admin's organization (dates around "today", 2026-11-05). Nina has no recorded history. */
+    private static final List<com.waypoint.dto.myhr.AuditLogEntryResponse> ACCOUNT_AUDIT = List.of(
+            auditEvent("e1", "c3", "Lena Fox", com.waypoint.enums.AuditActionType.EMPLOYEE_ACCOUNT_CREATED,
+                    java.time.LocalDateTime.of(2024, 6, 1, 9, 0), null, null),
+            auditEvent("e2", "c3", "Lena Fox", com.waypoint.enums.AuditActionType.ACCOUNT_STATUS_CHANGED,
+                    java.time.LocalDateTime.of(2026, 11, 3, 10, 0), "ACTIVE", "INACTIVE"),
+            auditEvent("e3", "c2", "Omar Haddad", com.waypoint.enums.AuditActionType.ACCOUNT_STATUS_CHANGED,
+                    java.time.LocalDateTime.of(2026, 10, 10, 10, 0), "ACTIVE", "INACTIVE"),
+            auditEvent("e4", "c2", "Omar Haddad", com.waypoint.enums.AuditActionType.ACCOUNT_STATUS_CHANGED,
+                    java.time.LocalDateTime.of(2026, 10, 20, 10, 0), "INACTIVE", "ACTIVE"),
+            auditEvent("e5", "c4", "Raj Malik", com.waypoint.enums.AuditActionType.ACCOUNT_UPDATED,
+                    java.time.LocalDateTime.of(2026, 11, 1, 10, 0), null, null));
+
+    private static com.waypoint.dto.myhr.AuditLogEntryResponse auditEvent(String id, String userId, String name,
+            com.waypoint.enums.AuditActionType type, java.time.LocalDateTime at, String from, String to) {
+        return new com.waypoint.dto.myhr.AuditLogEntryResponse(id, at, type, type.name(), null, "secret payload " + id,
+                "admin-a1", "ADMIN-LOGIN", "Ada Admin", "COMPANY_ADMIN", "USER", userId, name,
+                from == null ? null : Map.of("accountStatus", from), to == null ? null : Map.of("accountStatus", to),
+                "SUCCESS", "API");
+    }
+
+    /** A Company Admin's audit reads only - the service itself requires a Company Admin and filters by organization. */
+    private static AuditQueryService auditFor(Conversation chat) {
+        AuditQueryService audit = Mockito.mock(AuditQueryService.class);
+        Mockito.when(audit.getHistory(Mockito.eq(WaviEvaluationWorld.ADMIN.userId()), Mockito.any())).thenAnswer(call -> {
+            AuditQueryService.AuditHistoryQuery query = call.getArgument(1);
+            List<com.waypoint.dto.myhr.AuditLogEntryResponse> items = ACCOUNT_AUDIT.stream()
+                    .filter(event -> query.actionType() == null || event.actionType() == query.actionType())
+                    .filter(event -> query.entityId() == null || query.entityId().equals(event.entityId()))
+                    .filter(event -> query.from() == null || !event.performedAt().toLocalDate().isBefore(query.from()))
+                    .filter(event -> query.to() == null || !event.performedAt().toLocalDate().isAfter(query.to())).toList();
+            return new com.waypoint.dto.myhr.AuditHistoryResponse(items, 0, 100, items.size(), 1, List.of(), List.of());
+        });
+        chat.world.service.useAuditQueryService(audit);
+        return audit;
+    }
+
+    private static Conversation accountChat(WaviEvaluationWorld.Person person, String mode) {
+        Map<String, String> routes = Map.of("lena fox", "get_team_member|{\"field\":\"SUMMARY\"}",
+                "nina park", "get_team_member|{\"field\":\"SUMMARY\"}",
+                "omar haddad", "get_team_member|{\"field\":\"SUMMARY\"}");
+        Conversation chat = mode.equals("LOW") ? abstaining(person) : mode.equals("DOWN") ? routerDown(person)
+                : routedChat(person, mode, routes);
+        stubRcc(chat);
+        String hr = WaviEvaluationWorld.HR.userId();
+        Mockito.when(chat.world.employees.listDirectReports(hr)).thenReturn(List.of(RCC_PEOPLE.get(0), RCC_PEOPLE.get(1)));
+        Mockito.when(chat.world.employees.listDirectReports(WaviEvaluationWorld.ADMIN.userId()))
+                .thenReturn(List.of(RCC_PEOPLE.get(2), RCC_PEOPLE.get(4)));
+        for (String actor : List.of(WaviEvaluationWorld.ADMIN.userId(), hr)) {
+            Mockito.when(chat.world.employees.accountCreatedAt(actor, "c1")).thenReturn(java.time.LocalDateTime.of(2026, 10, 30, 9, 0));
+        }
+        return chat;
+    }
+
+    private static final List<String> ACCOUNT_MODES = List.of("LOW", "HIGH", "DOWN");
+
+    @Test
+    void peopleListsAndCountsApplyTheSameAccountStatusesInTheRolesScope() {
+        for (String mode : ACCOUNT_MODES) {
+            String inactive = askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "Who are the inactive employees?").text();
+            assertThat(inactive).as(mode).startsWith("1 inactive Employee account in your organization:").contains("Lena Fox")
+                    .doesNotContain("Nina Park", "Raj Malik");
+            String active = askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "List active employees.").text();
+            assertThat(active).as(mode).startsWith("2 active Employee accounts in your organization:")
+                    .contains("Nina Park", "Omar Haddad").doesNotContain("Lena Fox", "Raj Malik");
+            String both = askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "Who are the active and inactive employees?").text();
+            assertThat(both).as(mode).contains("Active (2): Nina Park, Omar Haddad", "Inactive (1): Lena Fox")
+                    .doesNotContain("Raj Malik");
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "How many active and inactive employees do we have?")
+                    .text()).as(mode).isEqualTo("There are 2 active and 1 inactive Employee accounts in your organization.");
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "Who are the blocked employees?").text())
+                    .as(mode).contains("Raj Malik").doesNotContain("Lena Fox", "Nina Park");
+            // HR: active direct reports only - another status is said, never answered as "none".
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.HR, mode), "Who are the inactive employees?").text()).as(mode)
+                    .isEqualTo("Your scope is your active direct reports, so I can't list inactive accounts. A Company Admin can "
+                            + "see every account status.");
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.HR, mode), "How many active employees report to me?").text())
+                    .as(mode).isEqualTo("2 of your 2 direct reports are active Employee accounts.");
+            // Employee: never a list or count of other people, never a general answer.
+            for (String asked : List.of("Who are the inactive employees?", "List active employees.",
+                    "Which employees were deactivated recently?")) {
+                Turned employee = askTurn(accountChat(WaviEvaluationWorld.EMPLOYEE, mode), asked);
+                assertThat(employee.text()).as(mode + " " + asked).isEqualTo(WaviTools.PEOPLE_AGGREGATE_REPLY);
+            }
+            // "...report to me": the established reply for a role without direct reports.
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.EMPLOYEE, mode), "How many active employees report to me?").text())
+                    .as(mode).startsWith("Employee accounts don't have direct reports in Waypoint.");
+        }
+    }
+
+    @Test
+    void oneEmployeesAccountStatusAndDatesAreTheFieldsAskedNeverASummaryOrAnotherDate() {
+        for (String mode : ACCOUNT_MODES) {
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "Is Lena Fox active?").text()).as(mode)
+                    .isEqualTo("Lena Fox's Waypoint account is inactive.");
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "What is Raj Malik's account status?").text())
+                    .as(mode).isEqualTo("Raj Malik's Waypoint account is blocked.");
+            // Account creation versus joining: two different recorded dates.
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "When was Nina Park's account created?").text())
+                    .as(mode).isEqualTo("Nina Park's Waypoint account was created on Fri Oct 30, 2026.");
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "When did Nina Park join?").text())
+                    .as(mode).isEqualTo("Nina Park joined on 2026-11-02.");
+            // HR: their direct report's account fields; anyone else is out of scope.
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.HR, mode), "When was Nina Park's account created?").text())
+                    .as(mode).isEqualTo("Nina Park's Waypoint account was created on Fri Oct 30, 2026.");
+            for (String asked : List.of("Is Lena Fox active?", "What is Raj Malik's account status?")) {
+                assertThat(askTurn(accountChat(WaviEvaluationWorld.HR, mode), asked).text()).as(mode + " " + asked)
+                        .isEqualTo(MyHrChatService.PERSON_NOT_IN_SCOPE_HR);
+            }
+            assertThat(askTurn(accountChat(WaviEvaluationWorld.EMPLOYEE, mode), "Is Lena Fox active?").text()).as(mode)
+                    .isEqualTo("I can only look up your own Waypoint records, not another person's.");
+        }
+    }
+
+    @Test
+    void accountHistoryIsCompanyAdminOnlyFromRecordedEventsAndNeverInvented() {
+        for (String mode : ACCOUNT_MODES) {
+            Conversation admin = accountChat(WaviEvaluationWorld.ADMIN, mode);
+            AuditQueryService audit = auditFor(admin);
+            String lena = admin.ask("When was Lena Fox's account activated?").text();
+            assertThat(lena).as(mode).startsWith("Account history for Lena Fox:")
+                    .contains("Sat Jun 1, 2024: account created", "Tue Nov 3, 2026: account deactivated (was active)",
+                            "Lena Fox's account is currently inactive.")
+                    .doesNotContain("secret payload", "Ada Admin", "ADMIN-LOGIN");
+            String omar = askTurn(admin, "What changed in Omar Haddad's account?").text();
+            assertThat(omar).as(mode).contains("Sat Oct 10, 2026: account deactivated (was active)",
+                    "Tue Oct 20, 2026: account activated (was inactive)").doesNotContain("Raj Malik", "account updated");
+            // No recorded history: said, never a guessed date.
+            assertThat(askTurn(admin, "When was Nina Park's account activated?").text()).as(mode)
+                    .startsWith("I don't see any recorded account creation or status change for Nina Park")
+                    .doesNotContain("Oct 30");
+            // Organization changes in a period, from the recorded status changes only.
+            String recent = askTurn(admin, "Which employees were deactivated recently?").text();
+            assertThat(recent).as(mode).startsWith("Account status changes in your organization in the last 30 days:")
+                    .contains("Lena Fox - account deactivated", "Omar Haddad - account activated").doesNotContain("Raj Malik");
+            // Every audit read ran as the verified Company Admin (the service scopes it to their organization).
+            Mockito.verify(audit, Mockito.atLeastOnce()).getHistory(Mockito.eq(WaviEvaluationWorld.ADMIN.userId()), Mockito.any());
+            Mockito.verify(audit, Mockito.never()).getHistory(Mockito.argThat(id -> !WaviEvaluationWorld.ADMIN.userId().equals(id)),
+                    Mockito.any());
+            // HR and Employee: never read the audit history.
+            for (WaviEvaluationWorld.Person person : List.of(WaviEvaluationWorld.HR, WaviEvaluationWorld.EMPLOYEE)) {
+                Conversation other = accountChat(person, mode);
+                AuditQueryService untouched = auditFor(other);
+                String history = other.ask("What changed in Nina Park's account?").text();
+                String changes = other.ask("Which employees were deactivated recently?").text();
+                assertThat(history + changes).as(mode + " " + person.role()).doesNotContain("Account history for", "account deactivated");
+                if (person == WaviEvaluationWorld.HR) {
+                    assertThat(history).as(mode).startsWith("Account history (when an account was activated or deactivated) "
+                            + "is available to Company Admins only.");
+                    assertThat(changes).as(mode).startsWith("Account history (who was activated or deactivated, and when) is "
+                            + "available to Company Admins only.");
+                }
+                Mockito.verifyNoInteractions(untouched);
+            }
+            // History unavailable: said, not invented.
+            Conversation down = accountChat(WaviEvaluationWorld.ADMIN, mode);
+            assertThat(down.ask("When was Lena Fox's account activated?").text()).as(mode)
+                    .startsWith("I can't read the account history right now");
+        }
+    }
+
+    @Test
+    void followUpsKeepThePersonAndAnswerTheNewAccountField() {
+        for (String mode : ACCOUNT_MODES) {
+            Conversation admin = accountChat(WaviEvaluationWorld.ADMIN, mode);
+            auditFor(admin);
+            assertThat(admin.ask("Is Lena Fox active?").text()).as(mode).isEqualTo("Lena Fox's Waypoint account is inactive.");
+            assertThat(admin.ask("When was her account deactivated?").text()).as(mode).startsWith("Account history for Lena Fox:");
+            // An independent question does not inherit the person.
+            assertThat(admin.ask("What needs my approval?").text()).as(mode).doesNotContain("Lena Fox");
+        }
     }
 }

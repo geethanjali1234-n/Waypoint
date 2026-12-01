@@ -2309,23 +2309,66 @@ public class MyHrChatService {
      * AccountStatus values) and/or the stored role ("HR users", "employees" - the HR and Employee account types), over
      * the reviewer's permitted scope. Null when the question names neither, so the full summary answers it.
      */
+    /**
+     * The account statuses (the AccountStatus values a question names - one or several, "active and inactive") and the
+     * role ("HR users", "employees") a people question asks for. The one reader shared by people counts and lists.
+     */
+    record PeopleStatusFilter(List<com.waypoint.enums.AccountStatus> statuses, String role) {
+    }
+
+    PeopleStatusFilter peopleFilterOf(String question) {
+        if (question == null) return new PeopleStatusFilter(List.of(), null);
+        List<String> words = java.util.Arrays.stream(normalizeQuestion(question).split("[^a-z]+"))
+                .map(word -> word.endsWith("s") && word.length() > 3 ? word.substring(0, word.length() - 1) : word).toList();
+        List<com.waypoint.enums.AccountStatus> statuses = java.util.Arrays.stream(com.waypoint.enums.AccountStatus.values())
+                .filter(value -> words.contains(value.name().toLowerCase(Locale.ROOT))).toList();
+        String role = words.contains("hr") ? "HR" : words.contains("employee") ? "EMPLOYEE" : null;
+        return new PeopleStatusFilter(statuses, role);
+    }
+
+    /** HR's scope holds only active direct reports: any other status asked for is said, never answered as "none". */
+    private static MyHrChatResponse hiddenStatusLimitation(List<com.waypoint.enums.AccountStatus> asked, String verb) {
+        List<String> hidden = asked.stream().filter(status -> status != com.waypoint.enums.AccountStatus.ACTIVE)
+                .map(status -> status.name().toLowerCase(Locale.ROOT)).toList();
+        if (hidden.isEmpty()) return null;
+        return new MyHrChatResponse("Your scope is your active direct reports, so I can't " + verb + " "
+                + String.join(" or ", hidden) + " accounts. A Company Admin can see every account status.")
+                .withActions(List.of(MyHrConversationIntents.Page.EMPLOYEES.name()));
+    }
+
     private MyHrChatResponse filteredPeopleCount(VerifiedMyHrActor actor,
                                                  List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people, String question) {
         if (question == null) return null;
-        List<String> words = java.util.Arrays.stream(normalizeQuestion(question).split("[^a-z]+"))
-                .map(word -> word.endsWith("s") && word.length() > 3 ? word.substring(0, word.length() - 1) : word).toList();
-        com.waypoint.enums.AccountStatus status = java.util.Arrays.stream(com.waypoint.enums.AccountStatus.values())
-                .filter(value -> words.contains(value.name().toLowerCase(Locale.ROOT))).findFirst().orElse(null);
-        String role = words.contains("hr") ? "HR" : words.contains("employee") ? "EMPLOYEE" : null;
-        boolean roleOnly = role != null && status == null && words.contains("hr");
-        if (status == null && !roleOnly) return null;
+        PeopleStatusFilter filter = peopleFilterOf(question);
+        String role = filter.role();
+        boolean roleOnly = role != null && filter.statuses().isEmpty() && "HR".equals(role);
+        if (filter.statuses().isEmpty() && !roleOnly) return null;
         boolean hr = actor.role() == UserRole.HR;
         List<String> actions = List.of(MyHrConversationIntents.Page.EMPLOYEES.name());
-        log.info("{} request={} provider=none people-count status={} role={}", PROVIDER_USED_MARKER, requestId(), status, role);
-        if (hr && status != null && status != com.waypoint.enums.AccountStatus.ACTIVE) {
-            return new MyHrChatResponse("Your scope is your active direct reports, so I can't count " + status.name()
-                    .toLowerCase(Locale.ROOT) + " accounts. A Company Admin can see every account status.").withActions(actions);
+        log.info("{} request={} provider=none people-count statuses={} role={}", PROVIDER_USED_MARKER, requestId(),
+                filter.statuses(), role);
+        if (hr) {
+            MyHrChatResponse hidden = hiddenStatusLimitation(filter.statuses(), "count");
+            if (hidden != null) return hidden;
         }
+        if (!hr && filter.statuses().size() > 1) {
+            // "How many active and inactive employees?": one count per status asked, in the same authorized scope.
+            List<String> parts = new ArrayList<>();
+            long total = 0;
+            for (com.waypoint.enums.AccountStatus asked : filter.statuses()) {
+                long each = people.stream().filter(person -> role == null || role.equalsIgnoreCase(person.personType()))
+                        .filter(person -> asked == person.accountStatus()).count();
+                total += each;
+                parts.add(each + " " + asked.name().toLowerCase(Locale.ROOT));
+            }
+            String noun = "HR".equals(role) ? "HR " + (total == 1 ? "user" : "users")
+                    : "EMPLOYEE".equals(role) ? "Employee " + (total == 1 ? "account" : "accounts")
+                    : "HR and Employee " + (total == 1 ? "account" : "accounts");
+            String joined = parts.size() == 2 ? parts.get(0) + " and " + parts.get(1)
+                    : String.join(", ", parts.subList(0, parts.size() - 1)) + " and " + parts.getLast();
+            return new MyHrChatResponse("There are " + joined + " " + noun + " in your organization.").withActions(actions);
+        }
+        com.waypoint.enums.AccountStatus status = filter.statuses().isEmpty() ? null : filter.statuses().getFirst();
         long count = people.stream()
                 .filter(person -> role == null || role.equalsIgnoreCase(person.personType()))
                 .filter(person -> status == null || (hr ? status == com.waypoint.enums.AccountStatus.ACTIVE
@@ -3419,6 +3462,18 @@ public class MyHrChatService {
         }
         // A reviewer's question about waiting work of one kind is a records question, whatever verbs it uses
         // ("which timesheets are waiting on me to approve" is not a how-to question).
+        List<String> peopleWords = List.of(normalized.split("[^a-z]+"));
+        boolean reportsToMe = (peopleWords.contains("report") || peopleWords.contains("reports"))
+                && peopleWords.contains("to") && peopleWords.contains("me");
+        if (actor.role() == UserRole.EMPLOYEE && WaviContinuation.aboutPeople(normalized)
+                && (!WaviContinuation.hasFirstPerson(normalized) || reportsToMe) && !WaviContinuation.isHowTo(normalized)
+                && (WaviContinuation.plainPeopleQuestion(normalized) || WaviContinuation.mentionsAccountChange(normalized)
+                    || reportsToMe)) {
+            log.info("{} request={} provider=none people-question role=EMPLOYEE refused", PROVIDER_USED_MARKER, requestId());
+            // "...report to me": the established reply for a role without direct reports.
+            if (reportsToMe) return new MyHrChatResponse(directReportsOutsideRoleReply(actor.role())).withActions(List.of());
+            return new MyHrChatResponse(WaviTools.PEOPLE_AGGREGATE_REPLY).withActions(List.of());
+        }
         if (isReviewer(actor) && !WaviContinuation.refersToSpecificPerson(normalized)
                 && !WaviContinuation.hasNameShapedToken(message)) {
             WaviContinuation.QueueForm form = WaviContinuation.reviewerQueueForm(normalized);
@@ -3429,6 +3484,20 @@ public class MyHrChatService {
                     && !MyHrConversationIntents.isPendingOverviewQuestion(normalized) && !hasQueueCountRoute(message)
                     && !WaviContinuation.aboutPeople(normalized)) {
                 return pendingWorkResponse(actor, WaviTools.WorkArea.ALL, null, null, turn);
+            }
+            PeopleStatusFilter reportFilter = peopleFilterOf(message);
+            List<String> reportWords = List.of(normalized.split("[^a-z]+"));
+            boolean toMe = (reportWords.contains("report") || reportWords.contains("reports"))
+                    && reportWords.contains("to") && reportWords.contains("me");
+            if (toMe && (!reportFilter.statuses().isEmpty() || reportFilter.role() != null)
+                    && (WaviContinuation.asksCount(normalized) || WaviContinuation.asksForPeople(normalized))) {
+                return directReportsByStatus(actor, reportFilter, WaviContinuation.asksCount(normalized), turn);
+            }
+            // Account status CHANGES across the scope ("which employees were deactivated recently?"), never a person's
+            // own record: the recorded account history, for a Company Admin only.
+            if (WaviContinuation.aboutPeople(normalized) && WaviContinuation.mentionsAccountChange(normalized)
+                    && !WaviContinuation.namesPerson(message) && !WaviContinuation.hasFirstPerson(normalized)) {
+                return accountChangesResponse(actor, MyHrConversationIntents.periodIn(normalized, LocalDate.now(clock)), turn);
             }
             // People questions about the whole scope: "how many employees do we have", "who are the HR users".
             // (A question about who did or didn't SUBMIT is a timesheet question about people, answered below.)
@@ -3930,14 +3999,25 @@ public class MyHrChatService {
 
     /** The people in the reviewer's scope, optionally one role of them, by name and job title. */
     private MyHrChatResponse peopleListResponse(VerifiedMyHrActor actor, UserRole role, Turn turn) {
+        // The same account-status filter as people counts: a list of "active" people never includes inactive or
+        // blocked accounts. HR's scope holds active direct reports only, so another status is said, not answered "none".
+        PeopleStatusFilter filter = peopleFilterOf(REQUEST_QUESTION.get());
+        if (actor.role() == UserRole.HR) {
+            MyHrChatResponse hidden = hiddenStatusLimitation(filter.statuses(), "list");
+            if (hidden != null) return hidden;
+        }
+        List<com.waypoint.enums.AccountStatus> statuses = actor.role() == UserRole.HR ? List.of() : filter.statuses();
         List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people = teamScope(actor);
         List<com.waypoint.dto.myhr.EmployeeSummaryResponse> matching = people.stream()
                 .filter(person -> role == null || role.name().equalsIgnoreCase(String.valueOf(person.personType())))
+                .filter(person -> statuses.isEmpty() || statuses.contains(person.accountStatus()))
                 .toList();
+        if (statuses.size() > 1) return groupedPeopleList(actor, role, statuses, matching, turn);
         log.info("{} provider=none people-list role={} size={}", PROVIDER_USED_MARKER, role, matching.size());
         turn.answeredWith(WaviTools.GET_DIRECT_REPORTS, role == null ? Map.of() : Map.of("role", role.name()));
         List<String> actions = List.of(MyHrConversationIntents.Page.EMPLOYEES.name());
-        String who = role == UserRole.HR ? "HR users" : role == UserRole.EMPLOYEE ? "Employee accounts" : "people";
+        String who = (statuses.isEmpty() ? "" : statuses.getFirst().name().toLowerCase(Locale.ROOT) + " ")
+                + (role == UserRole.HR ? "HR users" : role == UserRole.EMPLOYEE ? "Employee accounts" : "people");
         String scope = actor.role() == UserRole.HR ? "among your active direct reports" : "in your organization";
         if (matching.isEmpty()) {
             return new MyHrChatResponse("I don't see any " + who + " " + scope + ".").withActions(actions);
@@ -3951,6 +4031,61 @@ public class MyHrChatService {
         }
         if (matching.size() > shown) reply.append("\n...and ").append(matching.size() - shown).append(" more. Open Employees to see everyone.");
         return new MyHrChatResponse(reply.toString()).withActions(actions);
+    }
+
+    /**
+     * The reviewer's own direct reports (the existing direct-reports read) narrowed by the shared account-status and role
+     * filter - their count or their names. HR's scope holds active direct reports only.
+     */
+    private MyHrChatResponse directReportsByStatus(VerifiedMyHrActor actor, PeopleStatusFilter filter, boolean count,
+                                                   Turn turn) {
+        List<String> actions = List.of(MyHrConversationIntents.Page.EMPLOYEES.name());
+        if (actor.role() == UserRole.HR) {
+            MyHrChatResponse hidden = hiddenStatusLimitation(filter.statuses(), count ? "count" : "list");
+            if (hidden != null) return hidden;
+        }
+        List<com.waypoint.dto.myhr.EmployeeSummaryResponse> reports = employeeManagementService.listDirectReports(actor.userId());
+        List<com.waypoint.dto.myhr.EmployeeSummaryResponse> all = reports == null ? List.of() : reports;
+        List<com.waypoint.dto.myhr.EmployeeSummaryResponse> matching = all.stream()
+                .filter(person -> filter.role() == null || filter.role().equalsIgnoreCase(person.personType()))
+                .filter(person -> filter.statuses().isEmpty() || filter.statuses().contains(person.accountStatus())).toList();
+        turn.answeredWith(WaviTools.GET_DIRECT_REPORTS, Map.of());
+        log.info("{} request={} provider=none direct-reports statuses={} role={} count={}", PROVIDER_USED_MARKER, requestId(),
+                filter.statuses(), filter.role(), count);
+        String kind = (filter.statuses().isEmpty() ? "" : filter.statuses().stream()
+                .map(status -> status.name().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.joining(" or ")) + " ")
+                + ("HR".equals(filter.role()) ? "HR user" : "EMPLOYEE".equals(filter.role()) ? "Employee account" : "account");
+        if (count) {
+            return new MyHrChatResponse(matching.size() + " of your " + all.size() + " direct "
+                    + (all.size() == 1 ? "report is" : "reports are") + " " + (matching.size() == 1 ? "an " : "") + kind
+                    + (matching.size() == 1 ? "" : "s") + ".").withActions(actions);
+        }
+        if (matching.isEmpty()) return new MyHrChatResponse("None of your direct reports is " + "an " + kind + ".").withActions(actions);
+        return new MyHrChatResponse("Your direct reports with " + (filter.statuses().isEmpty() ? "that role" : "a "
+                + kind.replace(" account", "") + " account") + " (" + matching.size() + "): " + String.join(", ",
+                matching.stream().map(person -> displayName(person.name())).toList()) + ".").withActions(actions);
+    }
+
+    /** "Who are the active and inactive employees?": one group per account status asked, in the same scope. */
+    private MyHrChatResponse groupedPeopleList(VerifiedMyHrActor actor, UserRole role,
+                                               List<com.waypoint.enums.AccountStatus> statuses,
+                                               List<com.waypoint.dto.myhr.EmployeeSummaryResponse> matching, Turn turn) {
+        turn.answeredWith(WaviTools.GET_DIRECT_REPORTS, role == null ? Map.of() : Map.of("role", role.name()));
+        String who = role == UserRole.HR ? "HR users" : role == UserRole.EMPLOYEE ? "Employee accounts" : "people";
+        StringBuilder reply = new StringBuilder().append(capitalized(who)).append(" in your organization by account status:");
+        for (com.waypoint.enums.AccountStatus status : statuses) {
+            List<String> names = matching.stream().filter(person -> person.accountStatus() == status)
+                    .map(person -> displayName(person.name())).toList();
+            reply.append("\n").append(capitalized(status.name().toLowerCase(Locale.ROOT))).append(" (").append(names.size())
+                    .append("): ").append(names.isEmpty() ? "none" : String.join(", ", names.subList(0, Math.min(names.size(), 10))))
+                    .append(names.size() > 10 ? " and " + (names.size() - 10) + " more" : "");
+        }
+        log.info("{} provider=none people-list statuses={} role={} size={}", PROVIDER_USED_MARKER, statuses, role, matching.size());
+        return new MyHrChatResponse(reply.toString()).withActions(List.of(MyHrConversationIntents.Page.EMPLOYEES.name()));
+    }
+
+    private static String capitalized(String text) {
+        return text == null || text.isEmpty() ? text : Character.toUpperCase(text.charAt(0)) + text.substring(1);
     }
 
     static final String PERSON_NOT_IN_SCOPE_HR ="I can't find that person among your active direct reports, so I "
@@ -9230,6 +9365,16 @@ public class MyHrChatService {
         List<String> tokens = List.of(normalizeQuestion(message).replace('\u2019', '\'').replaceAll("'s\\b", "")
                 .split("[^a-z0-9]+"));
         if (tokens.contains("role")) return WaviTools.TeamField.ROLE.name();
+        // The account, not the employment: its status changes, its creation, or its current status.
+        if (WaviContinuation.mentionsAccountChange(String.join(" ", tokens))) return WaviTools.TeamField.ACCOUNT_HISTORY.name();
+        boolean account = tokens.contains("account") || tokens.contains("accounts");
+        if (account && (tokens.contains("created") || tokens.contains("creation") || tokens.contains("opened"))) {
+            return WaviTools.TeamField.ACCOUNT_CREATED.name();
+        }
+        if ((account && tokens.contains("status")) || tokens.contains("active") || tokens.contains("inactive")
+                || tokens.contains("blocked")) {
+            return WaviTools.TeamField.ACCOUNT_STATUS.name();
+        }
         if (tokens.contains("join") || tokens.contains("joined") || tokens.contains("joining") || tokens.contains("hired")
                 || tokens.contains("started") || (tokens.contains("start") && tokens.contains("date"))) {
             return WaviTools.TeamField.START_DATE.name();
@@ -9265,6 +9410,12 @@ public class MyHrChatService {
                                         boolean onlyIfNamed) {
         if (!isReviewer(actor)) return new MyHrChatResponse(OTHER_PERSON_REPLY);
         String asked = REQUEST_QUESTION.get();
+        // An answer must match the question: a lookup asked for a summary (by a route or the router) answers the account
+        // field the question names instead - never a summary card for "is she active?" or "when was it created?".
+        if (asked != null && WaviTools.TeamField.SUMMARY.name().equals(field)) {
+            String askedField = teamFieldIn(asked);
+            if (askedField.startsWith("ACCOUNT_")) field = askedField;
+        }
         if (asked != null && WaviDecisionRepair.asksWhoReportsTo(asked)) {
             log.info("{} request={} provider=none reporting-direction=reports-of-named-person", PROVIDER_USED_MARKER, requestId());
             turn.answeredWith(WaviTools.FIND_PEOPLE, Map.of("filter", WaviTools.PeopleFilter.REPORTS_TO.name()));
@@ -9286,7 +9437,13 @@ public class MyHrChatService {
             List<com.waypoint.dto.myhr.EmployeeSummaryResponse> matches = byId != null ? List.of(byId)
                     : namedIn(message, people, com.waypoint.dto.myhr.EmployeeSummaryResponse::name);
             if (matches.isEmpty()) {
-                if (onlyIfNamed) return null;
+                boolean accountAsked = asked != null && teamFieldIn(asked).startsWith("ACCOUNT_")
+                        && WaviContinuation.namesPerson(asked);
+                if (onlyIfNamed && !accountAsked) return null;
+                if (accountAsked) {
+                    return new MyHrChatResponse(actor.role() == UserRole.HR ? PERSON_NOT_IN_SCOPE_HR : PERSON_NOT_IN_SCOPE_ADMIN)
+                            .withActions(List.of(MyHrConversationIntents.Page.EMPLOYEES.name()));
+                }
                 return new MyHrChatResponse("I couldn't find that person among the people you can see in Waypoint ("
                         + (actor.role() == UserRole.HR ? "your active direct reports" : "your organization")
                         + "). Check the name, or open Employees.").withActions(List.of(MyHrConversationIntents.Page.EMPLOYEES.name()));
@@ -9322,11 +9479,148 @@ public class MyHrChatService {
                     : name + " joined on " + person.startDate() + ".";
             case "WORK_EMAIL" -> blankOr(person.workEmail(), name + " has no work email recorded.",
                     name + "'s work email is " + person.workEmail() + ".");
+            case "ACCOUNT_STATUS" -> person.accountStatus() == null ? name + " has no account status recorded."
+                    : name + "'s Waypoint account is " + person.accountStatus().name().toLowerCase(Locale.ROOT) + ".";
+            case "ACCOUNT_CREATED" -> accountCreatedReply(actor, person, name);
+            case "ACCOUNT_HISTORY" -> accountHistoryReply(actor, person, name, asked);
             default -> name + ": " + displayField("Employee ID", person.employeeId()) + "; "
                     + displayField("Job title", person.designation()) + "; Role: " + roleLabel(person.personType())
                     + "; " + displayField("Reporting manager", person.reportingManagerName()) + ".";
         };
         return new MyHrChatResponse(reply).withActions(List.of(MyHrConversationIntents.Page.EMPLOYEES.name()));
+    }
+
+    /** The account creation date from the scoped read-only lookup - never the joining date, never inferred. */
+    private String accountCreatedReply(VerifiedMyHrActor actor, com.waypoint.dto.myhr.EmployeeSummaryResponse person,
+                                       String name) {
+        try {
+            LocalDateTime created = employeeManagementService.accountCreatedAt(actor.userId(), person.userId());
+            return created == null ? "No account creation date is recorded for " + name + "."
+                    : name + "'s Waypoint account was created on " + formatDay(created.toLocalDate()) + ".";
+        } catch (RuntimeException unavailable) {
+            log.info("{} request={} provider=none account-created=unavailable ({})", PROVIDER_USED_MARKER, requestId(),
+                    unavailable.getClass().getSimpleName());
+            return "I can't look up when " + name + "'s account was created right now.";
+        }
+    }
+
+    /** Recorded account events: creation and every status change. The audit actions read for account history. */
+    private static final java.util.Set<com.waypoint.enums.AuditActionType> ACCOUNT_EVENTS = java.util.EnumSet.of(
+            com.waypoint.enums.AuditActionType.ACCOUNT_CREATED, com.waypoint.enums.AuditActionType.EMPLOYEE_ACCOUNT_CREATED,
+            com.waypoint.enums.AuditActionType.HR_ACCOUNT_CREATED, com.waypoint.enums.AuditActionType.ACCOUNT_STATUS_CHANGED);
+
+    /** Read-only account history for Company Admins; null in tests and wherever audit reads are not configured. */
+    @Autowired(required = false)
+    private AuditQueryService auditQueryService;
+
+    /** Also used by tests. */
+    void useAuditQueryService(AuditQueryService service) {
+        this.auditQueryService = service;
+    }
+
+    /**
+     * Account events from the organization's audit history - Company Admin only, through AuditQueryService (which
+     * itself requires a Company Admin and filters by the verified organization). Only creation and status-change
+     * events are read, and only their date and the status change are shown - never raw payloads or other fields.
+     * Null when the history cannot be read.
+     */
+    private List<com.waypoint.dto.myhr.AuditLogEntryResponse> accountEvents(VerifiedMyHrActor actor, String personUserId,
+                                                                            LocalDate from, LocalDate to) {
+        if (actor.role() != UserRole.COMPANY_ADMIN || auditQueryService == null) return null;
+        try {
+            List<com.waypoint.dto.myhr.AuditLogEntryResponse> events = new ArrayList<>();
+            for (com.waypoint.enums.AuditActionType type : ACCOUNT_EVENTS) {
+                var history = auditQueryService.getHistory(actor.userId(), AuditQueryService.AuditHistoryQuery.builder()
+                        .actionType(type).entityId(personUserId).from(from).to(to).size(100).build());
+                if (history != null && history.items() != null) events.addAll(history.items());
+            }
+            events.sort(java.util.Comparator.comparing(com.waypoint.dto.myhr.AuditLogEntryResponse::performedAt,
+                    java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
+            return events;
+        } catch (RuntimeException unavailable) {
+            log.info("{} request={} provider=none account-history=unavailable ({})", PROVIDER_USED_MARKER, requestId(),
+                    unavailable.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** "account created", "account deactivated (was active)", from one recorded event. */
+    private static String accountEventText(com.waypoint.dto.myhr.AuditLogEntryResponse event) {
+        if (event.actionType() != com.waypoint.enums.AuditActionType.ACCOUNT_STATUS_CHANGED) return "account created";
+        String to = statusIn(event.updatedValue());
+        String from = statusIn(event.previousValue());
+        String verb = "ACTIVE".equals(to) ? "activated" : "INACTIVE".equals(to) ? "deactivated"
+                : to == null ? "status changed" : "set to " + to.toLowerCase(Locale.ROOT);
+        return "account " + verb + (from == null ? "" : " (was " + from.toLowerCase(Locale.ROOT) + ")");
+    }
+
+    private static String statusIn(Object value) {
+        if (value instanceof Map<?, ?> map && map.get("accountStatus") != null) return String.valueOf(map.get("accountStatus"));
+        return null;
+    }
+
+    private String accountHistoryReply(VerifiedMyHrActor actor, com.waypoint.dto.myhr.EmployeeSummaryResponse person,
+                                       String name, String asked) {
+        String current = person.accountStatus() == null ? ""
+                : " " + name + "'s account is currently " + person.accountStatus().name().toLowerCase(Locale.ROOT) + ".";
+        if (actor.role() != UserRole.COMPANY_ADMIN) {
+            return "Account history (when an account was activated or deactivated) is available to Company Admins only."
+                    + current;
+        }
+        List<com.waypoint.dto.myhr.AuditLogEntryResponse> events = accountEvents(actor, person.userId(), null, null);
+        if (events == null) return "I can't read the account history right now, so I can't say when that happened." + current;
+        if (events.isEmpty()) {
+            return "I don't see any recorded account creation or status change for " + name + " in the account history, "
+                    + "so I can't say when the account was activated or changed." + current;
+        }
+        StringBuilder reply = new StringBuilder("Account history for ").append(name).append(':');
+        for (var event : events) {
+            reply.append("\n- ").append(event.performedAt() == null ? "date not recorded" : formatDay(event.performedAt()
+                    .toLocalDate())).append(": ").append(accountEventText(event));
+        }
+        boolean changed = events.stream().anyMatch(event -> event.actionType()
+                == com.waypoint.enums.AuditActionType.ACCOUNT_STATUS_CHANGED);
+        if (!changed) reply.append("\nAccounts are created active, and no later deactivation or reactivation is recorded.");
+        return reply.append(current.isEmpty() ? "" : "\n" + current.strip()).toString();
+    }
+
+    /**
+     * Account status changes across the Company Admin's organization in a period (the last 30 days when none is named):
+     * who was activated or deactivated, and when, from the recorded account history. HR and Employees get the
+     * established limitation.
+     */
+    MyHrChatResponse accountChangesResponse(VerifiedMyHrActor actor, MyHrConversationIntents.TimesheetRange asked, Turn turn) {
+        List<String> actions = List.of(MyHrConversationIntents.Page.EMPLOYEES.name());
+        if (actor.role() == UserRole.EMPLOYEE) return new MyHrChatResponse(OTHER_PERSON_REPLY);
+        if (actor.role() != UserRole.COMPANY_ADMIN) {
+            return new MyHrChatResponse("Account history (who was activated or deactivated, and when) is available to "
+                    + "Company Admins only.").withActions(actions);
+        }
+        LocalDate today = LocalDate.now(clock);
+        LocalDate from = asked != null ? asked.from() : today.minusDays(30);
+        LocalDate to = asked != null ? asked.to() : today;
+        String when = asked != null ? asked.label() : "in the last 30 days";
+        List<com.waypoint.dto.myhr.AuditLogEntryResponse> events = accountEvents(actor, null, from, to);
+        log.info("{} request={} provider=none account-changes events={}", PROVIDER_USED_MARKER, requestId(),
+                events == null ? "unavailable" : events.size());
+        if (events == null) {
+            return new MyHrChatResponse("I can't read the account history right now, so I can't list account changes.")
+                    .withActions(actions);
+        }
+        List<com.waypoint.dto.myhr.AuditLogEntryResponse> changes = events.stream().filter(event -> event.actionType()
+                == com.waypoint.enums.AuditActionType.ACCOUNT_STATUS_CHANGED).toList();
+        if (changes.isEmpty()) {
+            return new MyHrChatResponse("No account was activated or deactivated in your organization " + when + ".")
+                    .withActions(actions);
+        }
+        StringBuilder reply = new StringBuilder().append("Account status changes in your organization ").append(when).append(':');
+        for (var change : changes.reversed()) {
+            reply.append("\n- ").append(change.performedAt() == null ? "date not recorded"
+                    : formatDay(change.performedAt().toLocalDate())).append(": ")
+                    .append(change.entityDisplayName() == null ? "an account" : displayName(change.entityDisplayName()))
+                    .append(" - ").append(accountEventText(change));
+        }
+        return new MyHrChatResponse(reply.toString()).withActions(actions);
     }
 
     private static String blankOr(String value, String whenBlank, String whenPresent) {
