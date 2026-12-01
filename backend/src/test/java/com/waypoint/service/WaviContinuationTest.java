@@ -4689,12 +4689,12 @@ class WaviContinuationTest {
         for (String mode : List.of("LOW", "HIGH")) {
             // Active Employee accounts: Nina Park and Omar Haddad - not Lena Fox (inactive), Raj Malik (blocked) or HR.
             assertThat(askRcc(WaviEvaluationWorld.ADMIN, mode, "How many active employees do we have?").text()).as(mode)
-                    .isEqualTo("There are 2 active Employee accounts in your organization.");
+                    .isEqualTo("There are 4 active HR and Employee accounts in your organization.");
             assertThat(askRcc(WaviEvaluationWorld.ADMIN, mode, "How many HR users do we have?").text()).as(mode)
                     .isEqualTo("There are 2 HR users in your organization.");
             // HR: their scope is active direct reports - counted there, and inactive ones are not claimed.
             assertThat(askRcc(WaviEvaluationWorld.HR, mode, "How many active employees do we have?").text()).as(mode)
-                    .isEqualTo("There are 2 active Employee accounts among your active direct reports.");
+                    .isEqualTo("There are 2 active HR and Employee accounts among your active direct reports.");
             // Employee: no people aggregate.
             assertThat(askRcc(WaviEvaluationWorld.EMPLOYEE, mode, "How many active employees do we have?").text()).as(mode)
                     .doesNotContain("There are 2", "Nina Park");
@@ -4704,7 +4704,7 @@ class WaviContinuationTest {
         Conversation inactiveChat = routedChat(WaviEvaluationWorld.ADMIN, "HIGH", RCC_ROUTES);
         stubRcc(inactiveChat);
         Turned inactive = askTurn(inactiveChat, "How many inactive employees do we have?");
-        assertThat(inactive.text()).isEqualTo("There is 1 inactive Employee account in your organization.");
+        assertThat(inactive.text()).isEqualTo("There is 1 inactive HR and Employee account in your organization.");
         assertThat(routerCalls(inactiveChat)).isZero();
         assertThat(askRcc(WaviEvaluationWorld.HR, "HIGH", "How many inactive employees do we have?").text())
                 .startsWith("Your scope is your active direct reports, so I can't count inactive accounts.");
@@ -4794,7 +4794,7 @@ class WaviContinuationTest {
     void scenariosBEFIJ_withTheRouterDownFromTheStartEachQuestionKeepsItsSubjectScopeAndSelection() {
         // E: the filtered count, exactly - never the full people summary.
         assertThat(askTurn(routerDown(WaviEvaluationWorld.ADMIN), "How many active employees do we have?").text())
-                .isEqualTo("There are 2 active Employee accounts in your organization.");
+                .isEqualTo("There are 4 active HR and Employee accounts in your organization.");
         // F: one record chosen by submission time, in the organization - never the user's own records.
         assertThat(askTurn(routerDown(WaviEvaluationWorld.ADMIN), "Who submitted the most recent timesheet?").text())
                 .startsWith("The most recently submitted timesheet in your organization is Omar Haddad's")
@@ -4874,7 +4874,7 @@ class WaviContinuationTest {
         assertThat(limited.tools()).isEmpty();
         // A: the long conversation keeps going - direct questions, counts and scoped selections still answer exactly.
         assertThat(admin.ask("How many active employees do we have?").text())
-                .isEqualTo("There are 2 active Employee accounts in your organization.");
+                .isEqualTo("There are 4 active HR and Employee accounts in your organization.");
         assertThat(admin.ask("Who submitted the most recent timesheet?").text())
                 .startsWith("The most recently submitted timesheet in your organization is Omar Haddad's");
         admin.ask("What needs my approval?");
@@ -5056,11 +5056,11 @@ class WaviContinuationTest {
             assertThat(askTurn(acvChat(WaviEvaluationWorld.ADMIN, mode), "Who submitted the most recent timesheet?").text())
                     .as(mode).startsWith("The most recently submitted timesheet in your organization is Omar Haddad's");
             assertThat(askTurn(acvChat(WaviEvaluationWorld.ADMIN, mode), "How many active employees do we have?").text())
-                    .as(mode).isEqualTo("There are 2 active Employee accounts in your organization.");
+                    .as(mode).isEqualTo("There are 4 active HR and Employee accounts in your organization.");
             assertThat(askTurn(acvChat(WaviEvaluationWorld.ADMIN, mode), "What needs my approval?").text())
                     .as(mode).startsWith("Waiting for you (in your organization):");
             assertThat(askTurn(acvChat(WaviEvaluationWorld.HR, mode), "How many active employees do we have?").text())
-                    .as(mode).isEqualTo("There are 2 active Employee accounts among your active direct reports.");
+                    .as(mode).isEqualTo("There are 2 active HR and Employee accounts among your active direct reports.");
             // Ravi: a named person resolves as before - HR sees their direct report, Employee is refused.
             Conversation hr = mode.equals("LOW") ? abstaining(WaviEvaluationWorld.HR) : mode.equals("DOWN")
                     ? routerDown(WaviEvaluationWorld.HR) : routedChat(WaviEvaluationWorld.HR, mode, ACV_ROUTES);
@@ -5643,16 +5643,16 @@ class WaviContinuationTest {
     void peopleListsAndCountsApplyTheSameAccountStatusesInTheRolesScope() {
         for (String mode : ACCOUNT_MODES) {
             String inactive = askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "Who are the inactive employees?").text();
-            assertThat(inactive).as(mode).startsWith("1 inactive Employee account in your organization:").contains("Lena Fox")
+            assertThat(inactive).as(mode).startsWith("1 inactive person in your organization:").contains("Lena Fox")
                     .doesNotContain("Nina Park", "Raj Malik");
             String active = askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "List active employees.").text();
-            assertThat(active).as(mode).startsWith("2 active Employee accounts in your organization:")
+            assertThat(active).as(mode).startsWith("4 active people in your organization:")
                     .contains("Nina Park", "Omar Haddad").doesNotContain("Lena Fox", "Raj Malik");
             String both = askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "Who are the active and inactive employees?").text();
-            assertThat(both).as(mode).contains("Active (2): Nina Park, Omar Haddad", "Inactive (1): Lena Fox")
+            assertThat(both).as(mode).contains("Active (4): Nina Park, Omar Haddad, Meera Iyer, Tomas Berg", "Inactive (1): Lena Fox")
                     .doesNotContain("Raj Malik");
             assertThat(askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "How many active and inactive employees do we have?")
-                    .text()).as(mode).isEqualTo("There are 2 active and 1 inactive Employee accounts in your organization.");
+                    .text()).as(mode).isEqualTo("There are 4 active and 1 inactive HR and Employee accounts in your organization.");
             assertThat(askTurn(accountChat(WaviEvaluationWorld.ADMIN, mode), "Who are the blocked employees?").text())
                     .as(mode).contains("Raj Malik").doesNotContain("Lena Fox", "Nina Park");
             // HR: active direct reports only - another status is said, never answered as "none".
@@ -5660,7 +5660,7 @@ class WaviContinuationTest {
                     .isEqualTo("Your scope is your active direct reports, so I can't list inactive accounts. A Company Admin can "
                             + "see every account status.");
             assertThat(askTurn(accountChat(WaviEvaluationWorld.HR, mode), "How many active employees report to me?").text())
-                    .as(mode).isEqualTo("2 of your 2 direct reports are active Employee accounts.");
+                    .as(mode).isEqualTo("2 of your 2 direct reports are active accounts.");
             // Employee: never a list or count of other people, never a general answer.
             for (String asked : List.of("Who are the inactive employees?", "List active employees.",
                     "Which employees were deactivated recently?")) {
@@ -5712,8 +5712,9 @@ class WaviContinuationTest {
                     "Tue Oct 20, 2026: account activated (was inactive)").doesNotContain("Raj Malik", "account updated");
             // No recorded history: said, never a guessed date.
             assertThat(askTurn(admin, "When was Nina Park's account activated?").text()).as(mode)
-                    .startsWith("I don't see any recorded account creation or status change for Nina Park")
-                    .doesNotContain("Oct 30");
+                    .startsWith("Nina Park's Waypoint account was created on Fri Oct 30, 2026, and accounts are created active. "
+                            + "No later deactivation or reactivation is recorded")
+                    .doesNotContain("activated on");
             // Organization changes in a period, from the recorded status changes only.
             String recent = askTurn(admin, "Which employees were deactivated recently?").text();
             assertThat(recent).as(mode).startsWith("Account status changes in your organization in the last 30 days:")
@@ -5753,6 +5754,153 @@ class WaviContinuationTest {
             assertThat(admin.ask("When was her account deactivated?").text()).as(mode).startsWith("Account history for Lena Fox:");
             // An independent question does not inherit the person.
             assertThat(admin.ask("What needs my approval?").text()).as(mode).doesNotContain("Lena Fox");
+        }
+    }
+
+    // === Shared understanding: one people filter, routing precedence, follow-ups and answer checks ===============
+
+    private static Conversation semChat(WaviEvaluationWorld.Person person, String mode) {
+        if (mode.equals("OFF")) {
+            Conversation chat = new Conversation(person);
+            stubScopes(chat);
+            stubRcc(chat);
+            Mockito.when(chat.world.employees.listDirectReports(WaviEvaluationWorld.HR.userId()))
+                    .thenReturn(List.of(RCC_PEOPLE.get(0), RCC_PEOPLE.get(1)));
+            Mockito.when(chat.world.employees.accountCreatedAt(WaviEvaluationWorld.ADMIN.userId(), "c1"))
+                    .thenReturn(java.time.LocalDateTime.of(2026, 10, 30, 9, 0));
+            return chat;
+        }
+        return accountChat(person, mode);
+    }
+
+    private static final List<String> SEM_MODES = List.of("OFF", "LOW", "HIGH", "DOWN");
+
+    @Test
+    void peopleQuestionsInVariedWordingUseTheSameFilterAndTheEmployeeManagementMeaning() {
+        for (String mode : SEM_MODES) {
+            // "Employees" / "people" / no subject: the organization's HR and Employee accounts with that status.
+            for (String asked : List.of("Who are active employees?", "Who is active?", "Who are the active people?",
+                    "active staff")) {
+                assertThat(askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), asked).text()).as(mode + " " + asked)
+                        .startsWith("4 active people in your organization:").contains("Nina Park", "Meera Iyer")
+                        .doesNotContain("Lena Fox", "Raj Malik");
+            }
+            for (String asked : List.of("Who are inactive?", "Inactive employees", "Show inactive staff", "Who are inactive employees?",
+                    "List all inactive users", "Show all the inactive accounts")) {
+                assertThat(askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), asked).text()).as(mode + " " + asked)
+                        .isEqualTo("1 inactive person in your organization:\n- Lena Fox (QA Engineer)");
+            }
+            // The Employee ROLE only when named as such; HR when named.
+            assertThat(askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), "How many active Employee accounts are there?").text())
+                    .as(mode).isEqualTo("There are 2 active Employee accounts in your organization.");
+            assertThat(askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), "Which HR users are active?").text()).as(mode)
+                    .startsWith("2 active HR users in your organization:").doesNotContain("Nina Park");
+            assertThat(askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), "active users count").text()).as(mode)
+                    .isEqualTo("There are 4 active HR and Employee accounts in your organization.");
+            // HR: active direct reports only; Employee: the established refusal - never a general answer.
+            assertThat(askTurn(semChat(WaviEvaluationWorld.HR, mode), "Who is active?").text()).as(mode)
+                    .startsWith("2 people among your active direct reports:");
+            assertThat(askTurn(semChat(WaviEvaluationWorld.HR, mode), "Who are inactive?").text()).as(mode)
+                    .startsWith("Your scope is your active direct reports, so I can't list inactive accounts.");
+            // Employee: the established refusal (the router's own person-lookup refusal when it is confident) and no
+            // other person's record is read - whatever the wording or status.
+            for (String asked : List.of("Who is active?", "Who are inactive employees?", "List all inactive users",
+                    "How many blocked accounts?")) {
+                Conversation employee = semChat(WaviEvaluationWorld.EMPLOYEE, mode);
+                assertThat(askTurn(employee, asked).text()).as(mode + " " + asked)
+                        .isIn(WaviTools.PEOPLE_AGGREGATE_REPLY, MyHrChatService.OTHER_PERSON_REPLY);
+                Mockito.verifyNoInteractions(employee.world.employees);
+            }
+        }
+    }
+
+    @Test
+    void anUncertainStatusIsNeverAnsweredByAPartialMatch() {
+        // No router: the missing detail is asked.
+        for (String mode : List.of("OFF", "LOW", "DOWN")) {
+            for (String asked : List.of("Who are in active employees?", "Which employees are not active?")) {
+                Turned turned = askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), asked);
+                assertThat(turned.text()).as(mode + " " + asked).isEqualTo(MyHrChatService.PEOPLE_STATUS_QUESTION);
+            }
+        }
+        // Router enabled: the deterministic route steps aside and the router reads the question; a tool that cannot
+        // apply an account status (anything but a people tool) is never run for it - which status is asked instead,
+        // so Blocked is never silently dropped and no other subject answers.
+        for (String asked : List.of("Who are in active employees?", "Which employees are not active?",
+                "Who are non-active employees?", "Who is not inactive?")) {
+            Conversation routed = semChat(WaviEvaluationWorld.ADMIN, "HIGH");
+            Turned turned = askTurn(routed, asked);
+            assertThat(routerCalls(routed)).as(asked).isEqualTo(1);
+            assertThat(turned.text()).as(asked).isEqualTo(MyHrChatService.PEOPLE_STATUS_QUESTION);
+        }
+        // A follow-up negating the listed status is asked too.
+        for (String mode : SEM_MODES) {
+            Conversation listed = semChat(WaviEvaluationWorld.ADMIN, mode);
+            listed.ask("Who are active employees?");
+            assertThat(listed.ask("And the ones not active?").text()).as(mode).isEqualTo(MyHrChatService.PEOPLE_STATUS_QUESTION);
+        }
+        // Named statuses together keep each status apart, Blocked included.
+        for (String mode : SEM_MODES) {
+            assertThat(askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), "Who are the inactive and blocked employees?").text())
+                    .as(mode).contains("Inactive (1): Lena Fox", "Blocked (1): Raj Malik");
+        }
+        // A status the application doesn't define is never mapped; the people it can describe are said.
+        for (String mode : List.of("OFF", "LOW", "DOWN")) {
+            assertThat(askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), "Which accounts are disabled?").text()).as(mode)
+                    .isEqualTo(MyHrChatService.PEOPLE_QUESTION_UNCLEAR);
+        }
+    }
+
+    @Test
+    void statusListFollowUpsChangeTheFilterOrAnswerTypeAndKeepTheSubject() {
+        for (String mode : List.of("OFF", "LOW", "DOWN")) {
+            Conversation admin = semChat(WaviEvaluationWorld.ADMIN, mode);
+            auditFor(admin);
+            admin.ask("Who are inactive employees?");
+            assertThat(admin.ask("How many?").text()).as(mode).isEqualTo("There is 1 inactive HR and Employee account in your organization.");
+            assertThat(admin.ask("And active?").text()).as(mode).startsWith("4 active people in your organization:");
+            assertThat(admin.ask("Only HR?").text()).as(mode).startsWith("2 active HR users in your organization:");
+            Conversation history = semChat(WaviEvaluationWorld.ADMIN, mode);
+            auditFor(history);
+            history.ask("Who are inactive employees?");
+            assertThat(history.ask("When were they deactivated?").text()).as(mode)
+                    .startsWith("Account status changes in your organization in the last 30 days:").contains("Lena Fox - account deactivated");
+            // An independent question keeps nothing from the list.
+            Conversation independent = semChat(WaviEvaluationWorld.ADMIN, mode);
+            independent.ask("Who are inactive employees?");
+            assertThat(independent.ask("What needs my approval?").text()).as(mode).startsWith("Waiting for you (in your organization):");
+        }
+    }
+
+    @Test
+    void accountLifecycleKeepsCreationActivationAndJoiningApart() {
+        for (String mode : List.of("OFF", "LOW", "DOWN")) {
+            Conversation admin = semChat(WaviEvaluationWorld.ADMIN, mode);
+            auditFor(admin);
+            // No status change recorded: the creation date as evidence, and its limitation - never a later activation.
+            assertThat(admin.ask("When was Nina Park activated?").text()).as(mode)
+                    .startsWith("Nina Park's Waypoint account was created on Fri Oct 30, 2026, and accounts are created active.")
+                    .contains("No later deactivation or reactivation is recorded").doesNotContain("reactivated on");
+            // Recorded changes: the actual dates.
+            assertThat(admin.ask("When was Omar Haddad's account reactivated?").text()).as(mode)
+                    .contains("Tue Oct 20, 2026: account activated (was inactive)");
+            // Joining is the employment start date, a different date.
+            assertThat(admin.ask("When did Nina Park join?").text()).as(mode).isEqualTo("Nina Park joined on 2026-11-02.");
+        }
+    }
+
+    @Test
+    void otherWorkflowsKeepTheRecordSubjectTheQuestionNames() {
+        for (String mode : List.of("OFF", "LOW", "DOWN")) {
+            // A rewrite into the user's profile never answers a profile-change question.
+            String employee = askTurn(semChat(WaviEvaluationWorld.EMPLOYEE, mode), "Any pending profile changes?").text();
+            assertThat(employee).as(mode).doesNotStartWith("Your profile:").doesNotContain("Employee ID: WPT-1001");
+            // A Company Admin's own timesheet records: the status reply, not the submission-date reply.
+            assertThat(askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), "Show my rejected timesheets").text()).as(mode)
+                    .isEqualTo(MyHrChatService.ADMIN_NO_OWN_TIMESHEET_STATUS);
+            // Reviewer workflows keep working.
+            assertThat(askTurn(semChat(WaviEvaluationWorld.ADMIN, mode), "Any pending profile changes?").text()).as(mode)
+                    .contains("profile change requests").contains("waiting for review");
         }
     }
 }

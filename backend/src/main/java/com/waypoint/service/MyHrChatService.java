@@ -2155,6 +2155,24 @@ public class MyHrChatService {
         if (frame.has(WaviQuestionFrame.Concept.POLICY)) return null;
         String normalized = normalizeQuestion(message);
         String why = semantic.attempted() ? "router-no-decision" : "no-router";
+        // A question about people (by a people noun, or an account status as its subject) that no route could read:
+        // the people the user may ask about are said, never a general model answer about something else.
+        PeopleStatusFilter peopleAsked = peopleFilterOf(message);
+        boolean aboutPeople = (WaviContinuation.aboutPeople(normalized) || WaviContinuation.namesPeopleNoun(normalized)
+                || !peopleAsked.statuses().isEmpty()) && !WaviContinuation.namesPerson(message)
+                && !WaviContinuation.hasFirstPerson(normalized) && !WaviContinuation.isHowTo(normalized)
+                // A writing task ("draft a team announcement") or a greeting ("hi team") is not a people lookup.
+                && !MyHrScopeGuard.isWritingTask(message) && (WaviContinuation.words(normalized) > 2 || !peopleAsked.statuses().isEmpty())
+                && frame.concepts().stream().allMatch(concept -> concept == WaviQuestionFrame.Concept.PEOPLE
+                    || concept == WaviQuestionFrame.Concept.ORGANIZATION);
+        if (aboutPeople) {
+            log.info("{} request={} provider=none fallback=people-clarification reason={} uncertain={}", PROVIDER_USED_MARKER,
+                    requestId(), why, peopleAsked.uncertain());
+            turn.permitExternalUse();
+            if (actor.role() == UserRole.EMPLOYEE) return new MyHrChatResponse(WaviTools.PEOPLE_AGGREGATE_REPLY).withActions(List.of());
+            return new MyHrChatResponse(peopleAsked.uncertain() ? PEOPLE_STATUS_QUESTION : PEOPLE_QUESTION_UNCLEAR)
+                    .withActions(List.of());
+        }
         RecordScope asked = resolveScope(actor, normalized, message);
         // A records question: it names records, asks for records (who / which / a list), a status selection or someone
         // else's records. An own amount without a selection ("how many hours can I log per week?") may be a rule
@@ -2313,17 +2331,34 @@ public class MyHrChatService {
      * The account statuses (the AccountStatus values a question names - one or several, "active and inactive") and the
      * role ("HR users", "employees") a people question asks for. The one reader shared by people counts and lists.
      */
-    record PeopleStatusFilter(List<com.waypoint.enums.AccountStatus> statuses, String role) {
+    record PeopleStatusFilter(List<com.waypoint.enums.AccountStatus> statuses, String role, boolean uncertain) {
     }
 
-    PeopleStatusFilter peopleFilterOf(String question) {
-        if (question == null) return new PeopleStatusFilter(List.of(), null);
-        List<String> words = java.util.Arrays.stream(normalizeQuestion(question).split("[^a-z]+"))
+    static PeopleStatusFilter peopleFilterOf(String question) {
+        if (question == null) return new PeopleStatusFilter(List.of(), null, false);
+        List<String> raw = List.of(normalizeQuestion(question).split("[^a-z]+"));
+        List<String> words = raw.stream()
                 .map(word -> word.endsWith("s") && word.length() > 3 ? word.substring(0, word.length() - 1) : word).toList();
+        java.util.Set<String> statusNames = java.util.Arrays.stream(com.waypoint.enums.AccountStatus.values())
+                .map(value -> value.name().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet());
         List<com.waypoint.enums.AccountStatus> statuses = java.util.Arrays.stream(com.waypoint.enums.AccountStatus.values())
                 .filter(value -> words.contains(value.name().toLowerCase(Locale.ROOT))).toList();
-        String role = words.contains("hr") ? "HR" : words.contains("employee") ? "EMPLOYEE" : null;
-        return new PeopleStatusFilter(statuses, role);
+        // "Employees" are the organization's people (the Employee Management list: HR and Employee accounts); only the
+        // Employee ROLE is named as such ("Employee accounts", "employee role"). "HR" always names the HR role.
+        String role = words.contains("hr") ? "HR" : null;
+        for (int index = 0; role == null && index + 1 < words.size(); index++) {
+            if (words.get(index).equals("employee") && (words.get(index + 1).equals("role") || words.get(index + 1).equals("account"))) {
+                role = "EMPLOYEE";
+            }
+        }
+        // "in active", "not active", "non active": which account status is meant is uncertain - never guessed.
+        boolean uncertain = false;
+        for (int index = 0; index + 1 < raw.size(); index++) {
+            if (java.util.Set.of("in", "not", "non").contains(raw.get(index)) && statusNames.contains(raw.get(index + 1))) {
+                uncertain = true;
+            }
+        }
+        return new PeopleStatusFilter(statuses, role, uncertain);
     }
 
     /** HR's scope holds only active direct reports: any other status asked for is said, never answered as "none". */
@@ -2339,7 +2374,12 @@ public class MyHrChatService {
     private MyHrChatResponse filteredPeopleCount(VerifiedMyHrActor actor,
                                                  List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people, String question) {
         if (question == null) return null;
-        PeopleStatusFilter filter = peopleFilterOf(question);
+        return filteredPeopleCount(actor, people, peopleFilterOf(question));
+    }
+
+    private MyHrChatResponse filteredPeopleCount(VerifiedMyHrActor actor,
+                                                 List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people,
+                                                 PeopleStatusFilter filter) {
         String role = filter.role();
         boolean roleOnly = role != null && filter.statuses().isEmpty() && "HR".equals(role);
         if (filter.statuses().isEmpty() && !roleOnly) return null;
@@ -3474,6 +3514,8 @@ public class MyHrChatService {
             if (reportsToMe) return new MyHrChatResponse(directReportsOutsideRoleReply(actor.role())).withActions(List.of());
             return new MyHrChatResponse(WaviTools.PEOPLE_AGGREGATE_REPLY).withActions(List.of());
         }
+        MyHrChatResponse accountListNext = accountListFollowUp(actor, message, normalized, turn);
+        if (accountListNext != null) return accountListNext;
         if (isReviewer(actor) && !WaviContinuation.refersToSpecificPerson(normalized)
                 && !WaviContinuation.hasNameShapedToken(message)) {
             WaviContinuation.QueueForm form = WaviContinuation.reviewerQueueForm(normalized);
@@ -3501,17 +3543,41 @@ public class MyHrChatService {
             }
             // People questions about the whole scope: "how many employees do we have", "who are the HR users".
             // (A question about who did or didn't SUBMIT is a timesheet question about people, answered below.)
-            if (WaviContinuation.aboutPeople(normalized) && WaviContinuation.plainPeopleQuestion(normalized)
-                    && !WaviContinuation.asksPending(normalized) && kind == null
+            // The subject may be a people noun, or - with no other subject - the account status itself ("who is
+            // active?"); the wording may omit the question word when a status names what is asked ("inactive staff").
+            PeopleStatusFilter askedPeople = peopleFilterOf(message);
+            boolean statusNamed = !askedPeople.statuses().isEmpty();
+            boolean peopleSubject = WaviContinuation.aboutPeople(normalized) || WaviContinuation.namesPeopleNoun(normalized)
+                    || (statusNamed && WaviQuestionFrame.of(message).concepts().stream()
+                        .allMatch(concept -> concept == WaviQuestionFrame.Concept.PEOPLE));
+            boolean plainWording = WaviContinuation.plainPeopleQuestion(normalized)
+                    || (statusNamed && WaviContinuation.plainPeopleWording(normalized));
+            if (peopleSubject && plainWording
+                    // "all" alone ("list all inactive users") names no kind of work: only a named kind makes it a
+                    // work-queue question.
+                    && !WaviContinuation.asksPending(normalized) && WaviContinuation.namedKind(normalized) == null
                     && !WaviContinuation.asksWhoSubmitted(normalized)
                     && !WaviContinuation.isHowTo(normalized) && !MyHrConversationIntents.isDirectReportsQuestion(normalized)
                     && !MyHrKnowledgeGrounding.isPolicyQuestion(message) && !WaviContinuation.isConditional(normalized)) {
-                if (WaviContinuation.countsPeople(normalized)) {
-                    turn.answeredWith(WaviTools.GET_PEOPLE_SUMMARY, Map.of());
-                    return peopleSummaryResponse(actor);
-                }
-                if (WaviContinuation.asksForPeople(normalized) || WaviContinuation.asksForRecords(normalized)) {
-                    return peopleListResponse(actor, WaviContinuation.askedPeopleRole(normalized), turn);
+                if (askedPeople.uncertain()) {
+                    // Which status is meant is uncertain ("in active"): never answered by a partial match. The semantic
+                    // router reads it; without one, the missing detail is asked.
+                    log.info("{} request={} provider=none people-status=uncertain router={}", PROVIDER_USED_MARKER, requestId(),
+                            semanticRouting != null);
+                    if (semanticRouting == null) return new MyHrChatResponse(PEOPLE_STATUS_QUESTION).withActions(List.of());
+                } else {
+                    List<String> peopleTokens = List.of(normalized.split("[^a-z]+"));
+                    boolean count = WaviContinuation.countsPeople(normalized) || peopleTokens.contains("count")
+                            || peopleTokens.contains("number") || peopleTokens.contains("total");
+                    if (count) {
+                        turn.answeredWith(WaviTools.GET_PEOPLE_SUMMARY, peopleListState(askedPeople.statuses(),
+                                roleOf(askedPeople), "COUNT"));
+                        return peopleSummaryResponse(actor);
+                    }
+                    if (WaviContinuation.asksForPeople(normalized) || WaviContinuation.asksForRecords(normalized)
+                            || statusNamed || askedPeople.role() != null) {
+                        return peopleListResponse(actor, roleOf(askedPeople), turn, askedPeople);
+                    }
                 }
             }
             // A count form keeps the queue-count route that words it for the role, when one recognises it. Any other
@@ -3999,9 +4065,28 @@ public class MyHrChatService {
 
     /** The people in the reviewer's scope, optionally one role of them, by name and job title. */
     private MyHrChatResponse peopleListResponse(VerifiedMyHrActor actor, UserRole role, Turn turn) {
+        return peopleListResponse(actor, role, turn, peopleFilterOf(REQUEST_QUESTION.get()));
+    }
+
+    /** The saved shape of a people list or count: statuses, role and answer type, for follow-ups in the same scope. */
+    private static Map<String, Object> peopleListState(List<com.waypoint.enums.AccountStatus> statuses, UserRole role,
+                                                       String answer) {
+        Map<String, Object> state = new java.util.LinkedHashMap<>();
+        state.put("answer", answer);
+        if (statuses != null && !statuses.isEmpty()) {
+            state.put("statuses", String.join(",", statuses.stream().map(Enum::name).toList()));
+        }
+        if (role != null) state.put("role", role.name());
+        return state;
+    }
+
+    private static UserRole roleOf(PeopleStatusFilter filter) {
+        return "HR".equals(filter.role()) ? UserRole.HR : "EMPLOYEE".equals(filter.role()) ? UserRole.EMPLOYEE : null;
+    }
+
+    private MyHrChatResponse peopleListResponse(VerifiedMyHrActor actor, UserRole role, Turn turn, PeopleStatusFilter filter) {
         // The same account-status filter as people counts: a list of "active" people never includes inactive or
         // blocked accounts. HR's scope holds active direct reports only, so another status is said, not answered "none".
-        PeopleStatusFilter filter = peopleFilterOf(REQUEST_QUESTION.get());
         if (actor.role() == UserRole.HR) {
             MyHrChatResponse hidden = hiddenStatusLimitation(filter.statuses(), "list");
             if (hidden != null) return hidden;
@@ -4014,7 +4099,7 @@ public class MyHrChatService {
                 .toList();
         if (statuses.size() > 1) return groupedPeopleList(actor, role, statuses, matching, turn);
         log.info("{} provider=none people-list role={} size={}", PROVIDER_USED_MARKER, role, matching.size());
-        turn.answeredWith(WaviTools.GET_DIRECT_REPORTS, role == null ? Map.of() : Map.of("role", role.name()));
+        turn.answeredWith(WaviTools.GET_DIRECT_REPORTS, peopleListState(statuses, role, "LIST"));
         List<String> actions = List.of(MyHrConversationIntents.Page.EMPLOYEES.name());
         String who = (statuses.isEmpty() ? "" : statuses.getFirst().name().toLowerCase(Locale.ROOT) + " ")
                 + (role == UserRole.HR ? "HR users" : role == UserRole.EMPLOYEE ? "Employee accounts" : "people");
@@ -4066,11 +4151,73 @@ public class MyHrChatService {
                 matching.stream().map(person -> displayName(person.name())).toList()) + ".").withActions(actions);
     }
 
+    static final String PEOPLE_STATUS_QUESTION = "Do you mean active or inactive accounts? Waypoint account statuses "
+            + "are Active, Inactive and Blocked.";
+    static final String PEOPLE_QUESTION_UNCLEAR = "I couldn't tell which people you mean, so I haven't looked anything "
+            + "up. I can list or count people by account status (Active, Inactive or Blocked) and by role (HR or Employee), "
+            + "for example \"Who are the inactive employees?\"";
+
+    /**
+     * A follow-up to a list or count of people by account status (the saved answer shape): another status, another
+     * role, the count, the list again, or - for a Company Admin - when they were activated or deactivated. The saved
+     * statuses and role stay unless the follow-up replaces them. A question with its own subject is not a follow-up.
+     */
+    private MyHrChatResponse accountListFollowUp(VerifiedMyHrActor actor, String message, String normalized, Turn turn) {
+        WaviDialogueStore.State previous = turn.previousState;
+        if (!isReviewer(actor) || previous == null || message == null) return null;
+        boolean peopleState = WaviTools.GET_DIRECT_REPORTS.equals(previous.tool())
+                || WaviTools.GET_PEOPLE_SUMMARY.equals(previous.tool());
+        Object shape = previous.arguments().get("answer");
+        if (!peopleState || !("LIST".equals(shape) || "COUNT".equals(shape))) return null;
+        WaviQuestionFrame frame = WaviQuestionFrame.of(message);
+        boolean ownSubject = frame.concepts().stream().anyMatch(concept -> concept != WaviQuestionFrame.Concept.PEOPLE);
+        if (ownSubject || WaviContinuation.hasFirstPerson(normalized) || WaviContinuation.namesPerson(message)) return null;
+        PeopleStatusFilter now = peopleFilterOf(message);
+        List<String> tokens = List.of(normalized.split("[^a-z]+"));
+        boolean count = WaviContinuation.countsPeople(normalized) || tokens.contains("many") || tokens.contains("count")
+                || tokens.contains("number") || tokens.contains("total");
+        boolean history = WaviContinuation.mentionsAccountChange(normalized);
+        boolean statusNamed = !now.statuses().isEmpty();
+        // A full people question of its own ("who are the HR users?") is answered as a new question.
+        boolean ownPeopleQuestion = frame.independent() && !frame.contextual()
+                && (WaviContinuation.aboutPeople(normalized) || WaviContinuation.namesPeopleNoun(normalized));
+        if (ownPeopleQuestion || (!statusNamed && now.role() == null && !count && !history && !frame.contextual()
+                && !now.uncertain())) return null;
+        if (now.uncertain()) return new MyHrChatResponse(PEOPLE_STATUS_QUESTION).withActions(List.of());
+        log.info("{} request={} provider=none people-list follow-up shape={} count={} history={}", PROVIDER_USED_MARKER,
+                requestId(), shape, count, history);
+        if (history) return accountChangesResponse(actor, MyHrConversationIntents.periodIn(normalized, LocalDate.now(clock)), turn);
+        List<com.waypoint.enums.AccountStatus> statuses = statusNamed ? now.statuses() : storedStatuses(previous);
+        Object storedRole = previous.arguments().get("role");
+        String role = now.role() != null ? now.role() : storedRole == null ? null : storedRole.toString();
+        PeopleStatusFilter merged = new PeopleStatusFilter(statuses, role, false);
+        if (count) {
+            turn.answeredWith(WaviTools.GET_PEOPLE_SUMMARY, peopleListState(statuses, roleOf(merged), "COUNT"));
+            MyHrChatResponse counted = filteredPeopleCount(actor, teamScope(actor), merged);
+            return counted != null ? counted : peopleSummaryResponse(actor);
+        }
+        return peopleListResponse(actor, roleOf(merged), turn, merged);
+    }
+
+    private static List<com.waypoint.enums.AccountStatus> storedStatuses(WaviDialogueStore.State state) {
+        Object stored = state.arguments().get("statuses");
+        if (stored == null || stored.toString().isBlank()) return List.of();
+        List<com.waypoint.enums.AccountStatus> statuses = new ArrayList<>();
+        for (String name : stored.toString().split(",")) {
+            try {
+                statuses.add(com.waypoint.enums.AccountStatus.valueOf(name.strip()));
+            } catch (IllegalArgumentException ignored) {
+                // a value this version no longer knows is dropped, never guessed
+            }
+        }
+        return statuses;
+    }
+
     /** "Who are the active and inactive employees?": one group per account status asked, in the same scope. */
     private MyHrChatResponse groupedPeopleList(VerifiedMyHrActor actor, UserRole role,
                                                List<com.waypoint.enums.AccountStatus> statuses,
                                                List<com.waypoint.dto.myhr.EmployeeSummaryResponse> matching, Turn turn) {
-        turn.answeredWith(WaviTools.GET_DIRECT_REPORTS, role == null ? Map.of() : Map.of("role", role.name()));
+        turn.answeredWith(WaviTools.GET_DIRECT_REPORTS, peopleListState(statuses, role, "LIST"));
         String who = role == UserRole.HR ? "HR users" : role == UserRole.EMPLOYEE ? "Employee accounts" : "people";
         StringBuilder reply = new StringBuilder().append(capitalized(who)).append(" in your organization by account status:");
         for (com.waypoint.enums.AccountStatus status : statuses) {
@@ -4505,6 +4652,9 @@ public class MyHrChatService {
         if (MyHrScopeGuard.isWritingTask(message) || WaviContinuation.isConditional(normalizeQuestion(message))
                 || WaviContinuation.isHowTo(normalizeQuestion(message)) || MyHrKnowledgeGrounding.isPolicyQuestion(message)
                 || classifyWorkflowIntent(message) != null) return null;
+        // "Who are the active and inactive employees?" is one people question over several statuses (one grouped
+        // answer from the shared filter), not two questions.
+        if (peopleFilterOf(message).statuses().size() > 1) return null;
         Turn childA = turn.restrictedChild();
         MyHrChatResponse a = localAnswer(first, authenticatedUserId, actor, childA);
         if (a == null || isClarification(a)) return null;
@@ -5421,6 +5571,10 @@ public class MyHrChatService {
                 return new MyHrChatResponse(MyHrScopeGuard.OUT_OF_SCOPE_REPLY);
             }
             case UNRECOGNIZED -> {
+                // The record or people clarification that keeps what was asked, before the generic reply.
+                MyHrChatResponse clarified = actor == null ? null
+                        : unresolvedFallback(message, conversation, actor, turn, semantic);
+                if (clarified != null) return clarified;
                 log.info("{} provider=none scope=unrecognized", PROVIDER_USED_MARKER);
                 turn.permitExternalUse();
                 turn.servedBy("unrecognized");
@@ -5981,6 +6135,10 @@ public class MyHrChatService {
                     ? WaviTools.ProfileField.FIRST_NAME : WaviTools.ProfileField.LAST_NAME);
         }
         String canonical = MyHrQuestionInterpreter.interpret(message, history);
+        // A rewrite must keep the records the question asks about: "any pending profile changes?" is never answered as
+        // "what is my profile" - a record subject (requests, profile changes, documents, approvals, timesheets) the
+        // rewrite drops makes it a different question.
+        if (dropsRecordSubject(message, canonical)) canonical = null;
         // A rewrite into the whole-team list ("who reports to me") would drop a condition the question carries ("who
         // joined my team recently", "without a manager"): only a plain people or direct-reports question may use it.
         if (dropsPeopleCondition(canonical, message)) canonical = null;
@@ -6037,7 +6195,8 @@ public class MyHrChatService {
         // subject instead, through the same deterministic routes.
         String wording = canonical == null ? MyHrQuestionInterpreter.canonicalize(message) : canonical;
         String byRecord = MyHrQuestionInterpreter.recordQuestion(wording);
-        if (byRecord != null && !byRecord.equals(wording) && !dropsPeopleCondition(byRecord, message)) {
+        if (byRecord != null && !byRecord.equals(wording) && !dropsPeopleCondition(byRecord, message)
+                && !dropsRecordSubject(message, byRecord)) {
             MyHrChatResponse answer = deterministicResponse(byRecord, actor.userId(), actor, false, turn.restrictedChild());
             if (answer != null) {
                 log.info("{} provider=none interpreted=record-subject", PROVIDER_USED_MARKER);
@@ -6056,6 +6215,25 @@ public class MyHrChatService {
         // A question about the user's own record that no lookup answers never reaches a model, which has no access to
         // the record and could only guess.
         return MyHrQuestionInterpreter.isUnansweredOwnRecordQuestion(wording) ? unansweredOwnRecordResponse() : null;
+    }
+
+    /**
+     * Whether a rewrite drops the records the question asks about: "any pending profile changes?" is never answered as
+     * "what is my profile" - a record subject (requests, profile changes, documents, approvals, timesheets) or the work
+     * area the question names that the rewrite loses makes it a different question.
+     */
+    private boolean dropsRecordSubject(String message, String rewrite) {
+        if (rewrite == null) return false;
+        WaviQuestionFrame asked = WaviQuestionFrame.of(message);
+        WaviQuestionFrame rewritten = WaviQuestionFrame.of(rewrite);
+        WaviTools.WorkArea area = WaviContinuation.workArea(normalizeQuestion(message));
+        boolean drops = java.util.stream.Stream.of(WaviQuestionFrame.Concept.PROFILE_CHANGE,
+                WaviQuestionFrame.Concept.REQUEST, WaviQuestionFrame.Concept.DOCUMENT_REQUEST,
+                WaviQuestionFrame.Concept.APPROVAL, WaviQuestionFrame.Concept.TIMESHEET)
+                .anyMatch(concept -> asked.has(concept) && !rewritten.has(concept))
+                || (area != null && area != WaviContinuation.workArea(normalizeQuestion(rewrite)));
+        if (drops) log.info("{} request={} provider=none interpreter-rewrite=dropped-record-subject", PROVIDER_USED_MARKER, requestId());
+        return drops;
     }
 
     /**
@@ -6964,7 +7142,7 @@ public class MyHrChatService {
         return polite.lookingAt() && lookup.matcher("what is " + normalized.substring(polite.end())).matches();
     }
 
-    private String normalizeQuestion(String message) {
+    private static String normalizeQuestion(String message) {
         // Misspelled domain words ("tmesheet", "titel") are read as the words they are one edit from, so every route
         // sees the same wording a careful typist would have used.
         return message == null ? "" : WaviSpelling.correct(message.trim().toLowerCase(Locale.ROOT)
@@ -9504,6 +9682,14 @@ public class MyHrChatService {
         }
     }
 
+    private LocalDateTime accountCreatedAtOrNull(VerifiedMyHrActor actor, com.waypoint.dto.myhr.EmployeeSummaryResponse person) {
+        try {
+            return employeeManagementService.accountCreatedAt(actor.userId(), person.userId());
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
     /** Recorded account events: creation and every status change. The audit actions read for account history. */
     private static final java.util.Set<com.waypoint.enums.AuditActionType> ACCOUNT_EVENTS = java.util.EnumSet.of(
             com.waypoint.enums.AuditActionType.ACCOUNT_CREATED, com.waypoint.enums.AuditActionType.EMPLOYEE_ACCOUNT_CREATED,
@@ -9569,11 +9755,24 @@ public class MyHrChatService {
         }
         List<com.waypoint.dto.myhr.AuditLogEntryResponse> events = accountEvents(actor, person.userId(), null, null);
         if (events == null) return "I can't read the account history right now, so I can't say when that happened." + current;
+        boolean recordedCreation = events.stream().anyMatch(event -> event.actionType()
+                != com.waypoint.enums.AuditActionType.ACCOUNT_STATUS_CHANGED);
+        // The account record's own creation date is evidence too (accounts are created active); it never stands for a
+        // later activation, which only a recorded status change shows.
+        LocalDateTime created = recordedCreation ? null : accountCreatedAtOrNull(actor, person);
         if (events.isEmpty()) {
-            return "I don't see any recorded account creation or status change for " + name + " in the account history, "
-                    + "so I can't say when the account was activated or changed." + current;
+            if (created == null) {
+                return "I don't see any recorded account creation or status change for " + name + " in the account history, "
+                        + "so I can't say when the account was activated or changed." + current;
+            }
+            return name + "'s Waypoint account was created on " + formatDay(created.toLocalDate()) + ", and accounts are "
+                    + "created active. No later deactivation or reactivation is recorded in the account history, though "
+                    + "changes made before the history was kept would not appear." + current;
         }
         StringBuilder reply = new StringBuilder("Account history for ").append(name).append(':');
+        if (created != null) {
+            reply.append("\n- ").append(formatDay(created.toLocalDate())).append(": account created (from the account record)");
+        }
         for (var event : events) {
             reply.append("\n- ").append(event.performedAt() == null ? "date not recorded" : formatDay(event.performedAt()
                     .toLocalDate())).append(": ").append(accountEventText(event));
@@ -10388,7 +10587,16 @@ public class MyHrChatService {
             }
         }
         if (actor.role() == UserRole.COMPANY_ADMIN) {
-            return new MyHrChatResponse(ADMIN_NO_TIMESHEET_SUBMISSIONS).withActions(actions);
+            // What was asked decides the reply: a status selection ("my rejected timesheets") gets the status reply,
+            // any other own-timesheet list or submission question the submission reply.
+            String askedNow = REQUEST_QUESTION.get();
+            WaviQuestionFrame.Selection selection = askedNow == null ? WaviQuestionFrame.Selection.NONE
+                    : WaviQuestionFrame.of(askedNow).selection();
+            boolean statusAsked = selection == WaviQuestionFrame.Selection.APPROVED || selection == WaviQuestionFrame.Selection.REJECTED
+                    || selection == WaviQuestionFrame.Selection.PENDING || selection == WaviQuestionFrame.Selection.OPEN
+                    || selection == WaviQuestionFrame.Selection.COMPLETED;
+            return new MyHrChatResponse(statusAsked && !WaviContinuation.mentionsSubmission(normalizeQuestion(askedNow))
+                    ? ADMIN_NO_OWN_TIMESHEET_STATUS : ADMIN_NO_TIMESHEET_SUBMISSIONS).withActions(actions);
         }
         // A period on a submission or review ("which of my timesheets did I submit last week?") is that event's date,
         // never the work period covered - whichever route or tool reached this list.

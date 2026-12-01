@@ -331,7 +331,7 @@ final class WaviContinuation {
      * with a person noun ("this employee", "that person", "the same employee"). Grammatical only; it never says who.
      */
     /** Every word a plain "who is in my scope" / "how many people" question can use, and nothing more. */
-    private static final java.util.Set<String> PLAIN_PEOPLE_WORDS = java.util.Set.of("who", "whos", "are", "is", "the",
+    private static final java.util.Set<String> PLAIN_PEOPLE_WORDS = java.util.Set.of("who", "whos", "which", "are", "is", "the",
             "my", "our", "all", "list", "show", "me", "give", "display", "see", "view", "everyone", "everybody",
             "employee", "employees", "people", "person", "persons", "staff", "member", "members", "team", "teams", "hr",
             "users", "user", "accounts", "account", "in", "of", "on", "organization", "organisation", "org", "company",
@@ -354,6 +354,27 @@ final class WaviContinuation {
         }
         // "Who are you?" is not a people question: it must name the people asked about.
         return people;
+    }
+
+    /**
+     * Every word is a plain people-question word (no people noun required): "who is active?", "inactive staff". Used only
+     * with an account status the question names, which supplies the subject.
+     */
+    static boolean plainPeopleWording(String normalized) {
+        if (normalized == null) return false;
+        for (String token : normalized.toLowerCase(Locale.ROOT).replace('’', '\'').replaceAll("'s\\b", "").split("[^a-z]+")) {
+            if (!token.isEmpty() && !PLAIN_PEOPLE_WORDS.contains(token)) return false;
+        }
+        return true;
+    }
+
+    /** A people noun ("employees", "staff", "users", "accounts", "everyone") names the subject. */
+    static boolean namesPeopleNoun(String normalized) {
+        if (normalized == null) return false;
+        for (String token : normalized.toLowerCase(Locale.ROOT).split("[^a-z]+")) {
+            if (PEOPLE_NOUNS.contains(token)) return true;
+        }
+        return false;
     }
 
     private static final java.util.Set<String> PEOPLE_NOUNS = java.util.Set.of("employee", "employees", "people",
