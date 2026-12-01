@@ -2,6 +2,7 @@ package com.waypoint.service;
 
 import com.waypoint.enums.UserRole;
 
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -59,6 +60,10 @@ final class WaviRouterPolicyGate {
         if (inconsistent != null) {
             return new Answer(tool, WaviToolResult.rejected(inconsistent, CANNOT_HELP_REPLY));
         }
+        // At every confidence, before the tool runs: a tool that cannot return the status the question asks for is
+        // never executed, so nothing is read for an answer that could not be the answer.
+        WaviToolResult statusLimit = statusNotApplied(tool.name(), context.message());
+        if (statusLimit != null) return new Answer(tool, statusLimit);
         if (needsClarification(decision, tool) && !identifiedPersonLookup(decision, tool, context)
                 && !corroborated(decision, tool, context)) {
             // The clarification is about the selected tool's own subject (which person, which timesheets, which
@@ -69,6 +74,26 @@ final class WaviRouterPolicyGate {
             return new Answer(tool, tool.outsideRole(role, validation.arguments(), context));
         }
         return new Execute(tool, validation.arguments());
+    }
+
+    /** Reason code of a decision whose tool cannot return the status the question asks for. */
+    static final String STATUS_NOT_APPLIED = "STATUS_NOT_APPLIED";
+
+    /**
+     * The one status-compatibility rule. A queue tool ({@link #QUEUE_TOOLS}) shows only what is still waiting, so it
+     * cannot answer a question about records already decided - rejected, approved or completed, as read by the shared
+     * status reader in {@link WaviQuestionFrame#selection}. An approval WORKFLOW question ("what needs my approval?")
+     * names no decided status and is unaffected. Null when the tool can answer the status asked (or none is asked).
+     */
+    static WaviToolResult statusNotApplied(String tool, String message) {
+        if (tool == null || message == null || !QUEUE_TOOLS.contains(tool)) return null;
+        WaviQuestionFrame.Selection asked = WaviQuestionFrame.of(message).selection();
+        if (asked != WaviQuestionFrame.Selection.REJECTED && asked != WaviQuestionFrame.Selection.APPROVED
+                && asked != WaviQuestionFrame.Selection.COMPLETED) return null;
+        String status = asked.name().toLowerCase(java.util.Locale.ROOT);
+        return WaviToolResult.notAvailable(STATUS_NOT_APPLIED, "You asked about " + status + " items, but that would only "
+                + "show what is still waiting for review, so I haven't shown it. Ask about one kind, for example \"Show "
+                + status + " timesheets covering this month\".", List.of(MyHrConversationIntents.Page.TIMESHEETS.name()));
     }
 
     /** The same clarifying question the existing interpretation fallback asks, for the verified role. */

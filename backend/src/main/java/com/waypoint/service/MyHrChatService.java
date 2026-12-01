@@ -2170,12 +2170,20 @@ public class MyHrChatService {
                     : frame.has(WaviQuestionFrame.Concept.PEOPLE) ? "people" : "records";
             // The records asked about, kept in the clarification; "people" questions are about their requests.
             String records = subject.equals("people") ? "requests" : subject;
-            String example = actor.role() == UserRole.EMPLOYEE ? "\"Which of my " + records + " are pending?\""
-                    : actor.role() == UserRole.HR ? "\"Which of my direct reports have pending " + records + "?\""
-                    : "\"Which employees in my organization have pending " + records + "?\"";
-            return new MyHrChatResponse("I couldn't work out exactly which " + records + " you mean"
-                    + (period == null ? "" : " for " + period.label()) + ", so I haven't looked anything up. Please ask "
-                    + "again with whose " + records + " and the status or period, for example " + example)
+            // Ask only for what the question did not already say: a stated status or period is kept, never re-asked.
+            boolean statusGiven = frame.selection() != WaviQuestionFrame.Selection.NONE;
+            String statusWord = statusGiven ? frame.selection().name().toLowerCase(Locale.ROOT).replace('_', ' ') : "pending";
+            String example = actor.role() == UserRole.EMPLOYEE ? "\"Which of my " + records + " are " + statusWord + "?\""
+                    : actor.role() == UserRole.HR ? "\"Which of my direct reports have " + statusWord + " " + records + "?\""
+                    : "\"Which employees in my organization have " + statusWord + " " + records + "?\"";
+            List<String> missing = new ArrayList<>();
+            missing.add("whose " + records);
+            if (!statusGiven && period == null) missing.add("the status or period");
+            else if (!statusGiven) missing.add("the status");
+            String kept = (statusGiven ? " " + statusWord : "") + " " + records
+                    + (period == null ? "" : " for " + period.label());
+            return new MyHrChatResponse("I couldn't work out exactly which" + kept + " you mean, so I haven't looked "
+                    + "anything up. Please ask again with " + String.join(" and ", missing) + ", for example " + example)
                     .withActions(List.of());
         }
         // A bare follow-up to a RECORD answer or a clarification ("yes" after a lookup): there is nothing in policies to
@@ -2309,6 +2317,113 @@ public class MyHrChatService {
                 + (unknown == 0 ? "" : " " + unknown + " " + (unknown == 1 ? "account has" : "accounts have")
                 + " no recorded account status and " + (unknown == 1 ? "isn't" : "aren't") + " counted."))
                 .withActions(actions);
+    }
+
+    /**
+     * Answer completeness, before a question is routed: conditions the question states that NO registered tool can
+     * satisfy, so any tool would answer a narrower question. Read from the question frame (record kind, status,
+     * answer type) and temporal parsing (a time of day), never from the tool's text. Null when tools can satisfy it.
+     * <ul>
+     *   <li>A time of day on records ("submitted after 4:03 PM"): tools filter by day, week or month only - never
+     *       rounded to a calendar day, never a guessed yes or no.</li>
+     *   <li>Rejected requests of every kind: no tool reads them across kinds (nor by rejection date) - a timesheet-only
+     *       or pending-only answer would be partial, and "none" from one kind is not "none".</li>
+     * </ul>
+     */
+    private MyHrChatResponse unsupportedConditionLimitation(String message, Conversation conversation, VerifiedMyHrActor actor,
+                                                            Turn turn) {
+        if (actor == null || message == null || message.isBlank()) return null;
+        String normalized = normalizeQuestion(message);
+        WaviQuestionFrame frame = WaviQuestionFrame.of(message);
+        if (WaviContinuation.isHowTo(normalized) || frame.has(WaviQuestionFrame.Concept.POLICY)
+                || MyHrKnowledgeGrounding.isPolicyQuestion(message)) return null;
+        boolean employee = actor.role() == UserRole.EMPLOYEE;
+        boolean timesheets = frame.has(WaviQuestionFrame.Concept.TIMESHEET) || frame.has(WaviQuestionFrame.Concept.HOURS);
+        boolean kindNamed = timesheets || frame.has(WaviQuestionFrame.Concept.DOCUMENT_REQUEST)
+                || frame.has(WaviQuestionFrame.Concept.PROFILE_CHANGE);
+        boolean records = kindNamed || frame.has(WaviQuestionFrame.Concept.REQUEST)
+                || frame.has(WaviQuestionFrame.Concept.APPROVAL);
+        String clock = WaviClockTime.find(message);
+        // "Was any submitted after 4:03 PM?" right after a timesheet answer: the records are the previous answer's.
+        WaviDialogueStore.State previous = turn.previousState;
+        boolean timesheetContext = previous != null && !frame.independent() && (WaviTools.GET_TEAM_TIMESHEETS.equals(previous.tool())
+                || WaviTools.GET_MY_TIMESHEETS.equals(previous.tool()) || WaviTools.LIST_MY_TIMESHEETS.equals(previous.tool()));
+        if (clock != null && !records && timesheetContext) {
+            timesheets = true;
+            records = true;
+        }
+        // A yes/no about a time of day, mid-conversation, naming no record kind and with no record answer to refer to:
+        // which records is genuinely missing - asked for, never answered by a general model or a guessed list.
+        if (clock != null && !records && !conversation.raw().isEmpty() && !frame.independent() && frame.concepts().isEmpty()
+                && frame.answer() == WaviQuestionFrame.AnswerType.YES_NO) {
+            log.info("{} request={} provider=none answer-check=time-of-day-subject-missing", PROVIDER_USED_MARKER, requestId());
+            turn.permitExternalUse();
+            return new MyHrChatResponse("Which records do you mean for " + clock + "? Also, I can only filter records "
+                    + "by day, week or month in chat, not by a time of day, so I can't give a yes or no for a specific time.")
+                    .withActions(List.of());
+        }
+        if (clock != null && records) {
+            MyHrConversationIntents.TimesheetRange day = statedPeriod(message);
+            log.info("{} request={} provider=none answer-check=time-of-day-unsupported answer={} dated={}",
+                    PROVIDER_USED_MARKER, requestId(), frame.answer(), day != null);
+            turn.permitExternalUse();
+            String what = timesheets ? "timesheet submission times" : "request times";
+            return new MyHrChatResponse("I can't compare " + what + " to a time of day in chat, so I can't answer that for "
+                    + clock + (day == null ? "" : " on " + day.label()) + ". I can only filter "
+                    + (employee ? "your " : "") + (timesheets ? "timesheets" : "requests") + " by day, week or month, and I "
+                    + "won't round your time to a whole day or guess a yes or no."
+                    + (day == null ? " You also didn't say which day, so I haven't assumed one." : "")
+                    + (employee ? " Open Timesheets to see when each of your timesheets was submitted."
+                       : " Ask \"Who submitted the most recent timesheet?\" to see the latest submission time."))
+                    .withActions(List.of(MyHrConversationIntents.Page.TIMESHEETS.name()));
+        }
+        if (!kindNamed && frame.has(WaviQuestionFrame.Concept.REQUEST)
+                && frame.selection() == WaviQuestionFrame.Selection.REJECTED) {
+            MyHrConversationIntents.TimesheetRange period = statedPeriod(message);
+            // With no period, the existing request routes answer (an Employee's own list, a reviewer's queue counts);
+            // a period is the condition no tool can apply to rejected requests of every kind.
+            if (period == null) return null;
+            String when = period == null ? "" : " " + period.label();
+            log.info("{} request={} provider=none answer-check=cross-kind-rejected-unsupported role={} dated={}",
+                    PROVIDER_USED_MARKER, requestId(), actor.role(), period != null);
+            turn.permitExternalUse();
+            if (employee) {
+                return new MyHrChatResponse("I can't filter your requests by the date they were rejected in chat, so I "
+                        + "can't list the ones rejected" + when + ". Ask \"Which of my requests were rejected?\" to see "
+                        + "your rejected requests with their dates.").withActions(List.of());
+            }
+            return new MyHrChatResponse("I can't list rejected requests of every kind in chat"
+                    + (period == null ? "" : ", or find them by the date they were rejected")
+                    + ", so I can't tell you which requests were rejected" + when + " - and that doesn't mean none were. "
+                    + "In chat I can show rejected timesheets, for example \"Show rejected timesheets covering"
+                    + (period == null ? " this month" : when) + "\" (that uses each timesheet's work period, not its "
+                    + "rejection date). Rejected profile change and document requests are on their own pages.")
+                    .withActions(List.of(MyHrConversationIntents.Page.TIMESHEETS.name()));
+        }
+        return null;
+    }
+
+    /**
+     * Answer completeness, after a tool was chosen: the tool must satisfy what the question asked, or the answer is a
+     * limitation - never the tool's text reported as ANSWERED. Checks the order (oldest/newest) and the status asked
+     * against what the chosen tool can return.
+     */
+    private MyHrChatResponse answerCompletenessLimitation(String question, String tool, Map<String, Object> arguments) {
+        MyHrChatResponse unordered = unorderedOverviewLimitation(question, tool, arguments);
+        if (unordered != null || question == null) return unordered;
+        // Response-level backstop for the status: the router gate's own rule (no second copy of it).
+        return statusLimitation(question, tool);
+    }
+
+    /**
+     * The status the question asks for, against what the chosen tool can return - WaviRouterPolicyGate's single rule,
+     * applied before a tool runs. Null when compatible. Never stamps the turn as answered.
+     */
+    private MyHrChatResponse statusLimitation(String question, String tool) {
+        WaviToolResult limit = WaviRouterPolicyGate.statusNotApplied(tool, question);
+        if (limit == null) return null;
+        log.info("{} request={} provider=none answer-check=status-not-applied tool={}", PROVIDER_USED_MARKER, requestId(), tool);
+        return new MyHrChatResponse(limit.text()).withActions(limit.pageKeys());
     }
 
     /**
@@ -4690,6 +4805,10 @@ public class MyHrChatService {
         // keyword route. Everything below is its fallback and is unchanged.
         MyHrChatResponse agent = agentResponse(message, conversation, actor, turn);
         if (agent != null) return turn.routedBy(RouteStage.AGENT, agent);
+        // A condition no registered tool can satisfy (a time of day, rejected requests of every kind) is said before any
+        // route or router decision could answer a narrower question in its place.
+        MyHrChatResponse unsupported = unsupportedConditionLimitation(message, conversation, actor, turn);
+        if (unsupported != null) return turn.routedBy(RouteStage.FRAME, unsupported);
         boolean priorProfileOverview = turn.previousState != null
                 && ((WaviTools.GET_MY_PROFILE_FIELD.equals(turn.previousState.tool())
                     && WaviTools.ProfileField.PROFILE.name().equals(turn.previousState.arguments().get("field")))
@@ -10859,7 +10978,15 @@ public class MyHrChatService {
             // Invalid arguments, an identity argument or an unknown tool: never acted on.
             return SemanticOutcome.NO_DECISION;
         }
-        MyHrChatResponse unordered = unorderedOverviewLimitation(message, decision.tool(), decision.arguments());
+        if (WaviRouterPolicyGate.STATUS_NOT_APPLIED.equals(result.reasonCode())) {
+            // The gate refused the tool before it ran: its limitation is the reply, and the turn is not answered by it.
+            log.info("{} request={} provider=none answer-check=status-not-applied tool={} executed={}", PROVIDER_USED_MARKER,
+                    requestId(), decision.tool(), outcome.executed());
+            MyHrChatResponse limited = new MyHrChatResponse(result.text());
+            return new SemanticOutcome(result.pageKeys() == null ? limited : limited.withActions(result.pageKeys()),
+                    true, true, false);
+        }
+        MyHrChatResponse unordered = answerCompletenessLimitation(message, decision.tool(), decision.arguments());
         if (unordered != null) return new SemanticOutcome(unordered, true, true, false);
         if (outcome.externallyShareable()) turn.permitExternalUse();
         if ("UNSUPPORTED_WRITE".equals(result.reasonCode())) {
@@ -11042,6 +11169,9 @@ public class MyHrChatService {
             if (turn != null && actor != null && arguments != null && answer != null) turn.answeredWith(tool, arguments);
             return answer;
         }
+        // The fast path passes no question to the gate, so the same status rule is applied here - before the tool runs.
+        MyHrChatResponse statusLimit = statusLimitation(REQUEST_QUESTION.get(), tool);
+        if (statusLimit != null) return statusLimit;
         WaviToolLayer.Outcome outcome = toolLayer.execute(WaviRouterDecision.fastPath(intent, tool, arguments), actor,
                 LocalDate.now(clock));
         WaviToolResult result = outcome.result();
@@ -11051,7 +11181,7 @@ public class MyHrChatService {
             log.warn("{} fast-path-fallback tool={} result={}", WaviToolLayer.TOOL_MARKER, tool, result.reasonCode());
             return existing.get();
         }
-        MyHrChatResponse unordered = unorderedOverviewLimitation(REQUEST_QUESTION.get(), tool, arguments);
+        MyHrChatResponse unordered = answerCompletenessLimitation(REQUEST_QUESTION.get(), tool, arguments);
         if (unordered != null) return unordered;
         if (turn != null && outcome.externallyShareable()) turn.permitExternalUse();
         if (turn != null) turn.answeredWith(tool, outcome.arguments());

@@ -282,6 +282,8 @@ final class WaviContinuation {
         if (raw == null || raw.isBlank() || raw.equals(raw.toUpperCase(Locale.ROOT))) return false;
         String[] tokens = raw.strip().split("\\s+");
         for (int index = 0; index < tokens.length; index++) {
+            // A clock time ("4:03pm") or its AM/PM ("4:03 PM") is a time of day, never a name.
+            if (WaviClockTime.isClock(tokens[index]) || WaviClockTime.isMarker(tokens, index)) continue;
             String token = tokens[index].replaceAll("[^A-Za-z0-9'-]", "");
             if (token.isEmpty()) continue;
             if (token.matches(".*[A-Za-z].*") && token.matches(".*\\d.*")) return true;
@@ -768,6 +770,7 @@ final class WaviContinuation {
         if (!namesThirdParty(raw)) return false;
         String[] tokens = raw.strip().replace('’', '\'').split("\\s+");
         for (int index = 0; index < tokens.length; index++) {
+            if (WaviClockTime.isMarker(tokens, index)) continue;
             String token = tokens[index].replaceAll("[^A-Za-z'-]", "");
             String lower = token.toLowerCase(Locale.ROOT).replaceAll("'s$", "");
             if (lower.isEmpty() || WORK_WORDS.contains(lower) || NOT_NAMES.contains(lower)) continue;
@@ -1097,6 +1100,7 @@ final class WaviContinuation {
         if (raw == null || raw.isBlank()) return false;
         String[] tokens = raw.strip().replace('’', '\'').split("\\s+");
         for (int index = 0; index < tokens.length; index++) {
+            if (WaviClockTime.isMarker(tokens, index)) continue;
             String token = tokens[index].replaceAll("[^A-Za-z'-]", "");
             String lower = token.toLowerCase(Locale.ROOT);
             if (lower.endsWith("'s") && lower.length() > 3 && !CONTRACTIONS.contains(lower)
@@ -1144,6 +1148,10 @@ final class WaviContinuation {
         if (normalized == null) return null;
         List<String> tokens = List.of(normalized.toLowerCase(Locale.ROOT).split("[^a-z]+"));
         if (tokens.contains("rejected") || tokens.contains("returned")) return WaviTools.TimesheetStatusFilter.REJECTED.name();
+        // "Which requests did they reject last month?": the past auxiliary makes the verb an existing status. A bare or
+        // imperative "reject" ("reject Sam's timesheet", "how do I reject ...") is an action, never a filter.
+        int reject = tokens.indexOf("reject");
+        if (reject > 0 && tokens.subList(0, reject).contains("did")) return WaviTools.TimesheetStatusFilter.REJECTED.name();
         // "Sent back (for fixes)", "need corrections", "kicked back": a rejection the employee must correct.
         for (int index = 0; index + 1 < tokens.size(); index++) {
             if (List.of("sent", "send", "kicked", "bounced", "handed").contains(tokens.get(index))

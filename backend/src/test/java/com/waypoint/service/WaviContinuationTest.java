@@ -4496,12 +4496,20 @@ class WaviContinuationTest {
             Conversation chat = contextChat(reviewer);
             chat.ask("What needs my approval?");
             Turned rejected = askTurn(chat, "Show all rejected requests this month.");
-            // Not a follow-up of the approvals answer: no pending list, no "waiting for", no question-frame continuation.
-            assertThat(rejected.stage()).as(reviewer.role().name()).isNotEqualTo(MyHrChatService.RouteStage.FRAME);
+            // Not a follow-up of the approvals answer: no pending list, no "waiting for", no continuation of it.
             assertThat(rejected.text()).as(reviewer.role().name()).doesNotContain("waiting for", "Waiting for you",
                     "to review", "Sowmya Grandhi:", "Asha Rao:");
-            // No tool lists rejected requests of every kind: a focused question that keeps the status and period.
-            assertThat(rejected.text()).contains("for this month").contains("status or period");
+            // Independent: exactly the reply the same question gets in a fresh conversation, so the pending context
+            // played no part (the FRAME-stage limitation is the pre-routing capability check, not a frame follow-up).
+            Turned fresh = askTurn(contextChat(reviewer), "Show all rejected requests this month.");
+            assertThat(rejected.text()).as(reviewer.role().name()).isEqualTo(fresh.text());
+            assertThat(rejected.stage()).as(reviewer.role().name()).isEqualTo(fresh.stage());
+            // No tool lists rejected requests of every kind: the limitation, keeping the status and period, never
+            // asking for them again, and never claiming none were rejected.
+            assertThat(rejected.text()).startsWith("I can't list rejected requests of every kind in chat")
+                    .contains("rejected this month", "that doesn't mean none were")
+                    .doesNotContain("status or period", "the status", "I don't see any rejected");
+            assertThat(rejected.tools()).isEmpty();
             assertThat(rejected.retrieved()).isFalse();
         }
     }
@@ -4807,9 +4815,11 @@ class WaviContinuationTest {
             Conversation chat = routerDown(reviewer);
             chat.ask("What needs my approval?");
             Turned rejected = askTurn(chat, "Show all rejected requests this month");
-            // Identical to the abstaining router (RC-B scenario A): status and period kept, nothing pending repeated.
-            assertThat(rejected.text()).as(reviewer.role().name()).contains("for this month", "status or period")
-                    .doesNotContain(OUTAGE, "Waiting for you", "waiting for");
+            // Identical to the abstaining router (RC-B scenario A): the capability limitation, status and period kept,
+            // never re-asked, nothing pending repeated, no outage claimed.
+            assertThat(rejected.text()).as(reviewer.role().name()).startsWith("I can't list rejected requests of every kind in chat")
+                    .contains("rejected this month", "that doesn't mean none were")
+                    .doesNotContain(OUTAGE, "Waiting for you", "waiting for", "status or period", "the status");
             assertThat(rejected.tools()).isEmpty();
             assertThat(rejected.retrieved()).isFalse();
         }
@@ -4864,8 +4874,10 @@ class WaviContinuationTest {
         assertThat(admin.ask("Who submitted the most recent timesheet?").text())
                 .startsWith("The most recently submitted timesheet in your organization is Omar Haddad's");
         admin.ask("What needs my approval?");
-        assertThat(admin.ask("Show all rejected requests this month").text()).contains("for this month", "status or period")
-                .doesNotContain("Waiting for you");
+        Turned rejected = askTurn(admin, "Show all rejected requests this month");
+        assertThat(rejected.text()).startsWith("I can't list rejected requests of every kind in chat")
+                .contains("rejected this month").doesNotContain("Waiting for you", "status or period", "the status");
+        assertThat(rejected.tools()).isEmpty();
         // Recovery: once the window has passed the router is asked again.
         clock.now = clock.now.plus(java.time.Duration.ofMinutes(11));
         assertThat(admin.ask("Who joined the company most recently?").text())
@@ -4916,5 +4928,362 @@ class WaviContinuationTest {
                     .doesNotContain(OUTAGE, "You've asked a lot", "took too long",
                     "1.5 days");
         }
+    }
+
+    // === Answer completeness: the exact question is answered, or its limitation is said - never a narrower answer ====
+
+    private static final Map<String, String> ACV_ROUTES = Map.of(
+            "all rejected requests", "get_my_pending_work|{}",
+            "requests rejected", "get_team_timesheets|{\"status\":\"REJECTED\",\"period\":\"MONTH\",\"relative\":\"THIS\"}",
+            "rejected timesheets covering", "get_team_timesheets|{\"status\":\"REJECTED\",\"period\":\"MONTH\",\"relative\":\"THIS\"}",
+            "submitted after", "get_team_timesheets|{}",
+            "most recent timesheet", "get_team_timesheets|{}",
+            "active employees", "get_people_summary|{}",
+            "needs my approval", "get_my_pending_work|{}");
+
+    private static final List<String> ACV_MODES = List.of("LOW", "MEDIUM", "HIGH", "DOWN");
+    private static final List<WaviEvaluationWorld.Person> ACV_ROLES = List.of(WaviEvaluationWorld.ADMIN, WaviEvaluationWorld.HR,
+            WaviEvaluationWorld.EMPLOYEE);
+
+    private static Conversation acvChat(WaviEvaluationWorld.Person person, String mode) {
+        Conversation chat = switch (mode) {
+            case "LOW" -> abstaining(person);
+            case "DOWN" -> routerDown(person);
+            default -> routedChat(person, mode, ACV_ROUTES);
+        };
+        stubRcc(chat);
+        return chat;
+    }
+
+    @Test
+    void rejectedRequestsOfEveryKindKeepStatusAndPeriodAndSayTheLimitationNeverAPartialOrPendingAnswer() {
+        for (WaviEvaluationWorld.Person person : ACV_ROLES) {
+            for (String mode : ACV_MODES) {
+                for (boolean afterPending : List.of(false, true)) {
+                    for (String question : List.of("Show all rejected requests this month.", "Show requests rejected this month.")) {
+                        Conversation chat = acvChat(person, mode);
+                        if (afterPending) chat.ask("What needs my approval?");
+                        Turned turned = askTurn(chat, question);
+                        String as = person.role() + " " + mode + " " + afterPending + " " + question;
+                        // No tool ran: nothing partial (timesheets only) or substituted (pending) is shown as the answer.
+                        assertThat(turned.tools()).as(as).isEmpty();
+                        assertThat(turned.retrieved()).as(as).isFalse();
+                        assertThat(turned.text()).as(as).contains("rejected this month")
+                                .doesNotContain("Waiting for you", "waiting for review", "I don't see any rejected",
+                                        "status or period", "the status", "In other statuses", "language understanding");
+                        if (person == WaviEvaluationWorld.EMPLOYEE) {
+                            assertThat(turned.text()).as(as).startsWith("I can't filter your requests by the date they were rejected");
+                        } else {
+                            assertThat(turned.text()).as(as).startsWith("I can't list rejected requests of every kind in chat, "
+                                    + "or find them by the date they were rejected").contains("that doesn't mean none were",
+                                    "Show rejected timesheets covering this month");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void aTimesheetCoverageQuestionKeepsItsExistingWorkPeriodAnswer() {
+        for (String mode : ACV_MODES) {
+            assertThat(askTurn(acvChat(WaviEvaluationWorld.ADMIN, mode), "Show rejected timesheets covering this month.").text())
+                    .as(mode).startsWith("I don't see any rejected").contains("timesheets for your organization covering this month");
+            assertThat(askTurn(acvChat(WaviEvaluationWorld.EMPLOYEE, mode), "Show rejected timesheets covering this month.").text())
+                    .as(mode).isEqualTo("I don't see any rejected timesheets of yours covering this month.");
+        }
+    }
+
+    @Test
+    void aTimeOfDayComparisonIsALimitationThatKeepsTheDateAndTimeNeverAListADayOrAGuess() {
+        for (WaviEvaluationWorld.Person person : ACV_ROLES) {
+            for (String mode : ACV_MODES) {
+                String as = person.role() + " " + mode;
+                Turned dated = askTurn(acvChat(person, mode), "Was any timesheet submitted after November 17, 2026, at 4:03 PM?");
+                assertThat(dated.text()).as(as).startsWith("I can't compare timesheet submission times to a time of day in chat")
+                        .contains("4:03 PM on Tue Nov 17, 2026", "won't round your time to a whole day or guess a yes or no")
+                        .doesNotContain("find that person", "timesheets for your", "Yes", "No,", "didn't say which day");
+                assertThat(dated.tools()).as(as).isEmpty();
+                // 24-hour times without a date: the cutoffs are kept to the second, and no date is invented.
+                for (String time : List.of("16:03:00", "16:03:40")) {
+                    Turned undated = askTurn(acvChat(person, mode), "Were any timesheets submitted after " + time + "?");
+                    assertThat(undated.text()).as(as + " " + time).contains("for " + time + ".",
+                            "You also didn't say which day, so I haven't assumed one.").doesNotContain("Nov 17", "find that person");
+                    assertThat(undated.tools()).as(as + " " + time).isEmpty();
+                }
+                if (person != WaviEvaluationWorld.EMPLOYEE) {
+                    // A genuine follow-up to a timesheet answer: the previous answer's records, the same limitation.
+                    Conversation chat = acvChat(person, mode);
+                    chat.ask("Who submitted the most recent timesheet?");
+                    Turned followUp = askTurn(chat, "Was any submitted after 4:03 PM?");
+                    assertThat(followUp.text()).as(as).startsWith("I can't compare timesheet submission times to a time of day")
+                            .doesNotContain("timesheets for your", "General guidance");
+                    assertThat(followUp.tools()).as(as).isEmpty();
+                }
+            }
+        }
+        // The Employee's earlier question was refused, so no records were established: which records is asked for.
+        Conversation employee = acvChat(WaviEvaluationWorld.EMPLOYEE, "LOW");
+        employee.ask("Who submitted the most recent timesheet?");
+        assertThat(employee.ask("Was any submitted after 4:03 PM?").text()).startsWith("Which records do you mean for 4:03 PM?");
+    }
+
+    @Test
+    void clockTimesAreNeverNamesWhileRealNamesStillAre() {
+        for (String time : List.of("after 4:03 PM", "after 4:03 pm", "after 4:03pm", "after 4 PM", "after 4:03 P.M.",
+                "after 16:03", "after 16:03:00", "at 9:30 AM")) {
+            String question = "Was any timesheet submitted " + time + "?";
+            assertThat(WaviClockTime.find(question)).as(time).isNotNull();
+            assertThat(WaviContinuation.namesPerson(question)).as(time).isFalse();
+            assertThat(WaviContinuation.namesUnlistedPerson(question)).as(time).isFalse();
+        }
+        assertThat(WaviClockTime.find("Show timesheets for November 17, 2026")).isNull();
+        assertThat(WaviClockTime.find("Who worked more than 40 hours last week?")).isNull();
+        assertThat(WaviClockTime.isClock("25:00")).isFalse();
+        assertThat(WaviClockTime.isClock("4:60")).isFalse();
+        // A real name next to a time is still a name; a capitalised "Pm"/"Am" with no clock before it is not excused.
+        assertThat(WaviContinuation.namesPerson("Did Ravi Teja submit after 4:03 PM?")).isTrue();
+        assertThat(WaviContinuation.namesPerson("Show Ravi's submitted timesheets.")).isTrue();
+    }
+
+    @Test
+    void answersThatSatisfyTheQuestionAreStillAcceptedForEveryRole() {
+        for (String mode : ACV_MODES) {
+            assertThat(askTurn(acvChat(WaviEvaluationWorld.ADMIN, mode), "Who submitted the most recent timesheet?").text())
+                    .as(mode).startsWith("The most recently submitted timesheet in your organization is Omar Haddad's");
+            assertThat(askTurn(acvChat(WaviEvaluationWorld.ADMIN, mode), "How many active employees do we have?").text())
+                    .as(mode).isEqualTo("There are 2 active Employee accounts in your organization.");
+            assertThat(askTurn(acvChat(WaviEvaluationWorld.ADMIN, mode), "What needs my approval?").text())
+                    .as(mode).startsWith("Waiting for you (in your organization):");
+            assertThat(askTurn(acvChat(WaviEvaluationWorld.HR, mode), "How many active employees do we have?").text())
+                    .as(mode).isEqualTo("There are 2 active Employee accounts among your active direct reports.");
+            // Ravi: a named person resolves as before - HR sees their direct report, Employee is refused.
+            Conversation hr = mode.equals("LOW") ? abstaining(WaviEvaluationWorld.HR) : mode.equals("DOWN")
+                    ? routerDown(WaviEvaluationWorld.HR) : routedChat(WaviEvaluationWorld.HR, mode, ACV_ROUTES);
+            stubScopes(hr);
+            assertThat(askTurn(hr, "Show Ravi's submitted timesheets.").text()).as(mode).contains("Ravi Teja");
+            Conversation employee = mode.equals("LOW") ? abstaining(WaviEvaluationWorld.EMPLOYEE)
+                    : routedChat(WaviEvaluationWorld.EMPLOYEE, mode.equals("DOWN") ? "HIGH" : mode, ACV_ROUTES);
+            assertThat(askTurn(employee, "Show Ravi's submitted timesheets.").text()).as(mode)
+                    .isEqualTo("I can only look up your own Waypoint records, not another person's.");
+        }
+    }
+
+    @Test
+    void postSelection_aRouterChoosingPendingWorkForADecidedStatusIsCaughtAfterSelectionAndNeverReportedAsAnswered() {
+        // Questions that pass the pre-routing check (no cross-kind period, no time of day), so the router's choice of
+        // get_my_pending_work reaches the post-selection completeness check itself.
+        for (WaviEvaluationWorld.Person person : ACV_ROLES) {
+            for (String question : List.of("Anything rejected?", "Which ones were rejected?", "Were any approved?")) {
+                Map<String, String> routes = Map.of(question.toLowerCase(java.util.Locale.ROOT).replace("?", ""),
+                        "get_my_pending_work|{}");
+                Conversation chat = routedChat(person, "HIGH", routes);
+                stubRcc(chat);
+                Turned turned = askTurn(chat, question);
+                String as = person.role() + " " + question;
+                String status = question.contains("approved") ? "approved" : "rejected";
+                // The router's decision reached the post-selection check (ROUTER stage, the pending tool chosen) ...
+                assertThat(turned.stage()).as(as).isEqualTo(MyHrChatService.RouteStage.ROUTER);
+                assertThat(turned.tools()).as(as).anyMatch(tool -> tool.startsWith("get_my_pending_work"));
+                // ... and its pending result is not the answer: the status mismatch is said.
+                assertThat(turned.text()).as(as).isEqualTo("You asked about " + status + " items, but that would only show "
+                        + "what is still waiting for review, so I haven't shown it. Ask about one kind, for example \"Show "
+                        + status + " timesheets covering this month\".");
+                assertThat(turned.text()).as(as).doesNotContain("Waiting for you", "Needs your action", "to review;");
+                // Not ANSWERED: the stored dialogue state for this turn is not the pending tool, so no follow-up can
+                // continue the pending overview as if it had answered the question.
+                assertThat(storedTool(chat)).as(as).isNotEqualTo(WaviTools.GET_MY_PENDING_WORK);
+            }
+        }
+        // A question the pending tool DOES answer is still accepted through the same check.
+        Conversation admin = routedChat(WaviEvaluationWorld.ADMIN, "HIGH", Map.of("anything waiting", "get_my_pending_work|{}"));
+        stubRcc(admin);
+        assertThat(askTurn(admin, "Is anything waiting?").text()).startsWith("Waiting for you (in your organization):");
+        // Control for the "not ANSWERED" check above: an answer that WAS accepted is stored as this turn's tool.
+        assertThat(storedTool(admin)).isEqualTo(WaviTools.GET_MY_PENDING_WORK);
+    }
+
+    /** The tool stored as the last answer's dialogue state (null when none was stored). */
+    private static String storedTool(Conversation chat) {
+        String provenance = chat.history.get(chat.history.size() - 1).provenance();
+        if (provenance == null) return null;
+        return chat.world.service.dialogueStore().find(chat.actor, chat.session, provenance.split("\\.")[2],
+                WaviEvaluationWorld.NOW).map(WaviDialogueStore.State::tool).orElse(null);
+    }
+
+    @Test
+    void clarification_asksOnlyForWhatTheQuestionDidNotSayAndKeepsWhatItDid() {
+        for (WaviEvaluationWorld.Person person : ACV_ROLES) {
+            String role = person.role().name();
+            // Reached through the existing unresolvedFallback (router abstaining, no route answers): PROVIDER_PATH stage,
+            // no tool, nothing retrieved.
+            Turned statusOnly = askTurn(abstaining(person), "Which rejected requests are there?");
+            Turned statusAndPeriod = askTurn(abstaining(person), "Which requests were approved last week?");
+            Turned periodOnly = askTurn(abstaining(person), "Which requests are there for last week?");
+            Turned neither = askTurn(abstaining(person), "Which requests are there?");
+            for (Turned turned : List.of(statusOnly, statusAndPeriod, periodOnly, neither)) {
+                assertThat(turned.stage()).as(role).isEqualTo(MyHrChatService.RouteStage.PROVIDER_PATH);
+                assertThat(turned.text()).as(role).startsWith("I couldn't work out exactly which")
+                        .contains("I haven't looked anything up");
+                assertThat(turned.tools()).as(role).isEmpty();
+                assertThat(turned.retrieved()).as(role).isFalse();
+            }
+            // Status stated: kept, and only whose is asked - never the status or the period again.
+            assertThat(statusOnly.text()).as(role).contains("which rejected requests you mean", "ask again with whose requests,")
+                    .doesNotContain("the status", "status or period");
+            // Status and period stated: both kept, neither asked.
+            assertThat(statusAndPeriod.text()).as(role).contains("which approved requests for last week you mean",
+                    "ask again with whose requests,").doesNotContain("the status", "period,", "status or period");
+            // Period stated: kept; only whose and the status are missing.
+            assertThat(periodOnly.text()).as(role).contains("which requests for last week you mean",
+                    "with whose requests and the status,").doesNotContain("status or period");
+            // Nothing stated: whose, and the status or period.
+            assertThat(neither.text()).as(role).contains("with whose requests and the status or period");
+            // The example keeps the stated status, by role.
+            assertThat(statusOnly.text()).as(role).contains(person == WaviEvaluationWorld.EMPLOYEE
+                    ? "\"Which of my requests are rejected?\"" : person == WaviEvaluationWorld.HR
+                    ? "\"Which of my direct reports have rejected requests?\""
+                    : "\"Which employees in my organization have rejected requests?\"");
+        }
+        // An unsupported capability is a limitation, not a clarification: a period on rejected requests of every kind.
+        assertThat(askTurn(abstaining(WaviEvaluationWorld.ADMIN), "Show all rejected requests this month.").text())
+                .startsWith("I can't list rejected requests of every kind in chat").doesNotContain("Please ask again");
+    }
+
+    // === One status reader, one pre-execution status rule ==========================================================
+
+    /** Asks with this router confidence ("LOW" abstains, "DOWN" fails), recording each tool outcome and whether it ran. */
+    private static Conversation statusChat(WaviEvaluationWorld.Person person, String mode, Map<String, String> routes) {
+        Conversation chat = mode.equals("LOW") ? abstaining(person) : mode.equals("DOWN") ? routerDown(person)
+                : routedChat(person, mode, routes);
+        stubRcc(chat);
+        return chat;
+    }
+
+    private record Ran(Answer answer, List<String> outcomes) { }
+
+    private static Ran askRecording(Conversation chat, String question) {
+        List<String> outcomes = new ArrayList<>();
+        chat.world.service.toolLayer().observe(outcome -> outcomes.add(outcome.tool() + ":" + outcome.executed()));
+        Mockito.clearInvocations(chat.world.timesheets, chat.world.profileChanges, chat.world.documents);
+        return new Ran(chat.ask(question), outcomes);
+    }
+
+    private static void noRecordsRead(Conversation chat, String as) {
+        assertThat(Mockito.mockingDetails(chat.world.timesheets).getInvocations()).as(as + " timesheets").isEmpty();
+        assertThat(Mockito.mockingDetails(chat.world.profileChanges).getInvocations()).as(as + " profile changes").isEmpty();
+        assertThat(Mockito.mockingDetails(chat.world.documents).getInvocations()).as(as + " documents").isEmpty();
+    }
+
+    @Test
+    void theSharedStatusReaderKeepsEveryWordingAndTellsAStatusFromACommand() {
+        for (String rejected : List.of("show rejected timesheets", "which were returned", "anything sent back this month",
+                "kicked back timesheets", "timesheets that need corrections", "which ones need a redo",
+                "which requests did they reject last month")) {
+            assertThat(WaviContinuation.timesheetStatusFilter(rejected)).as(rejected).isEqualTo("REJECTED");
+            assertThat(WaviQuestionFrame.of(rejected).selection()).as(rejected).isEqualTo(WaviQuestionFrame.Selection.REJECTED);
+        }
+        // Commands to act, not a status: never read as REJECTED.
+        for (String command : List.of("reject Sam's timesheet", "please reject this request", "how do I reject a timesheet")) {
+            assertThat(WaviContinuation.timesheetStatusFilter(command)).as(command).isNotEqualTo("REJECTED");
+            assertThat(WaviQuestionFrame.of(command).selection()).as(command).isNotEqualTo(WaviQuestionFrame.Selection.REJECTED);
+        }
+        assertThat(WaviQuestionFrame.of("show approved timesheets").selection()).isEqualTo(WaviQuestionFrame.Selection.APPROVED);
+        // An approval WORKFLOW question is not a request for approved records.
+        assertThat(WaviQuestionFrame.of("what needs my approval").selection()).isNotEqualTo(WaviQuestionFrame.Selection.APPROVED);
+        assertThat(WaviRouterPolicyGate.statusNotApplied(WaviTools.GET_MY_PENDING_WORK, "What needs my approval?")).isNull();
+        assertThat(WaviRouterPolicyGate.statusNotApplied(WaviTools.GET_MY_PENDING_WORK, "Anything sent back?")).isNotNull();
+        assertThat(WaviRouterPolicyGate.statusNotApplied(WaviTools.GET_TEAM_TIMESHEETS, "Anything sent back?")).isNull();
+    }
+
+    @Test
+    void anIncompatiblePendingOnlyDecisionIsRefusedBeforeTheToolRunsAtEveryConfidence() {
+        for (WaviEvaluationWorld.Person person : ACV_ROLES) {
+            for (String mode : List.of("HIGH", "MEDIUM")) {
+                for (String question : List.of("Anything rejected?", "Were any approved?", "Anything sent back?")) {
+                    String status = question.contains("approved") ? "approved" : "rejected";
+                    Conversation chat = statusChat(person, mode, Map.of(question.toLowerCase(java.util.Locale.ROOT)
+                            .replace("?", ""), "get_my_pending_work|{}"));
+                    Ran ran = askRecording(chat, question);
+                    String as = person.role() + " " + mode + " " + question;
+                    // The router's choice reached the gate and was refused there: the tool never executed ...
+                    assertThat(ran.answer().stage()).as(as).isEqualTo(MyHrChatService.RouteStage.ROUTER);
+                    assertThat(ran.outcomes()).as(as).containsExactly("get_my_pending_work:false");
+                    // ... no record was read ...
+                    noRecordsRead(chat, as);
+                    // ... the limitation names the status, and nothing pending is shown or remembered as the answer.
+                    assertThat(ran.answer().text()).as(as).startsWith("You asked about " + status + " items")
+                            .doesNotContain("Waiting for you", "Needs your action");
+                    assertThat(storedTool(chat)).as(as).isNotEqualTo(WaviTools.GET_MY_PENDING_WORK);
+                }
+            }
+            // LOW confidence: the decision is never acted on, so the pending tool never runs either.
+            Conversation low = statusChat(person, "LOW", Map.of());
+            Ran ran = askRecording(low, "Anything rejected?");
+            assertThat(ran.outcomes()).as(person.role() + " LOW").noneMatch(outcome -> outcome.equals("get_my_pending_work:true"));
+            assertThat(ran.answer().text()).as(person.role() + " LOW").doesNotContain("Waiting for you");
+        }
+    }
+
+    @Test
+    void aGenuinePendingQuestionStillRunsThePendingTool() {
+        for (WaviEvaluationWorld.Person person : ACV_ROLES) {
+            for (String mode : List.of("HIGH", "MEDIUM")) {
+                Conversation chat = statusChat(person, mode, Map.of("anything waiting", "get_my_pending_work|{}",
+                        "needs my approval", "get_my_pending_work|{}"));
+                Ran waiting = askRecording(chat, "Is anything waiting?");
+                assertThat(waiting.outcomes()).as(person.role() + " " + mode).contains("get_my_pending_work:true");
+                assertThat(waiting.answer().text()).as(person.role() + " " + mode).doesNotContain("You asked about");
+                Ran approval = askRecording(statusChat(person, mode, Map.of("needs my approval", "get_my_pending_work|{}")),
+                        "What needs my approval?");
+                assertThat(approval.answer().text()).as(person.role() + " " + mode).doesNotContain("You asked about");
+            }
+        }
+        assertThat(askRecording(statusChat(WaviEvaluationWorld.ADMIN, "HIGH", Map.of()), "What needs my approval?")
+                .answer().text()).startsWith("Waiting for you (in your organization):");
+    }
+
+    @Test
+    void sentBackAndDidTheyRejectWithAPeriodKeepTheStatusForEveryRoleAndRouterState() {
+        for (WaviEvaluationWorld.Person person : ACV_ROLES) {
+            for (String mode : ACV_MODES) {
+                for (String[] asked : List.of(new String[]{"Show requests sent back this month.", "rejected this month"},
+                        new String[]{"Which requests did they reject last month?", "rejected last month"})) {
+                    Conversation chat = statusChat(person, mode, ACV_ROUTES);
+                    Ran ran = askRecording(chat, asked[0]);
+                    String as = person.role() + " " + mode + " " + asked[0];
+                    assertThat(ran.answer().text()).as(as).contains(asked[1])
+                            .doesNotContain("status or period", "the status", "Waiting for you", "I don't see any");
+                    assertThat(ran.outcomes()).as(as).isEmpty();
+                    noRecordsRead(chat, as);
+                    assertThat(ran.answer().text()).as(as).startsWith(person == WaviEvaluationWorld.EMPLOYEE
+                            ? "I can't filter your requests by the date they were rejected"
+                            : "I can't list rejected requests of every kind in chat");
+                }
+            }
+        }
+    }
+
+    @Test
+    void aFollowUpChangingPendingToRejectedIsRefusedBeforeExecutionAndAStatedStatusAndPeriodSurviveRouterFailure() {
+        for (WaviEvaluationWorld.Person person : ACV_ROLES) {
+            for (String mode : List.of("HIGH", "MEDIUM")) {
+                Conversation chat = statusChat(person, mode, Map.of("needs my approval", "get_my_pending_work|{}",
+                        "were any rejected", "get_my_pending_work|{}"));
+                chat.ask("What needs my approval?");
+                Ran ran = askRecording(chat, "Were any rejected?");
+                String as = person.role() + " " + mode;
+                assertThat(ran.outcomes()).as(as).containsExactly("get_my_pending_work:false");
+                noRecordsRead(chat, as);
+                assertThat(ran.answer().text()).as(as).startsWith("You asked about rejected items");
+            }
+        }
+        // Router down, explicit status and period: the organization's APPROVED timesheets covering last week (RC-B),
+        // never the pending queue; an Employee's own approved timesheets.
+        assertThat(askRecording(statusChat(WaviEvaluationWorld.ADMIN, "DOWN", Map.of()), "Show approved timesheets last week.")
+                .answer().text()).startsWith("I don't see any approved timesheets for your organization covering last week")
+                .doesNotContain("Waiting for you");
+        assertThat(askRecording(statusChat(WaviEvaluationWorld.EMPLOYEE, "DOWN", Map.of()), "Show approved timesheets last week.")
+                .answer().text()).startsWith("Your approved timesheets covering last week (1):");
     }
 }

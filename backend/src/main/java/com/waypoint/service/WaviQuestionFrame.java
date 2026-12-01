@@ -250,8 +250,12 @@ record WaviQuestionFrame(AnswerType answer, Set<Concept> concepts, Scope scope, 
             return tokens.stream().anyMatch(token -> token.startsWith("submi") || SUBMISSION_VERBS.contains(token))
                     ? Selection.LATEST_SUBMITTED : Selection.LATEST;
         }
-        if (tokens.contains("approved")) return Selection.APPROVED;
-        if (tokens.contains("rejected") || tokens.contains("returned")) return Selection.REJECTED;
+        // A decided status is read by the one shared status reader (WaviContinuation.timesheetStatusFilter), so the
+        // frame, follow-up handling, the router gate and answer checks agree: "sent back", "corrections", "redo" and
+        // "did they reject" are rejections; "approved or not" asks about approval rather than selecting approved.
+        String decided = WaviContinuation.timesheetStatusFilter(String.join(" ", tokens));
+        if (WaviTools.TimesheetStatusFilter.APPROVED.name().equals(decided)) return Selection.APPROVED;
+        if (WaviTools.TimesheetStatusFilter.REJECTED.name().equals(decided)) return Selection.REJECTED;
         // "open" is a status only as an adjective ("which requests are open"), never the imperative "open the page".
         int open = tokens.indexOf("open");
         boolean openAdjective = open > 0 && !Set.of("to", "please", "you", "can", "and").contains(tokens.get(open - 1));
