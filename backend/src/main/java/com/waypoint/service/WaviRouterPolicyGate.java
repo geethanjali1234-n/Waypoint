@@ -86,7 +86,16 @@ final class WaviRouterPolicyGate {
      * names no decided status and is unaffected. Null when the tool can answer the status asked (or none is asked).
      */
     static WaviToolResult statusNotApplied(String tool, String message) {
-        if (tool == null || message == null || !QUEUE_TOOLS.contains(tool)) return null;
+        if (tool == null || message == null) return null;
+        // Account statuses: a people question whose status is uncertain ("not active", "in active" - Inactive or
+        // Blocked?) is answered only by a people tool, which applies the shared account-status filter; any other
+        // tool would answer a different question, so which status is meant is asked instead.
+        if (!PEOPLE_TOOLS.contains(tool) && !WaviContinuation.namesPerson(message)
+                && MyHrChatService.peopleFilterOf(message).uncertain()
+                && WaviQuestionFrame.of(message).concepts().stream().allMatch(concept -> concept == WaviQuestionFrame.Concept.PEOPLE)) {
+            return WaviToolResult.clarify(MyHrChatService.PEOPLE_STATUS_QUESTION);
+        }
+        if (!QUEUE_TOOLS.contains(tool)) return null;
         WaviQuestionFrame.Selection asked = WaviQuestionFrame.of(message).selection();
         if (asked != WaviQuestionFrame.Selection.REJECTED && asked != WaviQuestionFrame.Selection.APPROVED
                 && asked != WaviQuestionFrame.Selection.COMPLETED) return null;
