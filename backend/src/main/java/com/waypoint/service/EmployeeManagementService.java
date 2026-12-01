@@ -139,6 +139,16 @@ public class EmployeeManagementService {
      * Whether the authenticated user is the only Company Admin account in their own organization. The organization's
      * recorded admin name and phone describe that account only when no other admin could be meant.
      */
+    /**
+     * When the Waypoint account of an HR or Employee user in the caller's scope was created - Company Admin: their own
+     * organization; HR: their direct reports - read-only. Accounts are created ACTIVE, so with no later status change
+     * this is also when the account became active. Null when no creation time is recorded.
+     */
+    public LocalDateTime accountCreatedAt(String actorUserId, String employeeUserId) {
+        AuthenticatedMyHrUser actor = requireManager(actorUserId);
+        return assertCanManage(actor, employeeUserId).getCreatedAt();
+    }
+
     public boolean isSoleCompanyAdmin(String actorUserId) {
         AuthenticatedMyHrUser actor = authenticatedUserService.require(actorUserId, SELF_SERVICE_ROLES, false);
         if (actor.role() != UserRole.COMPANY_ADMIN) return false;

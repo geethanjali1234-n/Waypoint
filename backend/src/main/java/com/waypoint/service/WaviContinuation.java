@@ -337,7 +337,7 @@ final class WaviContinuation {
             "users", "user", "accounts", "account", "in", "of", "on", "organization", "organisation", "org", "company",
             "how", "many", "do", "does", "we", "i", "have", "has", "there", "what", "please", "a", "an", "total", "number",
             "count", "entire", "whole", "can", "you", "tell", "about", "work", "works", "working", "here", "currently",
-            "now", "active", "colleagues", "coworkers", "workers", "headcount", "us", "and", "r", "u");
+            "now", "active", "inactive", "blocked", "colleagues", "coworkers", "workers", "headcount", "us", "and", "r", "u");
 
     /**
      * A people question with nothing but its scope: "who are my employees?", "how many people do we have?". A question
@@ -631,6 +631,20 @@ final class WaviContinuation {
         if (after < 0 || after >= message.length() || !Character.isWhitespace(message.charAt(after))) return message;
         String rest = message.substring(after).strip();
         return rest.isEmpty() ? message : rest;
+    }
+
+    /**
+     * The question is about account status CHANGES - activation, deactivation, reactivation, or what changed in an
+     * account - rather than the current status or the account's creation.
+     */
+    static boolean mentionsAccountChange(String normalized) {
+        if (normalized == null) return false;
+        List<String> tokens = List.of(normalized.toLowerCase(Locale.ROOT).split("[^a-z]+"));
+        boolean account = tokens.contains("account") || tokens.contains("accounts");
+        return tokens.stream().anyMatch(token -> token.equals("activated") || token.equals("deactivated")
+                || token.equals("reactivated") || token.startsWith("activation") || token.startsWith("deactivation")
+                || token.startsWith("reactivation"))
+                || (account && (tokens.contains("history") || tokens.contains("changed") || tokens.contains("changes")));
     }
 
     /** A submission is what the question is about ("submitted", "sent", "missing"), not a review ("approved"). */
@@ -966,9 +980,15 @@ final class WaviContinuation {
                     || (tokens.get(index).equals("number") && tokens.get(index + 1).equals("of"))
                     || (tokens.get(index).equals("count") && tokens.get(index + 1).equals("of"));
             if (!lead) continue;
-            for (int look = index + 2; look < Math.min(tokens.size(), index + 5); look++) {
-                if (PEOPLE_WORDS.contains(tokens.get(look)) || tokens.get(look).equals("hr")) return true;
-                if (workArea(tokens.get(look)) != null) return false;
+            // Up to three words after "how many", not counting account statuses ("how many active and inactive employees").
+            int counted = 0;
+            for (int look = index + 2; look < tokens.size() && counted < 3; look++) {
+                String token = tokens.get(look);
+                if (PEOPLE_WORDS.contains(token) || token.equals("hr")) return true;
+                if (workArea(token) != null) return false;
+                boolean status = token.equals("and") || java.util.Arrays.stream(com.waypoint.enums.AccountStatus.values())
+                        .anyMatch(value -> value.name().equalsIgnoreCase(token));
+                if (!status) counted++;
             }
         }
         return false;
