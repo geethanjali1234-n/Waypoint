@@ -142,7 +142,10 @@ class PayrollReadinessServiceTest {
 
         assertThat(row(response, "ready").readinessState()).isEqualTo(PayrollReadinessState.READY);
         assertThat(row(response, "missing").readinessState()).isEqualTo(PayrollReadinessState.MISSING_TIMESHEET);
-        assertThat(row(response, "draft").readinessState()).isEqualTo(PayrollReadinessState.INCOMPLETE_TIMESHEET);
+        // Drafts only, with no submitted or approved dated coverage: drafts are excluded from payroll, so the month is
+        // still missing a timesheet (PayrollReadinessService.decideReadiness).
+        assertThat(row(response, "draft").readinessState()).isEqualTo(PayrollReadinessState.MISSING_TIMESHEET);
+        assertThat(row(response, "draft").reason()).contains("saved as drafts");
         assertThat(row(response, "submitted").readinessState()).isEqualTo(PayrollReadinessState.AWAITING_APPROVAL);
         assertThat(row(response, "submitted").responsibility()).isEqualTo(PayrollReadinessResponsibility.HR_ADMIN_FOLLOW_UP);
         assertThat(row(response, "rejected").readinessState()).isEqualTo(PayrollReadinessState.CORRECTION_REQUIRED);
