@@ -279,7 +279,8 @@ record WaviQuestionFrame(AnswerType answer, Set<Concept> concepts, Scope scope, 
         if (concepts.contains(Concept.ORGANIZATION) || tokens.contains("across") || tokens.contains("everyone")) {
             return Scope.ORGANIZATION;
         }
-        if (tokens.stream().anyMatch(FIRST_PERSON::contains)) return Scope.SELF;
+        // The shared first-person reader: "show me all employees ..." is not the user's own records.
+        if (WaviContinuation.hasFirstPerson(String.join(" ", tokens))) return Scope.SELF;
         return Scope.UNSPECIFIED;
     }
 

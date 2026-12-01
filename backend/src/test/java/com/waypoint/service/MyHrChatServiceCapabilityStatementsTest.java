@@ -74,7 +74,7 @@ class MyHrChatServiceCapabilityStatementsTest {
                 for (String question : List.of("What can you help me with?", "what can you do", "Hey Wavi, what can you do?",
                         "How can you help me?", "Who are you?", "help")) {
                     assertThat(service.chat(actor, question, List.of()).message()).as(question)
-                            .startsWith("I'm Wavi, Waypoint's assistant.")
+                            .startsWith("I'm Wavy, Waypoint's assistant.")
                             .contains("employee ID", "job title", "reporting manager", "profile summary",
                                     "Explain Waypoint workflows for your role",
                                     // RAG is off in shared-readonly, so policy answers are not offered
@@ -138,7 +138,7 @@ class MyHrChatServiceCapabilityStatementsTest {
     void theSharedPromptDescribesTheVerifiedLookupsInsteadOfDenyingThem() {
         assertThat(MyHrAssistantPrompt.UNGROUNDED_SYSTEM_PROMPT)
                 .startsWith(MyHrAssistantPrompt.CAPABILITIES)
-                .contains("You are Wavi, the assistant built into Waypoint. Waypoint is a workforce and HR application",
+                .contains("You are Wavy, the assistant built into Waypoint. Waypoint is a workforce and HR application",
                         // Hours are a supported lookup (2026-11-17), so a model must never say it can't see them.
                         "employee ID, job title, reporting manager, a profile summary, their latest timesheet status "
                                 + "and when they last submitted a timesheet, the hours recorded on their own timesheets "

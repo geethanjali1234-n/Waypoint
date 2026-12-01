@@ -219,7 +219,7 @@ class MyHrKnowledgeGroundingTest {
                 ChunkAccessLevel.COMPANY_WIDE, "Leave text.")), EMPLOYEE_LEVELS);
 
         MyHrKnowledgeGrounding.GroundedAnswer echoed = MyHrKnowledgeGrounding.finish(found,
-                "You are Wavi, the assistant built into Waypoint. Employees may carry leave forward [S1].");
+                "You are Wavy, the assistant built into Waypoint. Employees may carry leave forward [S1].");
 
         assertThat(echoed.message()).isEqualTo(MyHrKnowledgeGrounding.UNVERIFIED_ANSWER);
         assertThat(echoed.status()).isEqualTo(MyHrKnowledgeStatus.UNVERIFIED);
@@ -230,7 +230,7 @@ class MyHrKnowledgeGroundingTest {
     void removesOnlyTheKnownScopeIntroductionBeforeValidatingTheCitedPolicyAnswer() {
         Grounding found = prepare(retrieved(chunk("leave", "Leave Policy", "leave.pdf", 0,
                 ChunkAccessLevel.COMPANY_WIDE, "Employees may carry forward five days.")), EMPLOYEE_LEVELS);
-        String introduction = "I'm Wavi, Waypoint's HR and employee-support assistant, so I can only help with "
+        String introduction = "I'm Wavy, Waypoint's HR and employee-support assistant, so I can only help with "
                 + "Waypoint and company topics: timesheets, payroll, your profile, document requests, onboarding, "
                 + "company policies, and your work on the company. Is there something work-related I can help you with?";
         String citedAnswer = "Employees may carry forward five days. [1]";
@@ -238,7 +238,7 @@ class MyHrKnowledgeGroundingTest {
         MyHrKnowledgeGrounding.GroundedAnswer normalized = MyHrKnowledgeGrounding.finish(found,
                 introduction + "\n\n" + "Employees may carry forward five days. [S1]");
 
-        assertThat(normalized.message()).isEqualTo(citedAnswer).doesNotContain("I'm Wavi", "work-related");
+        assertThat(normalized.message()).isEqualTo(citedAnswer).doesNotContain("I'm Wavy", "work-related");
         assertThat(normalized.status()).isEqualTo(MyHrKnowledgeStatus.GROUNDED);
         assertThat(normalized.cited()).extracting(Source::number).containsExactly(1);
     }

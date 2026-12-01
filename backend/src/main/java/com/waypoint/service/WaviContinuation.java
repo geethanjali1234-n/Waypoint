@@ -526,13 +526,21 @@ final class WaviContinuation {
 
     // --- Whose records a question is about (grammar only; never who a person is) -----------------------------------
 
-    private static final List<String> FIRST_PERSON = List.of("my", "i", "me", "mine", "i've", "i'm");
+    private static final List<String> FIRST_PERSON = List.of("my", "i", "me", "mine", "myself", "i've", "i'm");
 
-    /** Whether the message names the user as owner or subject ("my", "I", "me", "mine"). */
+    /** Verbs whose object "me" only receives the answer ("show me", "give me", "tell me"): not whose records. */
+    private static final List<String> ADDRESSEE_VERBS = List.of("show", "give", "tell", "list", "send", "get", "find");
+
+    /**
+     * Whether the message names the user as owner or subject ("my", "I", "me", "mine"). The one first-person reader:
+     * the question frame's scope uses it too. "Show me all employees ..." is not about the user's own records.
+     */
     static boolean hasFirstPerson(String normalized) {
         if (normalized == null) return false;
-        for (String token : normalized.toLowerCase(Locale.ROOT).replace('’', '\'').split("[^a-z']+")) {
-            if (FIRST_PERSON.contains(token)) return true;
+        String[] tokens = normalized.toLowerCase(Locale.ROOT).replace('’', '\'').split("[^a-z']+");
+        for (int index = 0; index < tokens.length; index++) {
+            if (tokens[index].equals("me") && index > 0 && ADDRESSEE_VERBS.contains(tokens[index - 1])) continue;
+            if (FIRST_PERSON.contains(tokens[index])) return true;
         }
         return false;
     }
@@ -603,6 +611,32 @@ final class WaviContinuation {
         boolean aboutPeople = asksForPeople(normalized)
                 || (tokens.contains("which") && tokens.stream().anyMatch(PEOPLE_WORDS::contains));
         if (!aboutPeople) return false;
+        return mentionsSubmission(normalized);
+    }
+
+    /**
+     * The message without a list marker typed before it ("1. ", "2) ", "- ", "* ", "• "), read character by character.
+     * Anything else - including a number that is part of the question ("2 weeks ago") - is returned unchanged.
+     */
+    static String withoutListMarker(String message) {
+        if (message == null) return null;
+        int start = 0;
+        while (start < message.length() && Character.isWhitespace(message.charAt(start))) start++;
+        int index = start;
+        while (index < message.length() && index - start < 3 && Character.isDigit(message.charAt(index))) index++;
+        boolean numbered = index > start && index < message.length()
+                && (message.charAt(index) == '.' || message.charAt(index) == ')');
+        boolean bullet = index == start && start < message.length() && "-*•".indexOf(message.charAt(start)) >= 0;
+        int after = numbered ? index + 1 : bullet ? start + 1 : -1;
+        if (after < 0 || after >= message.length() || !Character.isWhitespace(message.charAt(after))) return message;
+        String rest = message.substring(after).strip();
+        return rest.isEmpty() ? message : rest;
+    }
+
+    /** A submission is what the question is about ("submitted", "sent", "missing"), not a review ("approved"). */
+    static boolean mentionsSubmission(String normalized) {
+        if (normalized == null) return false;
+        List<String> tokens = List.of(normalized.toLowerCase(Locale.ROOT).replace('’', '\'').split("[^a-z']+"));
         return tokens.stream().anyMatch(SUBMISSION_VERBS::contains)
                 && tokens.stream().noneMatch(token -> REVIEW_VERB_STEMS.stream().anyMatch(token::startsWith));
     }

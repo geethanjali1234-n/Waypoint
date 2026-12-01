@@ -248,7 +248,7 @@ class MyHrKnowledgeCitedAnswerTest {
         Grounding grounding = grounding(QUESTION, List.of(), EMPLOYEE, allChunks());
 
         for (String echo : List.of("<employee_question>\n" + QUESTION + "\n</employee_question>\nYou can carry 5 days.",
-                "You are Wavi, the assistant built into Waypoint. You can carry 5 days.",
+                "You are Wavy, the assistant built into Waypoint. You can carry 5 days.",
                 "Company policy rules: you can carry 5 days.")) {
             GroundedAnswer answer = MyHrKnowledgeGrounding.finishCited(grounding,
                     List.of(segment(echo, citation(LEAVE_CARRY, 0, null, null))));
@@ -259,7 +259,7 @@ class MyHrKnowledgeCitedAnswerTest {
     @Test
     void theKnownScopeIntroductionIsRemovedBeforeTheCitedAnswer() {
         Grounding grounding = grounding(QUESTION, List.of(), EMPLOYEE, allChunks());
-        String introduction = "I'm Wavi, Waypoint's HR and employee-support assistant, so I can only help with Waypoint and "
+        String introduction = "I'm Wavy, Waypoint's HR and employee-support assistant, so I can only help with Waypoint and "
                 + "company topics: timesheets, payroll, your profile. Is there something work-related I can help you with?\n\n";
 
         GroundedAnswer answer = MyHrKnowledgeGrounding.finishCited(grounding, List.of(
