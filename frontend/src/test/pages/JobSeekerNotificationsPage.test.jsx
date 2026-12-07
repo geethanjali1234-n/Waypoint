@@ -24,4 +24,21 @@ describe('JobSeekerNotificationsPage', () => {
     expect(screen.getByText('Updates on your applications and event registrations.')).toBeInTheDocument();
     expect(screen.getByText('No notifications yet')).toBeInTheDocument();
   });
+
+  it('shows the date and time a notification was created', async () => {
+    notificationApi.listNotifications.mockResolvedValue({ data: { data: [{
+      id: 'notification-1',
+      title: 'Application update',
+      createdAt: '2026-12-07T14:35:00',
+      read: true,
+    }] } });
+
+    render(
+      <MemoryRouter>
+        <JobSeekerNotificationsPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('12-07-2026, 2:35 PM')).toBeInTheDocument();
+  });
 });

@@ -2,14 +2,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useOutletContext } from 'react-router-dom';
 import { PageHeader, Card, Loader, EmptyState, ValidationMessage, Button } from '../components';
 import notificationApi from '../api/notificationApi';
+import { formatDateTime } from '../utils/dateFormat';
 import './JobSeekerNotificationsPage.css';
-
-function formatTimestamp(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-}
 
 export default function JobSeekerNotificationsPage() {
   const navigate = useNavigate();
@@ -118,9 +112,9 @@ export default function JobSeekerNotificationsPage() {
               <Card className={notification.read ? '' : 'wp-job-seeker-notifications__card--unread'}>
                 <p className="wp-job-seeker-notifications__title">{notification.title}</p>
                 <p className="wp-job-seeker-notifications__message">{notification.message}</p>
-                {formatTimestamp(notification.createdAt) && (
+                {formatDateTime(notification.createdAt) && (
                   <p className="wp-job-seeker-notifications__timestamp">
-                    {formatTimestamp(notification.createdAt)}
+                    {formatDateTime(notification.createdAt)}
                   </p>
                 )}
               </Card>

@@ -7,26 +7,12 @@ import StrokeIcon from '../../components/global/StrokeIcon';
 import { clearMyHrAuthentication, getMyHrSession } from '../../auth/myHrSession';
 import myHrNotificationApi from '../../api/myHrNotificationApi';
 import myHrEmployeeApi from '../../api/myHrEmployeeApi';
-import { formatDateOnly } from '../../utils/dateFormat';
+import { formatDateTime } from '../../utils/dateFormat';
 import WaypointChatbot from '../../components/chatbot/WaypointChatbot';
 import './MyHrShell.css';
 import MyHrNavigation from './components/MyHrNavigation';
 import MyHrMobileDrawer from './components/MyHrMobileDrawer';
 import './myHrLaptop.css';
-
-function formatNotificationTimestamp(value) {
-  if (!value) return 'Just now';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Recently';
-  const now = new Date();
-  const diffMs = now - date;
-  const diffMinutes = Math.floor(diffMs / 60000);
-  if (diffMinutes < 1) return 'Just now';
-  if (diffMinutes < 60) return `${diffMinutes}m ago`;
-  const diffHours = Math.floor(diffMinutes / 60);
-  if (diffHours < 24) return `${diffHours}h ago`;
-  return formatDateOnly(date);
-}
 
 function initials(value) {
   return (value || 'My HR').split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
@@ -109,7 +95,7 @@ export default function MyHrShell({ children, fullWidth = false }) {
           ...item,
           title: item.title,
           subtitle: item.message || item.subtitle,
-          timestamp: formatNotificationTimestamp(item.createdAt),
+          timestamp: formatDateTime(item.createdAt) || 'Just now',
           read: item.read ?? false,
         })));
       } catch (error) {

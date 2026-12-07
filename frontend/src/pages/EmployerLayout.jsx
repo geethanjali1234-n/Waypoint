@@ -13,14 +13,8 @@ import WorkspaceFrame from '../components/layout/WorkspaceFrame';
 import WorkspaceSidebar from '../components/navigation/WorkspaceSidebar';
 import StrokeIcon from '../components/global/StrokeIcon';
 import { employerNavigation, navigationActions } from '../components/navigation/workspaceNavigation';
+import { formatDateTime } from '../utils/dateFormat';
 import './EmployerLayout.css';
-
-function formatNotificationTimestamp(value) {
-  if (!value) return undefined;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return undefined;
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
 
 function getInitials(companyName) {
   if (!companyName) {
@@ -111,7 +105,7 @@ export default function EmployerLayout() {
             id: notification.id,
             title: notification.title,
             subtitle: notification.message,
-            timestamp: formatNotificationTimestamp(notification.createdAt),
+            timestamp: formatDateTime(notification.createdAt),
             read: notification.read,
             actionUrl: notification.actionUrl,
           }))
