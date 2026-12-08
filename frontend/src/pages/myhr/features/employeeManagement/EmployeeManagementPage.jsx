@@ -13,6 +13,7 @@ import { isMobileDevice } from '../../../../utils/deviceDetection';
 import useIsMobileViewport from '../documentRequests/useIsMobileViewport';
 import { downloadReportExcel, downloadReportPdf } from '../reports/reportExport';
 import './employeeManagement.css';
+import { isInternationalPhone } from '../../../../utils/internationalPhone';
 
 const COLUMNS = [
   { key: 'employeeId', header: 'Employee ID' },
@@ -102,7 +103,7 @@ function accountErrors(form, actorRole) {
   const personName = /^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+)*$/u;
   if (form.firstName.trim() && !personName.test(form.firstName.trim())) errors.firstName = 'Enter a valid first name';
   if (form.lastName.trim() && !personName.test(form.lastName.trim())) errors.lastName = 'Enter a valid last name';
-  if (form.phoneNumber && !/^\+1\d{10}$/.test(form.phoneNumber)) errors.phoneNumber = 'Enter a valid 10-digit phone number';
+  if (form.phoneNumber && !isInternationalPhone(form.phoneNumber)) errors.phoneNumber = 'Enter a phone number for the selected country';
   if (form.zipCode.trim() && !/^\d{5}$/.test(form.zipCode.trim())) errors.zipCode = 'Enter a valid 5-digit ZIP code';
   const targetRole = actorRole === 'HR' ? 'EMPLOYEE' : form.accountRole;
   if (actorRole === 'COMPANY_ADMIN' && !form.accountRole) errors.accountRole = 'Role is required';
@@ -750,7 +751,7 @@ export default function EmployeeManagementPage({ role }) {
         {role === 'COMPANY_ADMIN' ? <Dropdown name="accountRole" label="Role" value={form.accountRole} onChange={setField('accountRole')} options={ROLE_OPTIONS} placeholder="Select Role" error={errors.accountRole} required /> : <TextInput name="accountRole" label="Role" value="Employee" disabled />}
         <div className="myhr-feature__form-grid"><TextInput name="firstName" label="First Name" value={form.firstName} onChange={setField('firstName')} error={errors.firstName} maxLength={100} required /><TextInput name="lastName" label="Last Name" value={form.lastName} onChange={setField('lastName')} error={errors.lastName} maxLength={100} required /></div>
         <EmailInput name="personalEmail" label="Personal Email" value={form.personalEmail} onChange={setField('personalEmail')} error={errors.personalEmail} required />
-        <div className="myhr-feature__form-grid"><PhoneInput name="phoneNumber" label="Phone Number" value={form.phoneNumber} onChange={setField('phoneNumber')} error={errors.phoneNumber} required /><TextInput name="designation" label="Designation" value={form.designation} onChange={setField('designation')} error={errors.designation} placeholder="e.g. Software Engineer" maxLength={120} required /></div>
+        <div className="myhr-feature__form-grid"><PhoneInput international name="phoneNumber" label="Phone Number" value={form.phoneNumber} onChange={setField('phoneNumber')} error={errors.phoneNumber} required /><TextInput name="designation" label="Designation" value={form.designation} onChange={setField('designation')} error={errors.designation} placeholder="e.g. Software Engineer" maxLength={120} required /></div>
         <div className="myhr-feature__form-grid"><Dropdown name="employmentType" label="Employment Type" value={form.employmentType} onChange={setField('employmentType')} options={EMPLOYMENT_TYPES} error={errors.employmentType} required /><TextInput name="startDate" label="Start Date" type="date" value={form.startDate} onChange={setField('startDate')} error={errors.startDate} required /></div>
         <div className="employee-management__address-autocomplete">
           <TextInput name="streetAddress" label="Street Address" value={form.streetAddress} onChange={setField('streetAddress')} error={errors.streetAddress} required />

@@ -203,7 +203,7 @@ export default function OrganizationSettingsPage() {
             <TextInput name="organizationName" label="Organization Name" required value={form.organizationName} onChange={set('organizationName')} />
             <TextInput name="organizationCode" label="Organization Code" value={persisted.organizationCode || ''} disabled hint="Cannot be changed" />
             <EmailInput name="organizationEmail" label="Organization Email" required value={form.organizationEmail} onChange={set('organizationEmail')} />
-            <PhoneInput name="phoneNumber" label="Phone Number" value={form.phoneNumber} onChange={set('phoneNumber')} />
+            <PhoneInput international name="phoneNumber" label="Phone Number" countryLabel="Company calling code" value={form.phoneNumber} onChange={set('phoneNumber')} />
             <TextInput name="streetAddress" label="Street Address" value={form.streetAddress} onChange={set('streetAddress')} />
             <TextInput name="city" label="City" value={form.city} onChange={set('city')} />
             <TextInput name="state" label="State" value={form.state} onChange={set('state')} />
@@ -217,7 +217,7 @@ export default function OrganizationSettingsPage() {
             <TextInput name="adminName" label="Admin Name" value={form.adminName} onChange={set('adminName')} maxLength={160}
               hint="Signs experience, relieving and salary verification letters." />
             <EmailInput name="adminEmail" label="Admin Email" value={form.adminEmail} onChange={set('adminEmail')} />
-            <PhoneInput name="adminPhoneNumber" label="Admin Contact Number" value={form.adminPhoneNumber} onChange={set('adminPhoneNumber')}
+            <PhoneInput international name="adminPhoneNumber" label="Admin Contact Number" countryLabel="Admin calling code" value={form.adminPhoneNumber} onChange={set('adminPhoneNumber')}
               hint="Shown as the signatory's mobile on generated letters." />
           </div>
           </div>

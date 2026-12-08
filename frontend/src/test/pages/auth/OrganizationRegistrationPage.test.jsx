@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import OrganizationRegistrationPage from '../../../pages/auth/OrganizationRegistrationPage';
@@ -31,7 +31,7 @@ describe('OrganizationRegistrationPage', () => {
     expect(authApi.startOrganizationRegistration).toHaveBeenCalledWith(expect.objectContaining({
       organizationEmail: 'contact@acme.example', adminEmail: 'admin@acme.example',
       industry: 'Healthcare', einNumber: '12-3456789', eVerifyNumber: '1533740', payrollPeriod: 'MONTHLY',
-      adminName: 'Jane Admin', adminPhoneNumber: '5550101', description: '',
+      phoneNumber: '+442079460958', adminName: 'Jane Admin', adminPhoneNumber: '+919876543210', description: '',
     }));
     const submitted = authApi.startOrganizationRegistration.mock.calls[0][0];
     expect(submitted).not.toHaveProperty('adminLoginId');
@@ -68,7 +68,7 @@ describe('OrganizationRegistrationPage', () => {
     const user = userEvent.setup();
     render(<MemoryRouter><OrganizationRegistrationPage /></MemoryRouter>);
 
-    const ein = screen.getByLabelText('EIN number');
+    const ein = screen.getByRole('textbox', { name: 'EIN number' });
     await user.type(ein, '12ab345678999');
 
     expect(ein).toHaveValue('12-3456789');
@@ -78,7 +78,7 @@ describe('OrganizationRegistrationPage', () => {
     const user = userEvent.setup();
     render(<MemoryRouter><OrganizationRegistrationPage /></MemoryRouter>);
 
-    const eVerify = screen.getByLabelText('E-Verify number');
+    const eVerify = screen.getByRole('textbox', { name: 'E-Verify number' });
     await user.type(eVerify, '12ab3456789');
 
     expect(eVerify).toHaveValue('1234567');
@@ -125,19 +125,22 @@ describe('OrganizationRegistrationPage', () => {
 });
 
 async function fillRequiredForm(user) {
-  await user.type(screen.getByLabelText(/Organization name/), 'Acme Health');
-  await user.type(screen.getByLabelText(/Company contact email/), 'contact@acme.example');
-  await user.type(screen.getByLabelText(/Company phone/), '5550100');
-  await user.type(screen.getByLabelText(/Street address/), '100 Main St');
-  await user.type(screen.getByLabelText(/^City/), 'Chicago');
-  await user.type(screen.getByLabelText(/^State/), 'Illinois');
-  await user.type(screen.getByLabelText(/ZIP code/), '60601');
+  const set = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  set(/Organization name/, 'Acme Health');
+  set(/Company contact email/, 'contact@acme.example');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Company calling code' }), 'GB');
+  set(/Company phone/, '02079460958');
+  set(/Street address/, '100 Main St');
+  set(/^City/, 'Chicago');
+  set(/^State/, 'Illinois');
+  set(/ZIP code/, '60601');
   await user.selectOptions(screen.getByLabelText(/Company size/), 'MEDIUM');
-  await user.type(screen.getByLabelText(/^Industry/), 'Healthcare');
-  await user.type(screen.getByLabelText(/EIN number/), '12-3456789');
-  await user.type(screen.getByLabelText(/E-Verify number/), '1533740');
+  set(/^Industry/, 'Healthcare');
+  set(/EIN number/, '12-3456789');
+  set(/E-Verify number/, '1533740');
   await user.selectOptions(screen.getByLabelText(/Payroll period/), 'MONTHLY');
-  await user.type(screen.getByLabelText(/Admin name/), 'Jane Admin');
-  await user.type(screen.getByLabelText(/Admin login email/), 'admin@acme.example');
-  await user.type(screen.getByLabelText(/Admin contact number/), '5550101');
+  set(/Admin name/, 'Jane Admin');
+  set(/Admin login email/, 'admin@acme.example');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Admin calling code' }), 'IN');
+  set(/Admin contact number/, '9876543210');
 }

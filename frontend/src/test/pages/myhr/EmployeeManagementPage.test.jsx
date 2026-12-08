@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import EmployeeManagementPage from '../../../pages/myhr/features/employeeManagement/EmployeeManagementPage';
@@ -23,18 +23,19 @@ async function openAccountForm(user) {
   return screen.getByRole('dialog', { name: 'Create Account' });
 }
 
-async function fillRequiredProfile(user, dialog) {
-  await user.type(within(dialog).getByLabelText(/First Name/), ' John ');
-  await user.type(within(dialog).getByLabelText(/Last Name/), ' Smith ');
-  await user.type(within(dialog).getByLabelText(/Personal Email/), ' JOHN@EXAMPLE.COM ');
-  await user.type(within(dialog).getByLabelText(/Phone Number/), '312-555-0100');
-  await user.type(within(dialog).getByLabelText(/Designation/), ' Software Engineer ');
+async function fillRequiredProfile(user, dialog, phoneNumber = '312-555-0100') {
+  const set = (label, value) => fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+  set(/First Name/, ' John ');
+  set(/Last Name/, ' Smith ');
+  set(/Personal Email/, ' JOHN@EXAMPLE.COM ');
+  set(/Phone Number/, phoneNumber);
+  set(/Designation/, ' Software Engineer ');
   await user.selectOptions(within(dialog).getByLabelText(/Employment Type/), 'FULL_TIME');
-  await user.type(within(dialog).getByLabelText(/Start Date/), '2026-09-08');
-  await user.type(within(dialog).getByLabelText(/Street Address/), ' 1 Main Street ');
-  await user.type(within(dialog).getByLabelText(/^City/), ' Austin ');
-  await user.type(within(dialog).getByLabelText(/^State/), ' Texas ');
-  await user.type(within(dialog).getByLabelText(/ZIP Code/), ' 78701 ');
+  set(/Start Date/, '2026-09-08');
+  set(/Street Address/, ' 1 Main Street ');
+  set(/^City/, ' Austin ');
+  set(/^State/, ' Texas ');
+  set(/ZIP Code/, ' 78701 ');
 }
 
 async function continueAndCreate(user) {
@@ -133,7 +134,7 @@ describe('EmployeeManagementPage account creation', () => {
     expect(await within(dialog).findByText('Reporting Manager is required')).toBeInTheDocument();
   });
 
-  it('creates Employee with the selected reporting HR userId', async () => {
+  it('creates Employee with an overseas phone and the selected reporting HR userId', async () => {
     const user = userEvent.setup();
     myHrAccountApi.createEmployeeAccount.mockResolvedValue({ data: { data: {
       loginId: 'TD011', role: 'EMPLOYEE', temporaryPassword: 'Temporary9!',
@@ -141,12 +142,14 @@ describe('EmployeeManagementPage account creation', () => {
     renderPage('COMPANY_ADMIN');
     const dialog = await openAccountForm(user);
     await user.selectOptions(within(dialog).getByLabelText(/Role/), 'EMPLOYEE');
-    await fillRequiredProfile(user, dialog);
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Country calling code' }), 'IN');
+    await fillRequiredProfile(user, dialog, '9876543210');
     await user.selectOptions(await within(dialog).findByLabelText(/Reporting Manager/), 'hr-sarah');
     await continueAndCreate(user);
 
     expect(myHrAccountApi.createEmployeeAccount).toHaveBeenCalledWith(
-      expect.not.objectContaining({ workEmail: expect.anything() }), 'hr-sarah');
+      expect.objectContaining({ phoneNumber: '+919876543210' }), 'hr-sarah');
+    expect(myHrAccountApi.createEmployeeAccount.mock.calls[0][0]).not.toHaveProperty('workEmail');
   });
 
   it('fixes HR account creation to Employee and permits self or another returned HR manager', async () => {

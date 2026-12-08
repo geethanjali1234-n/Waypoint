@@ -16,7 +16,7 @@ public class EmployeeProfileFields {
     @NotBlank @Size(max = 100) @Pattern(regexp = "^[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+)*$", message = "Last name may contain letters and spaces only") private String lastName;
     @NotBlank @Email @Size(max = 254) private String personalEmail;
     @Email private String workEmail;
-    @NotBlank @Pattern(regexp = "^\\+1[0-9]{10}$", message = "Enter a valid 10-digit phone number") private String phoneNumber;
+    @NotBlank @Pattern(regexp = "^\\+[1-9][0-9]{6,14}$", message = "Enter a phone number with an international calling code") private String phoneNumber;
     @NotBlank @Size(max = 120) private String designation;
     @NotNull private EmploymentType employmentType;
     @NotNull private LocalDate startDate;

@@ -1,14 +1,12 @@
 import FormLabel from './FormLabel';
 import ValidationMessage from './ValidationMessage';
+import InternationalPhoneInput from './InternationalPhoneInput';
 import './fieldShared.css';
 import './PhoneInput.css';
 
 /**
- * PhoneInput - US phone number field with a fixed, non-editable '+1' country
- * code prefix. The user only ever types the remaining 10 digits; non-digit
- * characters are stripped as they type and input is capped at 10 digits.
- * The value passed to `onChange` (and thus the form's field value) is always
- * either '' or the full '+1XXXXXXXXXX' string, ready to submit as-is.
+ * PhoneInput defaults to the legacy US field. International mode uses a
+ * country picker and sends the country calling code with the phone number.
  *
  * @param {Object} props
  * @param {string} props.name - Field name, also used to derive the input id.
@@ -22,6 +20,7 @@ import './PhoneInput.css';
  * @param {string} [props.error] - Error message.
  * @param {string} [props.hint] - Helper text shown when there is no error.
  * @param {string} [props.className=''] - Additional class names on the wrapper.
+ * @param {boolean} [props.international=false] - Enables the country calling code picker.
  *
  * @example
  * <PhoneInput label="Phone number" name="phoneNumber" value={phoneNumber} onChange={handleChange} required />
@@ -31,14 +30,21 @@ export default function PhoneInput({
   label,
   value = '',
   onChange,
-  placeholder = '(555) 123-4567',
+  placeholder,
   required = false,
   disabled = false,
   showCountryCode = true,
   error,
   hint,
   className = '',
+  international = false,
+  countryLabel,
 }) {
+  if (international) {
+    return <InternationalPhoneInput {...{
+      name, label, value, onChange, placeholder, required, disabled, error, hint, className, countryLabel,
+    }} />;
+  }
   const rawValue = String(value || '');
   const rawDigits = rawValue.startsWith('+1')
     ? rawValue.slice(2).replace(/\D/g, '')
@@ -91,7 +97,7 @@ export default function PhoneInput({
           autoComplete="tel-national"
           value={displayValue}
           onChange={handleChange}
-          placeholder={placeholder}
+          placeholder={placeholder ?? '(555) 123-4567'}
           required={required}
           disabled={disabled}
           maxLength={14}

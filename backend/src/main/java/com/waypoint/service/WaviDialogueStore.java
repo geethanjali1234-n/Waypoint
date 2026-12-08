@@ -67,7 +67,7 @@ class WaviDialogueStore {
     private long nextRevision;
     private final Map<String, Entry> states = new LinkedHashMap<>(256, 0.75f, true) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<String, WaviDialogueStore.Entry> eldest) {
             return size() > MAX_CONVERSATIONS;
         }
     };

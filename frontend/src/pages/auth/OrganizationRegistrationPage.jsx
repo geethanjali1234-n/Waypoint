@@ -4,8 +4,9 @@ import { Controller, useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
-  Button, Dropdown, EmailInput, ImageUpload, PageHeader, TextArea, TextInput, ValidationMessage,
+  Button, Dropdown, EmailInput, ImageUpload, PageHeader, PhoneInput, TextArea, TextInput, ValidationMessage,
 } from '../../components';
+import { isInternationalPhone } from '../../utils/internationalPhone';
 import authApi from '../../api/authApi';
 import AuthLayout from './components/AuthLayout';
 import AuthSidePanel from './components/AuthSidePanel';
@@ -27,7 +28,8 @@ const PAYROLL_PERIOD_OPTIONS = [
 const schema = z.object({
   organizationName: z.string().trim().min(1, 'Organization name is required'),
   organizationEmail: z.string().trim().email('Enter a valid company contact email'),
-  phoneNumber: z.string().trim().min(1, 'Phone number is required'),
+  phoneNumber: z.string().trim().min(1, 'Phone number is required')
+    .refine((value) => !value || isInternationalPhone(value), 'Enter a company phone number for the selected country'),
   state: z.string().trim().min(1, 'State is required'),
   city: z.string().trim().min(1, 'City is required'),
   streetAddress: z.string().trim().min(1, 'Street address is required'),
@@ -41,7 +43,8 @@ const schema = z.object({
   payrollPeriod: z.enum(PAYROLL_PERIOD_OPTIONS.map((option) => option.value), { message: 'Payroll period is required' }),
   adminName: z.string().trim().min(1, 'Admin name is required'),
   adminEmail: z.string().trim().email('Enter a valid Admin email'),
-  adminPhoneNumber: z.string().trim().min(1, 'Admin contact number is required'),
+  adminPhoneNumber: z.string().trim().min(1, 'Admin contact number is required')
+    .refine((value) => !value || isInternationalPhone(value), 'Enter an admin phone number for the selected country'),
 });
 
 const defaults = {
@@ -154,7 +157,7 @@ export default function OrganizationRegistrationPage() {
           {logoError && <ValidationMessage message={logoError} variant="error" />}
           <Field control={control} errors={errors} name="organizationName" label="Organization name" />
           <EmailField control={control} errors={errors} name="organizationEmail" label="Company contact email" />
-          <Field control={control} errors={errors} name="phoneNumber" label="Company phone" />
+          <PhoneField control={control} errors={errors} name="phoneNumber" label="Company phone" countryLabel="Company calling code" />
           <Field control={control} errors={errors} name="streetAddress" label="Street address" />
           <div className="wp-organization-registration__row">
             <Field control={control} errors={errors} name="city" label="City" />
@@ -179,7 +182,7 @@ export default function OrganizationRegistrationPage() {
           <Field control={control} errors={errors} name="adminName" label="Admin name" />
           <div className="wp-organization-registration__pair">
             <EmailField control={control} errors={errors} name="adminEmail" label="Admin login email" />
-            <Field control={control} errors={errors} name="adminPhoneNumber" label="Admin contact number" />
+            <PhoneField control={control} errors={errors} name="adminPhoneNumber" label="Admin contact number" countryLabel="Admin calling code" />
           </div>
           <Button type="submit" variant="primary" fullWidth loading={isSubmitting}>Send verification code</Button>
         </form>
@@ -197,6 +200,12 @@ function Field({ control, errors, name, label, required = true }) {
 function EmailField({ control, errors, name, label }) {
   return <Controller name={name} control={control} render={({ field }) =>
     <EmailInput {...field} label={label} error={errors[name]?.message} required />} />;
+}
+
+function PhoneField({ control, errors, name, label, countryLabel }) {
+  return <Controller name={name} control={control} render={({ field }) =>
+    <PhoneInput {...field} international label={label} countryLabel={countryLabel}
+      error={errors[name]?.message} required />} />;
 }
 
 function EinField({ control, errors }) {

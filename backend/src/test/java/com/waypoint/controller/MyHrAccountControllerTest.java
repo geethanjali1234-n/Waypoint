@@ -28,7 +28,7 @@ class MyHrAccountControllerTest {
     @MockitoBean JwtService jwtService;
 
     @Test
-    void createsHrThroughProtectedBackendEndpoint() throws Exception {
+    void createsHrWithAnInternationalPhoneThroughProtectedBackendEndpoint() throws Exception {
         when(currentUserResolver.resolveUserId(any())).thenReturn("admin-1");
         when(accountService.createHr(any(), any())).thenReturn(new CreatedAccountResult(
                 "hr-1", "profile-1", "LOGIN-001", "EMP-001", "hr@tardus.test", UserRole.HR,
@@ -39,7 +39,7 @@ class MyHrAccountControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"profile":{"firstName":"HR","lastName":"User",
-                                "personalEmail":"hr@tardus.test","phoneNumber":"+15551234567",
+                                "personalEmail":"hr@tardus.test","phoneNumber":"+442079460958",
                                 "designation":"HR Manager","employmentType":"FULL_TIME",
                                 "startDate":"2026-09-01","streetAddress":"1 Main Street",
                                 "city":"Austin","state":"Texas","zipCode":"78701"}}
