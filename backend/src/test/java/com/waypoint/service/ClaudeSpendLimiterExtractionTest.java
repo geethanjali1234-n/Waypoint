@@ -167,7 +167,7 @@ class ClaudeSpendLimiterExtractionTest {
         Path file = ledger(dir);
         String url = stub();
         // The default extraction model and its 4096-token allowance cannot fit a $0.05 cap even before any input.
-        assertThat(extract(extraction(url, "claude-sonnet-5", new ClaudeSpendLimiter(0.05, file, null)))).isEmpty();
+        assertThat(extract(extraction(url, "claude-opus-5-5", new ClaudeSpendLimiter(0.05, file, null)))).isEmpty();
         assertThat(hits.get()).isZero();
         assertThat(total(file)).isZero();
         assertThat(extract(extraction(url, HAIKU, new ClaudeSpendLimiter(0.05, file, null)))).isPresent();

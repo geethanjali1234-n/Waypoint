@@ -256,6 +256,27 @@ class MyHrChatControllerTest {
     }
 
     @Test
+    void aPaidRequestLimitIsA429WithRetryAfterAndNoUserData() throws Exception {
+        givenAuthenticatedEmployee();
+        for (com.waypoint.service.ClaudeUsageGuard.Limit limit : com.waypoint.service.ClaudeUsageGuard.Limit.values()) {
+            org.mockito.Mockito.reset(chatService);
+            when(chatService.chat(eq(employee), eq("Synthetic private question"), isNull(), eq(SESSION)))
+                    .thenThrow(new com.waypoint.service.ClaudeUsageGuard.UsageLimitException(limit, 120));
+
+            mockMvc.perform(post("/api/myhr/chat").header("Authorization", "Bearer token")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"message\":\"Synthetic private question\"}"))
+                    .andExpect(status().isTooManyRequests())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                            .string("Retry-After", "120"))
+                    .andExpect(jsonPath("$.success").value(false))
+                    .andExpect(jsonPath("$.message")
+                            .value("Wavy has reached its AI request limit for now. Please wait and try again."))
+                    .andExpect(jsonPath("$.data").doesNotExist());
+        }
+    }
+
+    @Test
     void claudeUnavailableOrIncompleteIsA503WithAFriendlyMessageAndSafeLogs() throws Exception {
         givenAuthenticatedEmployee();
         Logger logger = (Logger) LoggerFactory.getLogger("com.waypoint.exception.GlobalExceptionHandler");

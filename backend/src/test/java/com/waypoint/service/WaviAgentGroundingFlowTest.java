@@ -72,7 +72,7 @@ class WaviAgentGroundingFlowTest {
     }
 
     private static WaviAgentLoop loop(ClaudeChatClient.ToolConversation model) {
-        return new WaviAgentLoop(model, ALLOW, DEFAULTS, Clock.systemUTC());
+        return new WaviAgentLoop(CompliantModel.cite(model), ALLOW, DEFAULTS, Clock.systemUTC());
     }
 
     private static String ask(WaviEvaluationWorld world, String question) {
@@ -106,24 +106,26 @@ class WaviAgentGroundingFlowTest {
         var world = world(WaviEvaluationWorld.HR, loop);
         String answer = ask(world, "how big is my backlog?");
         assertThat(answer).isEqualTo("You have 3 submitted timesheets awaiting your review.");
-        // The first attempt is recorded with exactly what was unsupported; the correction named it and allowed no tools.
+        // The first attempt is recorded with exactly what was unsupported, and the correction named it.
+        // Intentional (Astra plan, Step 2): with a normal round left, the correction may read again (tools allowed).
         assertThat(rejected).hasSize(1);
         assertThat(rejected.getFirst().text()).isEqualTo("You have 7 timesheets waiting.");
         assertThat(rejected.getFirst().problems()).extracting(WaviAnswerVerifier.Problem::toString).containsExactly("NUMBER:7");
         assertThat(model.calls).hasValue(3);
-        assertThat(model.toolsAllowed.getLast()).isFalse();
+        assertThat(model.toolsAllowed.getLast()).isTrue();
         assertThat(model.requests.getLast().toString()).contains("the figure 7").contains("You have 7 timesheets waiting.");
     }
 
     @Test
-    void ifTheCorrectionStillFailsTheUserGetsTheVerifiedToolResultsNeverTheUnsupportedText() {
+    void ifTheCorrectionStillFailsTheUserIsToldHonestlyNeverTheUnsupportedText() {
         Script model = new Script(call -> call == 1
                 ? use(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "COUNT"))
                 : say("You have 7 timesheets waiting, 9 of them urgent."));
         var loop = loop(model);
         var world = world(WaviEvaluationWorld.HR, loop);
         String answer = ask(world, "how big is my backlog?");
-        assertThat(answer).isEqualTo("You have 3 submitted timesheets awaiting your review.");
+        // One answering system: no Java-written text replaces the model's answer; the user is told no verified answer exists.
+        assertThat(answer).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
         // A bounded loop: the tool round, the answer, ONE correction. No further model call.
         assertThat(model.calls).hasValue(3);
         assertThat(answer).doesNotContain("7", "9", "unavailable", "understand");
@@ -136,11 +138,13 @@ class WaviAgentGroundingFlowTest {
         String answer = ask(world, "tell me something about the team");
         assertThat(answer).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
         assertThat(answer).doesNotContain("unavailable", "temporarily");
+        // Bounded: the answer, ONE correction (nothing it states was read in this turn), then the honest reply.
         assertThat(model.calls).hasValue(2);
+        assertThat(String.valueOf(model.requests.get(1).getLast().get("content"))).startsWith("Your answer was not accepted.");
     }
 
     @Test
-    void aProviderFailureDuringTheCorrectionStillEndsInTheVerifiedResults() {
+    void aProviderFailureDuringTheCorrectionNeverShowsTheUnsupportedText() {
         AtomicInteger calls = new AtomicInteger();
         ClaudeChatClient.ToolConversation flaky = (system, messages, tools, allow, max) -> {
             return switch (calls.incrementAndGet()) {
@@ -150,7 +154,7 @@ class WaviAgentGroundingFlowTest {
             };
         };
         var world = world(WaviEvaluationWorld.HR, loop(flaky));
-        assertThat(ask(world, "backlog size?")).isEqualTo("You have 3 submitted timesheets awaiting your review.");
+        assertThat(ask(world, "backlog size?")).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY).doesNotContain("7");
     }
 
     @Test
@@ -167,39 +171,44 @@ class WaviAgentGroundingFlowTest {
         history.add(new MyHrChatHistoryMessage("assistant", first.message(), first.historyProvenance().assistant()));
         world.service.chat(world.actor, "and who are they?", history, StampedHistory.SESSION);
         // The tool that ran in the failed-to-verify turn is still the verified dialogue state of the next one.
-        assertThat(model.systems.getLast()).contains("previous verified answer").contains(WaviTools.GET_REVIEW_QUEUE);
+        assertThat(model.systems.getLast()).contains("previous turn used the tool").contains(WaviTools.GET_REVIEW_QUEUE);
     }
 
-    // --- Withheld results keep the model's explanation -----------------------------------------------------------------------
+    // --- Identifiers are filled in by Waypoint; withheld results keep the model's explanation -------------------------------
 
     @Test
-    void aWithheldResultIsPlacedInTheModelsOwnExplanationAndTheDataNeverLeaves() {
+    void anIdentifierIsWrittenIntoTheModelsOwnSentenceAndTheValueNeverLeaves() {
         Script model = new Script(call -> call == 1
                 ? use(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "EMPLOYEE_ID"))
-                : say("Here is the number you asked for: [[L1]]. Keep it handy when you contact HR."));
+                : say("Your employee ID is [[V1]]. Keep it handy when you contact HR."));
         var world = world(WaviEvaluationWorld.EMPLOYEE, loop(model));
         String answer = ask(world, "what number identifies me at work?");
-        // The deterministic reply is its own block, not spliced into the model's sentence; the model's explanation is kept.
-        assertThat(answer).isEqualTo("Here is the number you asked for:\n\nYour employee ID is WPT-1001.\n\nKeep it handy when you contact HR.");
-        assertThat(model.requests.toString() + model.systems).doesNotContain("WPT-1001");
+        // The model wrote the sentence; Waypoint filled in the value, which the model never saw.
+        assertThat(answer).isEqualTo("Your employee ID is WPT-1001. Keep it handy when you contact HR.");
+        assertThat(model.requests.toString() + model.systems).doesNotContain("WPT-1001").contains("[[V1]]");
     }
 
     @Test
     void aWithheldResultTheModelForgotToPlaceStillReachesTheUser() {
         Script model = new Script(call -> call == 1
-                ? use(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "EMPLOYEE_ID"))
+                ? use(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "LOGIN_ID"))
                 : say("Sure, one moment."));
         var world = world(WaviEvaluationWorld.EMPLOYEE, loop(model));
-        assertThat(ask(world, "what number identifies me at work?")).startsWith("Sure, one moment.").contains("WPT-1001");
+        // Login IDs are never sent: the model got a placeholder, and the result follows its text.
+        assertThat(ask(world, "what is my login?"))
+                .isEqualTo("Sure, one moment.\n\nYour login ID is not available in your profile.");
+        assertThat(model.requests.toString()).contains("[[L1]]").doesNotContain("login ID is not available");
     }
 
     @Test
     void aPlaceholderTheServerNeverIssuedIsRejected() {
-        Script model = new Script(call -> call == 1
-                ? use(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "JOB_TITLE"))
-                : say("Your title is [[L7]]."));
-        var world = world(WaviEvaluationWorld.EMPLOYEE, loop(model));
-        assertThat(ask(world, "what is my title?")).contains("Senior Data Analyst").doesNotContain("[[L7]]");
+        for (String forged : List.of("[[L7]]", "[[V7]]")) {
+            Script model = new Script(call -> call == 1
+                    ? use(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "JOB_TITLE"))
+                    : say("Your title is " + forged + "."));
+            var world = world(WaviEvaluationWorld.EMPLOYEE, loop(model));
+            assertThat(ask(world, "what is my title?")).as(forged).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+        }
     }
 
     // --- Person handles end to end -----------------------------------------------------------------------------------------------
@@ -233,7 +242,7 @@ class WaviAgentGroundingFlowTest {
         loop.observeRejections(rejected::add);
         var world = world(WaviEvaluationWorld.HR, loop);
         String answer = ask(world, "who is waiting on me?");
-        assertThat(answer).startsWith("3 timesheets from 2 people are waiting for your review:");
+        assertThat(answer).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
         assertThat(rejected).isNotEmpty();
         assertThat(rejected.getFirst().problems()).extracting(WaviAnswerVerifier.Problem::token).contains("[P9]");
     }
@@ -271,9 +280,10 @@ class WaviAgentGroundingFlowTest {
         // The scope is read when the run starts (names hidden) and again when names are swapped back: by then Ravi has gone.
         WaviAgentLoop.Outcome outcome = run(world, loop, "who is waiting on me?", () -> reads.incrementAndGet() == 1
                 ? people(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.COLLEAGUE) : people(WaviEvaluationWorld.EMPLOYEE));
-        assertThat(outcome.kind()).isEqualTo(Kind.FALLBACK);
+        assertThat(outcome.kind()).isEqualTo(Kind.UNVERIFIED);
         assertThat(outcome.reason()).contains("UNRESOLVED_HANDLE");
         assertThat(outcome.modelText()).isNull();
+        assertThat(outcome.text()).doesNotContain("Ravi");
     }
 
     @Test
@@ -281,6 +291,8 @@ class WaviAgentGroundingFlowTest {
         Script model = new Script(call -> switch (call) {
             case 1 -> use(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "LIST"));
             case 2 -> say("[P1] and [P2] are waiting.");
+            // Intentional (Astra plan, Step 2): history is context, not evidence, so the follow-up reads again.
+            case 3 -> use(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "LIST"));
             default -> say("Of those, [P2] sent the most.");
         });
         var world = world(WaviEvaluationWorld.HR, loop(model));
@@ -291,7 +303,8 @@ class WaviAgentGroundingFlowTest {
         String second = world.service.chat(world.actor, "of those, who sent the most?", history, StampedHistory.SESSION).message();
         assertThat(second).isEqualTo("Of those, Ravi Teja sent the most.");
         assertThat(model.requests.getLast().toString()).doesNotContain("Asha", "Ravi");
-        assertThat(model.systems.getLast()).contains("Previous exchange").contains("[P1] and [P2] are waiting.");
+        // Intentional (Astra plan, Step 3): the earlier exchange is replayed as the model's own handle-version messages.
+        assertThat(model.requests.getLast().toString()).contains("who is waiting on me?").contains("[P1] and [P2] are waiting.");
     }
 
     // --- Multilingual verification through the service ----------------------------------------------------------------------------
@@ -308,7 +321,7 @@ class WaviAgentGroundingFlowTest {
             Script bad = new Script(call -> call == 1
                     ? use(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "COUNT")) : say(pair[1]));
             assertThat(ask(world(WaviEvaluationWorld.HR, loop(bad)), "how many?")).as(pair[1])
-                    .isEqualTo("You have 3 submitted timesheets awaiting your review.");
+                    .isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
         }
     }
 

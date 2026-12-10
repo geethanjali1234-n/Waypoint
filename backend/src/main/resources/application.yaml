@@ -96,6 +96,19 @@ waypoint:
         # Output-token limit per chat reply; model thinking counts toward it. A reply that reaches it is cut
         # off and is never shown (the Ollama fallback answers instead).
         max-tokens: ${CLAUDE_API_MAX_TOKENS:4096}
+      usage:
+        # Request limits on paid Claude calls, checked before anything is sent (ClaudeUsageGuard); each must be >= 1.
+        # per-user-per-hour: general and policy answers and timesheet document reading, per user.
+        # per-organization-per-hour: every paid Claude path (also the agent and semantic routing), per organization.
+        # max-concurrent: general and policy answers in flight at once on this instance.
+        # A refused chat request gets HTTP 429 with Retry-After; a refused document reading keeps the local result.
+        # All three are counted in memory by each backend instance: they reset on restart or redeploy, and N
+        # instances admit up to N times these numbers.
+        # These are request counts, not dollars: the cumulative dollar cap is waypoint.myhr.agent.spend-cap-usd
+        # (default 0 = NO cap; a cap needs waypoint.myhr.agent.spend-ledger-file or every paid request is refused).
+        per-user-per-hour: ${MYHR_AI_PER_USER_PER_HOUR:60}
+        per-organization-per-hour: ${MYHR_AI_PER_ORGANIZATION_PER_HOUR:600}
+        max-concurrent: ${MYHR_AI_MAX_CONCURRENT:8}
       ollama:
         base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
         model: ${OLLAMA_MODEL:llama3.1:8b}

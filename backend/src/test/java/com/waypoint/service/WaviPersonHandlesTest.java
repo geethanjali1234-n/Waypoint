@@ -26,6 +26,17 @@ class WaviPersonHandlesTest {
     }
 
     @Test
+    void identicalNamesNeverResolveSilentlyToTheFirstPerson() {
+        Person first = new Person("one", "Alex Jordan");
+        Person second = new Person("two", "Alex Jordan");
+        var handles = handles("hr", "same-name", first, second);
+        String result = handles.hide("Alex Jordan: 5 hours; Alex Jordan: 9 hours");
+        assertThat(result).doesNotContain("Alex Jordan", "[P1]", "[P2]")
+                .contains("[person with an ambiguous name]");
+        assertThat(handles.hideMessage("show Alex Jordan's hours")).contains("ambiguous name");
+    }
+
+    @Test
     void fullNamesBecomeStableHandlesAndNothingElseChanges() {
         var handles = handles("hr", "s1", ASHA, RAVI, PRIYA);
         String hidden = handles.hide("Asha Rao: 1 timesheet; Ravi Teja: 2 timesheets; manager Priya Nair.");
@@ -86,11 +97,12 @@ class WaviPersonHandlesTest {
     }
 
     @Test
-    void aNameSeenOnlyAsTextRevealsFromWhatTheSessionAlreadySaw() {
+    void aNameSeenOnlyAsTextRequiresCurrentVisibility() {
         var handles = handles("emp", "s1", PRIYA);
         String hidden = handles.hide("Your manager is Priya Nair.");
         assertThat(hidden).isEqualTo("Your manager is [P1].");
-        assertThat(handles.reveal(hidden, List.of()).text()).isEqualTo("Your manager is Priya Nair.");
+        assertThat(handles.reveal(hidden, List.of(PRIYA)).text()).isEqualTo("Your manager is Priya Nair.");
+        assertThat(handles.reveal(hidden, List.of()).unresolved()).containsExactly("P1");
     }
 
     @Test
@@ -101,6 +113,29 @@ class WaviPersonHandlesTest {
         var later = handles("hr", "s1", ASHA);
         assertThat(later.hide("Earlier you saw Ravi Teja.")).isEqualTo("Earlier you saw [P1].");
         assertThat(later.knownNames()).contains("ravi teja");
+    }
+
+    @Test
+    void aggregateHistoryIsNotReplayedAfterPeopleScopeChanges() {
+        var table = new WaviPersonHandles.Table();
+        var original = WaviPersonHandles.Table.scopeKeys(List.of(ASHA, RAVI), com.waypoint.enums.UserRole.HR);
+        table.rememberExchange("How many?", "Two", "How many?", "Two", original);
+        assertThat(table.exchangeFor("How many?", "Two",
+                WaviPersonHandles.Table.scopeKeys(List.of(RAVI, ASHA), com.waypoint.enums.UserRole.HR))).isNotNull();
+        assertThat(table.exchangeFor("How many?", "Two",
+                WaviPersonHandles.Table.scopeKeys(List.of(ASHA), com.waypoint.enums.UserRole.HR))).isNull();
+        assertThat(table.exchangeFor("How many?", "Two",
+                WaviPersonHandles.Table.scopeKeys(List.of(ASHA, RAVI), com.waypoint.enums.UserRole.EMPLOYEE))).isNull();
+        assertThat(table.exchangeFor("How many?", "Two", null)).isNull();
+    }
+
+    @Test
+    void replayScopeDistinguishesOrganizationsEvenForTheSamePeopleAndRole() {
+        var table = new WaviPersonHandles.Table();
+        var original = WaviPersonHandles.Table.scopeKeys(List.of(ASHA), com.waypoint.enums.UserRole.HR, "organization-a");
+        table.rememberExchange("How many?", "One", "How many?", "One", original);
+        assertThat(table.exchangeFor("How many?", "One",
+                WaviPersonHandles.Table.scopeKeys(List.of(ASHA), com.waypoint.enums.UserRole.HR, "organization-b"))).isNull();
     }
 
     @Test

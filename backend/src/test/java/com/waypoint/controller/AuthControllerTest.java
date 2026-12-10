@@ -148,7 +148,7 @@ class AuthControllerTest {
                                 {"organizationName":"Acme Health","organizationEmail":"contact@acme.example",
                                  "phoneNumber":"555-0100","state":"IL","city":"Chicago",
                                  "streetAddress":"100 Main St","zipCode":"60601","organizationSize":"MEDIUM",
-                                 "industry":"Healthcare","einNumber":"12-3456789","eVerifyNumber":"EV-1001",
+                                 "industry":"Healthcare","einNumber":"12-3456789","eVerifyNumber":"1001",
                                  "payrollPeriod":"MONTHLY","adminName":"Jane Admin",
                                  "adminEmail":"admin@acme.example","adminPhoneNumber":"555-0101"}
                                 """))
@@ -171,7 +171,7 @@ class AuthControllerTest {
                                 {"organizationName":"Acme Health","organizationEmail":"contact@acme.example",
                                  "phoneNumber":"555-0100","state":"IL","city":"Chicago",
                                  "streetAddress":"100 Main St","zipCode":"60601","organizationSize":"MEDIUM",
-                                 "industry":"Healthcare","einNumber":"12-3456789","eVerifyNumber":"EV-1001",
+                                 "industry":"Healthcare","einNumber":"12-3456789","eVerifyNumber":"1001",
                                  "payrollPeriod":"MONTHLY","adminName":"Jane Admin",
                                  "adminEmail":"admin@acme.example","adminPhoneNumber":"555-0101"}
                                 """))
@@ -180,7 +180,7 @@ class AuthControllerTest {
         org.mockito.ArgumentCaptor<OrganizationRegistrationRequest> request =
                 org.mockito.ArgumentCaptor.forClass(OrganizationRegistrationRequest.class);
         verify(organizationRegistrationService).start(request.capture());
-        org.assertj.core.api.Assertions.assertThat(request.getValue().getEVerifyNumber()).isEqualTo("EV-1001");
+        org.assertj.core.api.Assertions.assertThat(request.getValue().getEVerifyNumber()).isEqualTo("1001");
         org.assertj.core.api.Assertions.assertThat(request.getValue().getPayrollPeriod())
                 .isEqualTo(com.waypoint.enums.PayrollPeriod.MONTHLY);
     }
@@ -194,7 +194,7 @@ class AuthControllerTest {
                 {"organizationName":"Acme Health","organizationEmail":"contact@acme.example",
                  "phoneNumber":"555-0100","state":"IL","city":"Chicago",
                  "streetAddress":"100 Main St","zipCode":"60601","organizationSize":"MEDIUM",
-                 "industry":"Healthcare","einNumber":"12-3456789","eVerifyNumber":"EV-1001","payrollPeriod":"MONTHLY",
+                 "industry":"Healthcare","einNumber":"12-3456789","eVerifyNumber":"1001","payrollPeriod":"MONTHLY",
                  "adminName":"Jane Admin","adminEmail":"admin@acme.example","adminPhoneNumber":"555-0101"}
                 """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var logo = new org.springframework.mock.web.MockMultipartFile(

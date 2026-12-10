@@ -1841,7 +1841,7 @@ class ProfileChangeRequestServiceTest {
     }
 
     @Test
-    void rejectionWithoutACommentOmitsTheReasonSuffix() {
+    void rejectionWithoutAReasonIsRefusedAndNotifiesNoOne() {
         ProfileChangeRequest request = ProfileChangeRequest.builder()
                 .id("request-3")
                 .organizationId("organization-1")
@@ -1854,14 +1854,17 @@ class ProfileChangeRequestServiceTest {
                 "admin-1", Set.of(UserRole.COMPANY_ADMIN, UserRole.HR), false))
                 .thenReturn(adminActor());
         when(profileChangeRequestRepository.findById("request-3")).thenReturn(Optional.of(request));
-        when(profileChangeRequestRepository.save(any(ProfileChangeRequest.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
 
-        service().reject("admin-1", "request-3", null);
+        // A rejection reason is required (the review page marks it required): without one the request stays pending.
+        assertThatThrownBy(() -> service().reject("admin-1", "request-3", null))
+                .isInstanceOf(BusinessException.class).hasMessage("Rejection reason is required");
+        assertThatThrownBy(() -> service().reject("admin-1", "request-3", "   "))
+                .isInstanceOf(BusinessException.class).hasMessage("Rejection reason is required");
 
-        verify(inAppNotificationService).createInAppOnlyNotification(eq("organization-1"), eq("employee-1"),
-                eq(NotificationType.PROFILE_CHANGE_REJECTED), eq("Profile change request rejected"),
-                eq("Your profile change request was rejected."), eq("request-3"), anyString());
+        assertThat(request.getStatus()).isEqualTo(ProfileChangeStatus.PENDING);
+        verify(profileChangeRequestRepository, never()).save(any(ProfileChangeRequest.class));
+        verify(inAppNotificationService, never()).createInAppOnlyNotification(anyString(), anyString(),
+                any(NotificationType.class), anyString(), anyString(), anyString(), anyString());
     }
 
     // ---- email notifications (important events only; recipient: personalEmail, then account email) ----

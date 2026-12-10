@@ -382,4 +382,36 @@ class WaviSemanticRoutingTest {
     private static String jsonString(String text) {
         return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
+
+    // --- R1: the organization-wide paid-request window (ClaudeUsageGuard) --------------------------------------------
+
+    @Test
+    void anOrganizationAtItsPaidRequestLimitIsNotRoutedAndTheUserIsNotCharged() {
+        Scripted claude = new Scripted("claude").then(() -> GOOD);
+        WaviSemanticRouting routing = routing(settings(1, Duration.ofSeconds(4), 1, 100, 0), Clock.systemUTC(), claude);
+        ClaudeUsageGuard guard = new ClaudeUsageGuard(new ClaudeUsageGuard.Settings(100, 1, 4), Clock.systemUTC());
+        routing.shareUsageGuard(guard);
+        assertThat(guard.admitOrganization(ASHA.organizationId())).isTrue(); // another path used the window
+
+        assertThat(route(routing, "a one").outcome()).isEqualTo("organization-limit");
+        assertThat(claude.calls).isZero();
+
+        guard.refundOrganization(ASHA.organizationId());
+        // The refused attempt did not use the user's own (one-request) routing window.
+        assertThat(route(routing, "a two").outcome()).isEqualTo("decision");
+        assertThat(claude.calls).isEqualTo(1);
+    }
+
+    @Test
+    void anAttemptThatReachedNoProviderGivesTheOrganizationAdmissionBack() {
+        Scripted unusable = new Scripted("claude").then(() -> GOOD);
+        unusable.usable = false;
+        WaviSemanticRouting routing = routing(settings(1, Duration.ofSeconds(4), 10, 100, 0), Clock.systemUTC(), unusable);
+        ClaudeUsageGuard guard = new ClaudeUsageGuard(new ClaudeUsageGuard.Settings(100, 1, 4), Clock.systemUTC());
+        routing.shareUsageGuard(guard);
+
+        assertThat(route(routing, "a one").outcome()).isEqualTo("no-provider");
+        assertThat(unusable.calls).isZero();
+        assertThat(guard.admitOrganization(ASHA.organizationId())).isTrue();
+    }
 }

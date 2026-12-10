@@ -20,7 +20,8 @@ import java.util.Set;
  * it is what keeps unfamiliar wording answerable.
  */
 record WaviQuestionFrame(AnswerType answer, Set<Concept> concepts, Scope scope, Selection selection,
-                         NamePart namePart, boolean contextual, int words, boolean independent) {
+                         NamePart namePart, boolean contextual, int words, boolean independent, boolean rule,
+                         boolean ownsRecord, boolean task) {
 
     /** The shape of the answer the user asked for. */
     enum AnswerType {
@@ -115,6 +116,17 @@ record WaviQuestionFrame(AnswerType answer, Set<Concept> concepts, Scope scope, 
     private static final Set<String> ABILITY_NEGATIONS = Set.of("can't", "cant", "cannot", "couldn't", "unable", "won't");
     private static final Set<String> AUXILIARIES = Set.of("did", "do", "does", "is", "are", "was", "were", "has",
             "have", "had", "can", "could", "will", "would", "should", "am");
+    /** Modals of permission or obligation: before a person ("can I", "should employees") they ask about a rule. */
+    private static final Set<String> RULE_MODALS = Set.of("can", "could", "may", "might", "should", "must", "shall");
+    /** Who a rule applies to, after a modal. "can you ..." is a request to Wavi, not a rule. */
+    private static final Set<String> RULE_SUBJECTS = Set.of("i", "we", "employees", "employee", "people", "staff",
+            "someone", "anyone", "everyone", "contractors", "interns", "they");
+    /** Verbs that make "can I ..." a polite request to see something rather than a permission question. */
+    private static final Set<String> REQUEST_VERBS = Set.of("see", "view", "get", "check", "know", "find", "look", "have",
+            "access", "open", "show", "pull", "read");
+    /** Adjectives that state a rule whatever the sentence shape ("am I allowed", "is it mandatory"). */
+    private static final Set<String> RULE_WORDS = Set.of("allowed", "permitted", "eligible", "entitled", "required",
+            "supposed", "mandatory", "compulsory", "obliged", "obligated");
 
     static WaviQuestionFrame of(String message) {
         // Spelling is normalized before the frame is read, as for every route: "wwho is john" is framed as "who is
@@ -191,7 +203,76 @@ record WaviQuestionFrame(AnswerType answer, Set<Concept> concepts, Scope scope, 
         boolean asksWho = !tokens.isEmpty() && tokens.get(0).equals("who") && !tokens.contains("else");
         boolean independent = !refers && (asksWho || (scope == Scope.SELF && tokens.size() > SELF_ELLIPSIS_WORDS));
         if (independent) contextual = false;
-        return new WaviQuestionFrame(answer, concepts, scope, selection, namePart, contextual, tokens.size(), independent);
+        return new WaviQuestionFrame(answer, concepts, scope, selection, namePart, contextual, tokens.size(), independent,
+                asksAboutRule(text, tokens), ownsRecord(tokens), asksForTask(tokens));
+    }
+
+    /** Verbs that make "can you ..." a request to see or be told something: a lookup, not a task. */
+    private static final Set<String> LOOKUP_VERBS = Set.of("see", "view", "get", "check", "know", "find", "look", "have",
+            "access", "open", "show", "pull", "read", "tell", "list", "give", "let", "display", "fetch", "bring", "confirm",
+            "say");
+
+    /**
+     * Whether the message asks Wavi to DO something other than read records - "can you draft a note to my team", "could
+     * you help me plan my week" - wherever the request starts ("Hello Wavi, can you ..."). A request to see or be told
+     * something ("can you show my timesheets") is a lookup. Grammar only: a modal, "you", then the verb.
+     */
+    private static boolean asksForTask(List<String> tokens) {
+        for (int index = 0; index + 2 < tokens.size(); index++) {
+            if (!Set.of("can", "could", "would", "will").contains(tokens.get(index)) || !tokens.get(index + 1).equals("you")) {
+                continue;
+            }
+            int verb = tokens.get(index + 2).equals("please") ? index + 3 : index + 2;
+            if (verb < tokens.size() && !LOOKUP_VERBS.contains(tokens.get(verb))) return true;
+        }
+        return false;
+    }
+
+    /** Words that hand a record in: "I submitted", "I sent", "I asked for". */
+    private static final Set<String> OWNERSHIP_VERBS = Set.of("submit", "submitted", "sent", "send", "filed", "file",
+            "turned", "handed", "uploaded", "asked", "requested", "raised", "logged", "entered", "made");
+
+    /**
+     * Whether the user's first person is attached to the record itself - "my timesheets", "my own pending requests",
+     * "the letter I asked for" - rather than to something else in the sentence ("timesheets waiting on my decision",
+     * "what needs my approval"). Grammar only: a possessive within three words before a record noun, or "I" before a
+     * hand-in verb.
+     */
+    private static boolean ownsRecord(List<String> tokens) {
+        for (int index = 0; index < tokens.size(); index++) {
+            String token = tokens.get(index);
+            if (token.equals("my") || token.equals("own") || token.equals("mine")) {
+                for (int next = index + 1; next < Math.min(tokens.size(), index + 4); next++) {
+                    if (isRecordNoun(tokens.get(next))) return true;
+                }
+                if (token.equals("mine") && index > 0 && tokens.get(index - 1).equals("of")) return true;
+            }
+            if (token.equals("i") && index + 1 < tokens.size() && OWNERSHIP_VERBS.contains(tokens.get(index + 1))) return true;
+        }
+        return false;
+    }
+
+    private static boolean isRecordNoun(String token) {
+        for (Concept concept : List.of(Concept.TIMESHEET, Concept.HOURS, Concept.REQUEST, Concept.DOCUMENT_REQUEST)) {
+            if (LEXICON.get(concept).contains(token)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether the message asks what is allowed, required or would happen (a rule) rather than what a record says: a
+     * modal of permission before the person it applies to ("how many hours can I log", "should employees ..."), a rule
+     * adjective ("am I allowed", "is it mandatory") or a hypothetical (the shared conditional reader). "Can I see my
+     * ..." and "can you ..." are requests, not rules. Grammar only: closed-class words, no business vocabulary.
+     */
+    private static boolean asksAboutRule(String text, List<String> tokens) {
+        if (tokens.stream().anyMatch(RULE_WORDS::contains) || WaviContinuation.isConditional(text)) return true;
+        for (int index = 0; index + 1 < tokens.size(); index++) {
+            if (!RULE_MODALS.contains(tokens.get(index)) || !RULE_SUBJECTS.contains(tokens.get(index + 1))) continue;
+            String verb = index + 2 < tokens.size() ? tokens.get(index + 2) : "";
+            if (!REQUEST_VERBS.contains(verb)) return true;
+        }
+        return false;
     }
 
     private static AnswerType answerType(String text, List<String> tokens, Set<Concept> concepts) {

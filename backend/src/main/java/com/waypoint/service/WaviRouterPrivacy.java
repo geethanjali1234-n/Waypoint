@@ -63,7 +63,7 @@ final class WaviRouterPrivacy {
         if (core.isEmpty()) return token;
         if (core.indexOf('@') > 0 && core.indexOf('.', core.indexOf('@')) > 0) return EMAIL;
         if (looksLikeSecret(core)) return SECRET;
-        if (isDate(core)) return token;
+        if (isDate(core) || isMonthYear(core)) return token;
         // Names of standard HR forms are words, not identifiers.
         if (HR_FORMS.contains(core.toLowerCase(java.util.Locale.ROOT))) return token;
         int digits = 0;
@@ -126,6 +126,32 @@ final class WaviRouterPrivacy {
             for (char c : part.toCharArray()) if (!Character.isDigit(c)) return false;
         }
         return true;
+    }
+
+    /**
+     * Month-and-year written as one token ("nov2026", "Nov-2026", "2026nov", "november_26"): a period, not an
+     * identifier. The letters must be a whole English month name or its three-letter abbreviation.
+     */
+    static boolean isMonthYear(String core) {
+        String lower = core.toLowerCase(java.util.Locale.ROOT).replace("-", "").replace("_", "").replace("/", "").replace(".", "");
+        int split = 0;
+        while (split < lower.length() && Character.isLetter(lower.charAt(split))) split++;
+        String letters, number;
+        if (split > 0) {
+            letters = lower.substring(0, split);
+            number = lower.substring(split);
+        } else {
+            while (split < lower.length() && Character.isDigit(lower.charAt(split))) split++;
+            number = lower.substring(0, split);
+            letters = lower.substring(split);
+        }
+        if (letters.isEmpty() || !(number.length() == 2 || number.length() == 4)) return false;
+        if (!number.chars().allMatch(Character::isDigit) || !letters.chars().allMatch(Character::isLetter)) return false;
+        for (java.time.Month month : java.time.Month.values()) {
+            String name = month.name().toLowerCase(java.util.Locale.ROOT);
+            if (letters.equals(name) || letters.equals(name.substring(0, 3))) return true;
+        }
+        return false;
     }
 
     private static boolean isOrdinal(String core) {

@@ -56,7 +56,7 @@ class WaviAgentToolsTest {
         var options = new WaviEvaluationWorld.Options();
         options.semanticRouter = WaviEvaluationWorld.RouterBehaviour.UNAVAILABLE;
         var world = new WaviEvaluationWorld(person, options);
-        world.service.useAgentLoop(new WaviAgentLoop(model, ALLOW, WaviAgentLoop.Settings.defaults(true), Clock.systemUTC()));
+        world.service.useAgentLoop(new WaviAgentLoop(CompliantModel.cite(model), ALLOW, WaviAgentLoop.Settings.defaults(true), Clock.systemUTC()));
         return world;
     }
 
@@ -80,9 +80,14 @@ class WaviAgentToolsTest {
         var with = world(WaviEvaluationWorld.HR, model);
         List<WaviTool> agentOnly = with.service.toolLayer().registry().all().stream()
                 .filter(tool -> tool instanceof WaviTool.AgentOnly).toList();
+        // The agent's own tools, including the five general record tools, which the router never sees.
         assertThat(agentOnly).extracting(WaviTool::name).containsExactlyInAnyOrder(WaviAgentTools.CHECK_PERSON_IN_SCOPE,
                 WaviAgentTools.KNOWLEDGE_BASE_HELP, WaviAgentTools.LIST_POLICY_CATALOG, WaviAgentTools.GET_WORK_TOTALS,
-                WaviAgentTools.LIST_PEOPLE);
+                WaviAgentTools.LIST_PEOPLE, WaviRecordTools.GET_PEOPLE, WaviRecordTools.GET_TIMESHEETS,
+                WaviRecordTools.GET_PROFILE_CHANGE_REQUESTS, WaviRecordTools.GET_DOCUMENT_REQUESTS, WaviRecordTools.GET_PAYROLL,
+                WaviRecordTools.GET_AUDIT_HISTORY, WaviRecordTools.GET_NOTIFICATIONS, WaviRecordTools.GET_I983_WORKFLOWS,
+                WaviRecordTools.GET_WORKFORCE_REPORT, WaviRecordTools.GET_TIMESHEET_REPORT,
+                WaviRecordTools.GET_TIMESHEET_COVERAGE);
         // The router's tool list is the registry without them (the router prompt and its spend ceiling are unchanged).
         List<WaviTool> routerTools = with.service.toolLayer().registry().all().stream()
                 .filter(tool -> !(tool instanceof WaviTool.AgentOnly)).toList();
