@@ -27,11 +27,12 @@ class WaviAgentImprovementsTest {
     private static final ExternalRecordProcessingAuthorization ALLOW = (organization, role) -> true;
     private static final WaviAgentLoop.Settings DEFAULTS = WaviAgentLoop.Settings.defaults(true);
 
-    private static final class Script implements ClaudeChatClient.ToolConversation {
+    private static final class Script implements CompliantModel.ReviewStub {
         final List<List<Map<String, Object>>> requests = new ArrayList<>();
         final List<String> systems = new ArrayList<>();
         final List<List<ClaudeChatClient.ToolDefinition>> offered = new ArrayList<>();
         final AtomicInteger calls = new AtomicInteger();
+        String reviewVerdict;
         private final Function<Integer, ClaudeChatClient.ToolTurn> behaviour;
 
         Script(Function<Integer, ClaudeChatClient.ToolTurn> behaviour) {
@@ -41,6 +42,12 @@ class WaviAgentImprovementsTest {
         @Override
         public ClaudeChatClient.ToolTurn next(String system, List<Map<String, Object>> messages,
                                               List<ClaudeChatClient.ToolDefinition> tools, boolean allowTools, int max) {
+            if (WaviAgentLoop.EVIDENCE_REVIEW_PROMPT.equals(system)) {
+                String input = String.valueOf(messages);
+                String verdict = reviewVerdict != null ? reviewVerdict
+                        : CompliantModel.reviewVerdict(input);
+                return say(verdict);
+            }
             requests.add(List.copyOf(messages));
             systems.add(system);
             offered.add(tools);
@@ -89,8 +96,9 @@ class WaviAgentImprovementsTest {
                                    WaviAgentLoop.Settings settings) {
         var options = new WaviEvaluationWorld.Options();
         options.semanticRouter = WaviEvaluationWorld.RouterBehaviour.UNAVAILABLE;
+        options.externalPolicyApproved = true;
         var world = new WaviEvaluationWorld(person, options);
-        var loop = new WaviAgentLoop(model, ALLOW, settings, Clock.systemUTC());
+        var loop = new WaviAgentLoop(CompliantModel.cite(model), ALLOW, settings, Clock.systemUTC());
         world.service.useAgentLoop(loop);
         List<String> executed = new ArrayList<>();
         world.service.toolLayer().observeDecisions(decided -> {
@@ -142,14 +150,15 @@ class WaviAgentImprovementsTest {
     }
 
     @Test
-    void aTypedPossessiveNameAnsweredByTheModelIsAcceptedEndToEnd() {
+    void aDenialAboutATypedPossessiveNameNeedsEvidence() {
         Script model = new Script(call -> say("I can't find Mei Chen among the people you can see in Waypoint, so I can't show their timesheets."));
+        model.reviewVerdict = "UNSUPPORTED";
         var fixture = fixture(com.waypoint.service.WaviEvaluationWorld.HR, model);
         List<WaviAgentLoop.Rejection> rejected = new ArrayList<>();
         fixture.loop().observeRejections(rejected::add);
-        assertThat(ask(fixture, "and what about Mei Chen's timesheets?")).startsWith("I can't find Mei Chen");
-        assertThat(rejected).isEmpty();
-        assertThat(model.calls).hasValue(1);
+        assertThat(ask(fixture, "and what about Mei Chen's timesheets?")).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+        assertThat(rejected).isNotEmpty();
+        assertThat(model.calls).hasValue(2);
     }
 
     // ===== 2. Server-calculated totals ===================================================================================
@@ -189,6 +198,30 @@ class WaviAgentImprovementsTest {
     }
 
     @Test
+    void aCountTheValidatedToolCallAskedForMustBeStatedNotParaphrasedAway() {
+        // The count operation comes from the schema-checked tool call, not from the words; the reply must state a figure.
+        Script model = new Script(call -> switch (call) {
+            case 1 -> use(call("t1", WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "COUNT")));
+            case 2 -> say("Some timesheets are waiting for you. I can't approve anything in chat.");
+            default -> say("3 timesheets are waiting for you. I can't approve anything in chat.");
+        });
+        var fixture = fixture(WaviEvaluationWorld.HR, model);
+        assertThat(ask(fixture, "approve everything waiting for me and tell me how many"))
+                .isEqualTo("3 timesheets are waiting for you. I can't approve anything in chat.");
+        assertThat(String.valueOf(model.requests.getLast().getLast().get("content"))).contains("without the count");
+        assertThat(model.calls).hasValue(3);
+
+        // A model that never states the count does not get its vague wording through: the verified tool text answers.
+        Script vague = new Script(call -> call == 1
+                ? use(call("t1", WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "COUNT")))
+                : say("Some timesheets are waiting for you."));
+        String fallback = ask(fixture(WaviEvaluationWorld.HR, vague), "approve everything waiting for me and tell me how many");
+        // ...and no other system answers in its place: the user is told no verified answer could be given.
+        assertThat(fallback).doesNotContain("Some timesheets are waiting for you.").isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+        assertThat(vague.calls).hasValue(3);
+    }
+
+    @Test
     void theTotalsToolIsOfferedToReviewersOnlyAndAnEmployeeCannotUseItEvenIfForged() {
         Script employee = new Script(call -> call == 1 ? use(call("t1", WaviAgentTools.GET_WORK_TOTALS, Map.of())) : say("I can't show that."));
         var fixture = fixture(WaviEvaluationWorld.EMPLOYEE, employee);
@@ -200,6 +233,8 @@ class WaviAgentImprovementsTest {
                 : say("There are 6 items waiting in your organization."));
         var adminFixture = fixture(WaviEvaluationWorld.ADMIN, admin);
         assertThat(ask(adminFixture, "how many items are waiting company-wide?")).contains("6 items");
+        // Documents: the requests whose workflow step the Admin takes, counted from the same list the Admin's document
+        // queue shows (here the 1 assigned to the Admin to prepare), never from a separate summary figure.
         assertThat(admin.lastToolResults().getFirst()).contains("in your organization").contains("In total: 6 items");
     }
 
@@ -260,6 +295,43 @@ class WaviAgentImprovementsTest {
         assertThat(shown.get(1)).contains("not valid in this conversation");
         assertThat(shown.get(2)).contains("does not take a person argument");
         assertThat(fixture.executed()).isEmpty();
+    }
+
+    @Test
+    void historyUsesOneScopeSnapshotAndRechecksBeforeSending() {
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger readsAtFirstCall = new AtomicInteger();
+        Script model = new Script(call -> {
+            if (call == 1) readsAtFirstCall.set(reads.get());
+            return say("Hello.");
+        });
+        var fixture = fixture(WaviEvaluationWorld.HR, model);
+        List<MyHrChatHistoryMessage> history = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            history.add(new MyHrChatHistoryMessage("user", "Hello"));
+            history.add(new MyHrChatHistoryMessage("assistant", "Hello"));
+        }
+        fixture.loop().run(fixture.world().actor, "Hello", history, null, TODAY, fixture.world().service.toolLayer(),
+                new WaviAgentLoop.Scope("history-test", () -> {
+                    reads.incrementAndGet();
+                    return people(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.COLLEAGUE);
+                }));
+        assertThat(readsAtFirstCall).hasValue(2);
+    }
+
+    @Test
+    void changedScopeBlocksHistoryBeforeTheModelSeesIt() {
+        AtomicInteger reads = new AtomicInteger();
+        Script model = new Script(call -> say("Hello."));
+        var fixture = fixture(WaviEvaluationWorld.HR, model);
+        var outcome = fixture.loop().run(fixture.world().actor, "Hello", List.of(
+                        new MyHrChatHistoryMessage("user", "Hello"),
+                        new MyHrChatHistoryMessage("assistant", "Hello")), null, TODAY, fixture.world().service.toolLayer(),
+                new WaviAgentLoop.Scope("scope-change", () -> reads.incrementAndGet() == 1
+                        ? people(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.COLLEAGUE)
+                        : people(WaviEvaluationWorld.EMPLOYEE)));
+        assertThat(outcome.reason()).isEqualTo("scope-changed");
+        assertThat(model.calls).hasValue(0);
     }
 
     @Test
@@ -343,7 +415,8 @@ class WaviAgentImprovementsTest {
         String second = fixture.world().service.chat(fixture.world().actor, "show me the first one's timesheets", history,
                 StampedHistory.SESSION).message();
         assertThat(second).isEqualTo("Asha Rao has timesheets awaiting your review.");
-        assertThat(model.systems.get(2)).contains("Previous exchange").contains("[P1] and [P2] are waiting.");
+        // Intentional (Astra plan, Step 3): the earlier exchange is replayed as the model's own handle-version messages.
+        assertThat(model.requests.get(2).toString()).contains("who is waiting on me?").contains("[P1] and [P2] are waiting.");
     }
 
     @Test
@@ -386,7 +459,8 @@ class WaviAgentImprovementsTest {
 
     @Test
     void aPolicyQuestionStillGoesToTheGroundedCitedPipelineAndTheCatalogStillRefusesAnEmployee() {
-        Script search = new Script(call -> use(call("t1", WaviTools.POLICY_QUESTION, Map.of())));
+        Script search = new Script(call -> call == 1 ? use(call("t1", WaviTools.POLICY_QUESTION, Map.of()))
+                : say("You earn 1.5 days of vacation each month [S1]."));
         var fixture = fixture(WaviEvaluationWorld.EMPLOYEE, search);
         MyHrChatResponse answer = fixture.world().service.chat(fixture.world().actor, "how many vacation days do I get each month",
                 List.of(), StampedHistory.SESSION);
@@ -476,13 +550,26 @@ class WaviAgentImprovementsTest {
     // ===== 6. Withheld results presented separately ====================================================================
 
     @Test
-    void aWithheldResultIsItsOwnBlockAndTheModelsRefusalAndLimitationsSurvive() {
+    void anIdentifierIsFilledIntoTheModelsAnswerAndTheModelsRefusalAndLimitationsSurvive() {
         Script model = new Script(call -> call == 1 ? use(call("t1", WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "EMPLOYEE_ID")))
-                : say("I can't change your employee ID or approve anything in chat.\n[[L1]]\nIf it looks wrong, ask HR."));
+                : say("I can't change your employee ID or approve anything in chat. Your current ID is [[V1]]. If it looks "
+                        + "wrong, ask HR."));
         var fixture = fixture(WaviEvaluationWorld.EMPLOYEE, model);
         assertThat(ask(fixture, "change my employee number and tell me the current one"))
-                .isEqualTo("I can't change your employee ID or approve anything in chat.\n\nYour employee ID is WPT-1001.\n\nIf it looks wrong, ask HR.");
+                .isEqualTo("I can't change your employee ID or approve anything in chat. Your current ID is WPT-1001. If it "
+                        + "looks wrong, ask HR.");
         assertThat(model.requests.toString() + model.systems).doesNotContain("WPT-1001");
+    }
+
+    @Test
+    void aWithheldResultIsItsOwnBlockAndTheModelsRefusalAndLimitationsSurvive() {
+        Script model = new Script(call -> call == 1 ? use(call("t1", WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "LOGIN_ID")))
+                : say("I can't change your login in chat.\n[[L1]]\nIf it looks wrong, ask HR."));
+        var fixture = fixture(WaviEvaluationWorld.EMPLOYEE, model);
+        assertThat(ask(fixture, "change my login and tell me the current one"))
+                .isEqualTo("I can't change your login in chat.\n\nYour login ID is not available in your profile.\n\n"
+                        + "If it looks wrong, ask HR.");
+        assertThat(model.requests.toString() + model.systems).doesNotContain("login ID is not available");
     }
 
     @Test

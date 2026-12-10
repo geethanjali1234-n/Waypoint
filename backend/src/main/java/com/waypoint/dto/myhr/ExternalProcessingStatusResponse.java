@@ -12,9 +12,18 @@ public record ExternalProcessingStatusResponse(
         boolean voyageIngestionEnabled,
         boolean claudeApprovedForCompanyWide,
         boolean voyageApprovedForHrOnly,
+        /** The Company Admin enabled Wavy AI (Claude-worded chat answers from authorized records) for this organization. */
+        boolean wavyAiEnabled,
         List<ExternalProcessingApprovalResponse> approvals) {
 
     public ExternalProcessingStatusResponse {
         approvals = approvals == null ? List.of() : List.copyOf(approvals);
+    }
+
+    public ExternalProcessingStatusResponse(boolean claudeSwitchEnabled, boolean voyageIngestionEnabled,
+                                            boolean claudeApprovedForCompanyWide, boolean voyageApprovedForHrOnly,
+                                            List<ExternalProcessingApprovalResponse> approvals) {
+        this(claudeSwitchEnabled, voyageIngestionEnabled, claudeApprovedForCompanyWide, voyageApprovedForHrOnly, false,
+                approvals);
     }
 }

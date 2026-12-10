@@ -53,6 +53,9 @@ public final class ExternalProcessingApprovalRequests {
             @Size(max = 500) String reason) {
     }
 
+    public record WavyAiDisablement(@Size(max = 500) String reason) {
+    }
+
     public record Revocation(
             @NotNull ExternalAiProvider provider,
             @Size(max = 500) String reason) {

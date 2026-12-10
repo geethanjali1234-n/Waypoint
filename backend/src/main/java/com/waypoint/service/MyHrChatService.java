@@ -344,8 +344,47 @@ public class MyHrChatService {
             return "Wavy has reached today's limit for working out new wording, so I haven't looked anything up. Direct "
                     + "questions still work, " + DIRECT_EXAMPLES;
         }
+        if ("organization-limit".equals(outcome)) {
+            return "Your organization has reached its hourly limit for Wavy's AI features, so I haven't looked anything "
+                    + "up. Direct questions still work, " + DIRECT_EXAMPLES;
+        }
         return ROUTER_UNAVAILABLE_REPLY;
     }
+
+    /*
+     * Wavy has one answering system: Claude, through the agent. When Claude cannot answer, the user is told why in one of
+     * these honest replies; no other system answers in its place and nothing is guessed. Every Waypoint page keeps
+     * working as before.
+     */
+    /** External processing is not authorized for the organization (not configured centrally, or it opted out). */
+    static final String WAVY_AI_OFF_REPLY = "Wavy AI isn't available for your organization yet, so I can't answer "
+            + "questions here. Your records are always available on the Waypoint pages.";
+    /** Claude could not be reached, or Wavy AI is not set up on this server. */
+    static final String WAVY_UNAVAILABLE_REPLY = "Wavy can't answer right now because its AI service is unavailable. "
+            + "Please try again in a moment; your records are always available on the Waypoint pages.";
+    /** A request limit (per user, per organization or concurrency) was reached; nothing was sent. */
+    static final String WAVY_BUSY_REPLY = "Wavy is getting a lot of questions right now. Please try again in a minute.";
+
+    private static final String HOURLY_LIMIT_REPLY_START = "You've reached your limit of ";
+
+    /** The user reached their own hourly question limit: which limit, and when they can ask again. */
+    static String hourlyLimitReply(int perHour, java.time.Duration retryAfter) {
+        long minutes = Math.max(1, (retryAfter.toMillis() + 59_999) / 60_000);
+        return HOURLY_LIMIT_REPLY_START + perHour + " Wavy questions per hour. You can ask again in about "
+                + minutes + (minutes == 1 ? " minute." : " minutes.");
+    }
+    /** The configured AI spending limit was reached; nothing was sent. */
+    static final String WAVY_SPEND_LIMIT_REPLY = "Wavy has reached its AI usage limit, so I can't answer right now. "
+            + "Please ask your administrator.";
+    /** The question needed more steps or time than one answer may use. */
+    static final String WAVY_TOO_LONG_REPLY = "That question needed more steps than I can take in one answer. Could you "
+            + "ask about one part at a time?";
+    /** The question still held a contact detail or identifier after scrubbing, so it was not sent. */
+    static final String WAVY_NOT_SENT_REPLY = "I couldn't send that question safely. Please ask again without contact "
+            + "details or identifiers.";
+    /** The question names someone outside the user's authorized scope whose name could not be masked. */
+    static final String WAVY_OUT_OF_SCOPE_PERSON_REPLY = "I can only share records you're authorized to see, so I can't "
+            + "help with that person's information here.";
 
     /** When the router failed and nothing else understood the message: honest, no permission or scope claim. */
     static final String ROUTER_UNAVAILABLE_REPLY = "I couldn't work out what you're asking just now - my language "
@@ -598,6 +637,8 @@ public class MyHrChatService {
      */
     private static final ThreadLocal<Boolean> TIMESHEETS_IN_CONTEXT = new ThreadLocal<>();
     private static final ThreadLocal<String> REQUEST_ID = new ThreadLocal<>();
+    /** The organization's Wavy AI decision (per organization and role), read at most once per request. */
+    private static final ThreadLocal<Map<String, Boolean>> WAVY_AI_DECISIONS = new ThreadLocal<>();
 
     static String requestId() {
         String id = REQUEST_ID.get();
@@ -615,6 +656,7 @@ public class MyHrChatService {
         String question = WaviContinuation.withoutListMarker(message);
         REQUEST_QUESTION.set(question);
         REQUEST_ID.set(Long.toHexString(java.util.concurrent.ThreadLocalRandom.current().nextLong() & 0xffffffffL));
+        WAVY_AI_DECISIONS.set(new java.util.HashMap<>());
         try {
             Conversation conversation = conversation(history, actor, session);
             if (dialogueStore != null && actor != null) {
@@ -622,7 +664,8 @@ public class MyHrChatService {
                 turn.previousState = snapshot.previous().orElse(null);
                 turn.dialogueRevision = snapshot.revision();
             }
-            MyHrChatResponse response = respondInternal(question, conversation, authenticatedUserId, actor, turn);
+            MyHrChatResponse response = agreedWithInterpretation(question, actor, turn,
+                    respondInternal(question, conversation, authenticatedUserId, actor, turn));
             shadowObserve(question, conversation, actor, turn, response);
             publishAnswerSource(turn);
             java.util.function.Consumer<RouteStage> watching = routeStageObserver;
@@ -640,11 +683,13 @@ public class MyHrChatService {
             throw failure;
         } finally {
             // The established fields first (consumers read them in this order); the request id and role appended.
-            log.info("{} outcome={} latencyMs={} stage={} request={} role={}", RESPONSE_LATENCY_MARKER, outcome,
-                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos), turn.stage.code(), requestId(),
-                    actor == null ? "none" : actor.role());
+            log.info("{} outcome={} latencyMs={} stage={} request={} role={} interpretation={} validated={}",
+                    RESPONSE_LATENCY_MARKER, outcome, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos),
+                    turn.stage.code(), requestId(), actor == null ? "none" : actor.role(), turn.interpretation.code(),
+                    turn.interpretationValidated);
             REQUEST_QUESTION.remove();
             REQUEST_ID.remove();
+            WAVY_AI_DECISIONS.remove();
         }
     }
 
@@ -740,6 +785,27 @@ public class MyHrChatService {
         /** Revision observed before processing this turn; stale completions may not replace newer state. */
         private long dialogueRevision = -1;
 
+        /**
+         * The turn's ONE interpretation: the question frame's reading of the message, replaced by the validated decision
+         * once a router or agent decision has passed the tool's schema and the role gate. Precedence and fallback
+         * ownership read it; it never grants access. Logged as codes only, never the question.
+         */
+        private WaviQuestionUnderstanding interpretation = WaviQuestionUnderstanding.asked(null, null);
+        private boolean interpretationValidated;
+        /** The question frame the interpretation was read from: what the question itself states (owner, scope). */
+        private WaviQuestionFrame frame;
+
+        void interpret(WaviQuestionFrame read, WaviQuestionUnderstanding asked) {
+            frame = read;
+            interpretation = asked;
+            interpretationValidated = false;
+        }
+
+        void interpretAsDecided(String tool, Map<String, Object> validatedArguments, LocalDate today) {
+            interpretation = WaviQuestionUnderstanding.from(tool, validatedArguments, today);
+            interpretationValidated = true;
+        }
+
         /** Which routing stage answered: logged as a code (never the question or reply) and seen by tests. */
         private RouteStage stage = RouteStage.NONE;
 
@@ -764,6 +830,11 @@ public class MyHrChatService {
 
         void permitExternalUse() {
             use = MyHrChatHistoryProvenance.ExternalUse.PERMITTED;
+        }
+
+        /** Back to the default: records answered next are permitted for external use only if they are shareable. */
+        void restrictExternalUse() {
+            use = MyHrChatHistoryProvenance.ExternalUse.RESTRICTED;
         }
 
         void permitExternalUseIf(boolean permitted) {
@@ -1390,7 +1461,7 @@ public class MyHrChatService {
         MyHrProfileChangeQueueSummary changes = profileChangeRequestService.queueSummary(actor.userId());
         MyHrDocumentRequestQueueSummary documents = documentRequestService == null ? null : documentRequestService.queueSummary(actor.userId());
         int documentsWaiting = documents == null ? 0 : admin ? documents.pendingAdminApproval()
-                : documents.pendingFulfillment() + documents.awaitingI983Review();
+                : documentsWaitingOnUser(actor);
         List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people = teamScope(actor);
         long noManager = people.stream().filter(p -> isBlank(p.reportingManagerName())).count();
         com.waypoint.dto.myhr.PayrollReadinessResponse readiness = payrollReadinessService == null ? null
@@ -1439,6 +1510,10 @@ public class MyHrChatService {
                 + changes.pending() + " pending profile change " + plural(changes.pending(), "request") + " - Profile Change Requests"});
         if (documentsWaiting > 0) tasks.add(new String[] {String.valueOf(documentsWaiting), (admin ? "Approve " : "Fulfil or review ")
                 + documentsWaiting + " document " + plural(documentsWaiting, "request") + (admin ? " - Document Approvals" : " - Request Documents")});
+        // A Company Admin's own assigned document requests (to prepare, revise or send) are a separate task from approvals.
+        int documentsAssigned = admin ? documentsAssignedToAdmin(actor) : 0;
+        if (documentsAssigned > 0) tasks.add(new String[] {String.valueOf(documentsAssigned), "Act on " + documentsAssigned
+                + " document " + plural(documentsAssigned, "request") + " assigned to you - Request Documents"});
         if (employeeAction > 0) tasks.add(new String[] {String.valueOf(employeeAction), "Remind " + employeeAction
                 + (employeeAction == 1 ? " employee" : " employees") + " who must complete or correct timesheets - Send Reminder on Payroll Readiness"});
         if (noManager > 0) tasks.add(new String[] {String.valueOf(noManager), "Assign a reporting manager to " + noManager
@@ -2155,6 +2230,20 @@ public class MyHrChatService {
         if (frame.has(WaviQuestionFrame.Concept.POLICY)) return null;
         String normalized = normalizeQuestion(message);
         String why = semantic.attempted() ? "router-no-decision" : "no-router";
+        // No route and no router decision answered, yet the turn's interpretation determines one tool and its
+        // arguments: that lookup, through the gate, before any clarification. A follow-up that names no subject of its
+        // own uses the previous answer's subject only when it asks for something itself (a count, a list, a status).
+        boolean ownSubject = WaviQuestionUnderstanding.asked(frame, null).domain() != WaviQuestionUnderstanding.Domain.UNKNOWN;
+        boolean asksSomething = frame.selection() != WaviQuestionFrame.Selection.NONE
+                || frame.answer() == WaviQuestionFrame.AnswerType.COUNT || frame.answer() == WaviQuestionFrame.AnswerType.LIST
+                || frame.answer() == WaviQuestionFrame.AnswerType.WHICH || frame.answer() == WaviQuestionFrame.AnswerType.EXPAND
+                || frame.answer() == WaviQuestionFrame.AnswerType.STATUS || frame.answer() == WaviQuestionFrame.AnswerType.LOCATION;
+        if ((ownSubject || asksSomething) && !WaviContinuation.isHowTo(normalized) && !MyHrScopeGuard.isWritingTask(message)
+                && !(turn.previousState != null && turn.previousState.pending() != null)) {
+            MyHrChatResponse decided = interpretedDecisionResponse(message, actor, turn,
+                    interpretedDecision(actor, turn), why);
+            if (decided != null) return decided;
+        }
         // A question about people (by a people noun, or an account status as its subject) that no route could read:
         // the people the user may ask about are said, never a general model answer about something else.
         PeopleStatusFilter peopleAsked = peopleFilterOf(message);
@@ -2236,6 +2325,55 @@ public class MyHrChatService {
                     + "the full question, for example \"Which of my timesheets are pending?\"").withActions(List.of());
         }
         return null;
+    }
+
+    /**
+     * The turn's interpretation says it reads workflow records - timesheets, requests, document requests or work waiting
+     * for review, the user's own or their authorized scope's - yet no route, no validated decision and no approved
+     * policy text answered it. (Profile and people facts keep their own routes and the people fallback above.) A general model has no records, so it could only
+     * guess or give generic guidance: it is never asked. Every AI tool path available has already been tried (the
+     * agent first, the router before this); what remains is a clarification about the records asked for, keeping their
+     * subject. Rules, how-tos, hypotheticals and writing tasks are not record lookups and keep their paths. Called only
+     * where the next step would be a general model answer without records - never ahead of company-policy text, so
+     * a question an approved policy answers keeps that answer. Null: not a record lookup.
+     */
+    private MyHrChatResponse recordInterpretationFallback(String message, VerifiedMyHrActor actor, Turn turn,
+                                                          SemanticOutcome semantic) {
+        if (actor == null || message == null || message.isBlank() || MyHrKnowledgeGrounding.isPolicyQuestion(message)) {
+            return null;
+        }
+        WaviQuestionUnderstanding interpretation = turn.interpretation;
+        String normalized = normalizeQuestion(message);
+        if (!interpretation.workflowRecordLookup() || WaviContinuation.isHowTo(normalized)
+                || MyHrScopeGuard.isWritingTask(message)) {
+            return null;
+        }
+        log.info("{} request={} provider=none fallback=record-interpretation reason={} interpretation={} validated={}",
+                PROVIDER_USED_MARKER, requestId(), semantic.attempted() ? "router-no-decision" : "no-router",
+                interpretation.code(), turn.interpretationValidated);
+        if (actor.role() == UserRole.EMPLOYEE && interpretation.subject() == WaviQuestionUnderstanding.Subject.AUTHORIZED_SCOPE) {
+            turn.permitExternalUse();
+            MyHrChatResponse others = othersScopeReply(actor, resolveScope(actor, normalized, message), "record-interpretation");
+            if (others != null) return others;
+        } else {
+            MyHrChatResponse decided = interpretedDecisionResponse(message, actor, turn,
+                    interpretedDecision(actor, turn), "record-fallback");
+            if (decided != null) return decided;
+        }
+        return interpretationClarification(actor, turn);
+    }
+
+    /** The short clarification that keeps the records asked about, when the interpretation cannot name one lookup. */
+    private MyHrChatResponse interpretationClarification(VerifiedMyHrActor actor, Turn turn) {
+        WaviQuestionUnderstanding interpretation = turn.interpretation;
+        turn.permitExternalUse();
+        WaviTools.ClarificationTopic topic = switch (interpretation.domain()) {
+            case TIMESHEET -> WaviTools.ClarificationTopic.TIMESHEETS;
+            case DOCUMENT_REQUEST, REQUEST -> WaviTools.ClarificationTopic.REQUESTS;
+            default -> WaviTools.ClarificationTopic.GENERAL;
+        };
+        return viaTools(actor, turn, WaviRouterDecision.Intent.CLARIFY, WaviTools.CLARIFY, Map.of("topic", topic.name()),
+                () -> new MyHrChatResponse(WaviClarification.prompt(topic, null, actor.role())));
     }
 
     /**
@@ -3244,10 +3382,11 @@ public class MyHrChatService {
      * A timesheet waits for its employee when it is a DRAFT, or REJECTED and not since replaced: a later record of the
      * SAME work period that was submitted or approved is the resubmission, so the older rejection needs nothing more.
      */
-    private static boolean timesheetNeedsEmployee(com.waypoint.dto.myhr.TimesheetResponse timesheet,
-                                                  List<com.waypoint.dto.myhr.TimesheetResponse> all) {
+    static boolean timesheetNeedsEmployee(com.waypoint.dto.myhr.TimesheetResponse timesheet,
+                                          List<com.waypoint.dto.myhr.TimesheetResponse> all) {
         if (timesheet.status() == com.waypoint.enums.TimesheetStatus.DRAFT) return true;
         if (timesheet.status() != com.waypoint.enums.TimesheetStatus.REJECTED) return false;
+        if (timesheet.periodStartDate() == null || timesheet.periodEndDate() == null) return true;
         LocalDateTime rejectedAt = recordOrder(timesheet);
         return all.stream().noneMatch(other -> other != timesheet
                 && timesheet.periodStartDate().equals(other.periodStartDate())
@@ -3283,12 +3422,13 @@ public class MyHrChatService {
         parts.add(profileChanges.pending() + " pending profile change " + plural(profileChanges.pending(), "request"));
         if (documentRequestService != null) {
             MyHrDocumentRequestQueueSummary documents = documentRequestService.queueSummary(actor.userId());
+            int assignedToAdmin = documentsAssignedToAdmin(actor);
             parts.add(admin
                     ? documents.pendingAdminApproval() + " document " + plural(documents.pendingAdminApproval(), "request")
-                    + " awaiting your approval"
-                    : documents.pendingFulfillment() + " document " + plural(documents.pendingFulfillment(), "request")
-                    + " to fulfill and " + documents.awaitingI983Review() + " I-983 "
-                    + plural(documents.awaitingI983Review(), "request") + " to review");
+                    + " awaiting your approval" + (assignedToAdmin == 0 ? "" : " and " + assignedToAdmin + " document "
+                    + plural(assignedToAdmin, "request") + " assigned to you to act on")
+                    : documentsWaitingOnUser(actor) + " document " + plural(documentsWaitingOnUser(actor), "request")
+                    + " to act on (every workflow step assigned to you)");
         }
         String scope = admin ? "in your organization" : "assigned to you";
         return new MyHrChatResponse("Waiting for you (" + scope + "): " + String.join("; ", parts) + ".")
@@ -3563,8 +3703,8 @@ public class MyHrChatService {
                     // Which status is meant is uncertain ("in active"): never answered by a partial match. The semantic
                     // router reads it; without one, the missing detail is asked.
                     log.info("{} request={} provider=none people-status=uncertain router={}", PROVIDER_USED_MARKER, requestId(),
-                            semanticRouting != null);
-                    if (semanticRouting == null) return new MyHrChatResponse(PEOPLE_STATUS_QUESTION).withActions(List.of());
+                            routerOn(actor));
+                    if (!routerOn(actor)) return new MyHrChatResponse(PEOPLE_STATUS_QUESTION).withActions(List.of());
                 } else {
                     List<String> peopleTokens = List.of(normalized.split("[^a-z]+"));
                     boolean count = WaviContinuation.countsPeople(normalized) || peopleTokens.contains("count")
@@ -4963,7 +5103,8 @@ public class MyHrChatService {
                 + "\"Who is my reporting manager?\"";
     }
 
-    /** Tests only: a fixed "today". */
+    /** Use the application's scheduling timezone for relative dates; tests may supply a fixed clock. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     void useClock(Clock clock) {
         this.clock = clock;
     }
@@ -5294,6 +5435,15 @@ public class MyHrChatService {
 
     private MyHrChatResponse respondInternal(String message, Conversation conversation,
                                              String authenticatedUserId, VerifiedMyHrActor actor, Turn turn) {
+        // The turn's one interpretation, read once from the question frame (and, for a short follow-up, the previous
+        // verified answer); a validated router or agent decision replaces it below.
+        WaviQuestionFrame askedFrame = WaviQuestionFrame.of(message);
+        turn.interpret(askedFrame, WaviQuestionUnderstanding.asked(askedFrame,
+                turn.previousState == null ? null : turn.previousState.understanding()));
+        // One answering system: whenever the Claude agent is wired - always, under Spring - Wavy answers only through it.
+        // The routes below run only where a test builds the service without an agent; they are disconnected from chat
+        // and will be removed.
+        if (agentLoop != null) return wavyResponse(message, conversation, actor, turn);
         // Exact app greetings/capability questions must not be reinterpreted by a contextual model decision.
         // They preserve the verified selection, including its original relative-date anchor.
         String smallTalk = actor == null ? null : smallTalkReply(message, actor.role(), actor.organizationId());
@@ -5303,14 +5453,18 @@ public class MyHrChatService {
             turn.permitExternalUse();
             return turn.routedBy(RouteStage.PRECISE, new MyHrChatResponse(smallTalk));
         }
-        // AI-first: with the agent enabled for an authorized organization, Claude reads the question next, before any
-        // keyword route. Everything below is its fallback and is unchanged.
-        MyHrChatResponse agent = agentResponse(message, conversation, actor, turn);
-        if (agent != null) return turn.routedBy(RouteStage.AGENT, agent);
         // A condition no registered tool can satisfy (a time of day, rejected requests of every kind) is said before any
         // route or router decision could answer a narrower question in its place.
         MyHrChatResponse unsupported = unsupportedConditionLimitation(message, conversation, actor, turn);
         if (unsupported != null) return turn.routedBy(RouteStage.FRAME, unsupported);
+        // Precedence follows the interpretation: when it cannot settle WHOSE records are meant (a reviewer's waiting
+        // work in their own words - their own submissions, or the items assigned for their review), the authorized
+        // router reads the question before any keyword route can claim it with one of the two meanings. A router that
+        // abstains, fails or is unavailable changes nothing: the routes below answer exactly as before, and the router
+        // is not asked a second time.
+        SemanticOutcome early = routerReadsFirst(message, actor, turn)
+                ? semanticResponse(message, conversation, actor, turn) : SemanticOutcome.NONE;
+        if (early.response() != null) return turn.routedBy(RouteStage.ROUTER, early.response());
         boolean priorProfileOverview = turn.previousState != null
                 && ((WaviTools.GET_MY_PROFILE_FIELD.equals(turn.previousState.tool())
                     && WaviTools.ProfileField.PROFILE.name().equals(turn.previousState.arguments().get("field")))
@@ -5406,7 +5560,7 @@ public class MyHrChatService {
         // An Employee's analytical question about other people goes there too, where the tool refuses it by role; their
         // own ("compare my hours") keeps the own-record routes.
         // A question naming people ("compare Ravi Teja and Asha Rao hours") keeps the established per-person routes.
-        boolean analytical = actor != null && semanticRouting != null && broadRoutesDeferToRouter
+        boolean analytical = actor != null && routerOn(actor) && broadRoutesDeferToRouter
                 && analyticalQuestion(message) && !WaviContinuation.namesPerson(message) && (isReviewer(actor)
                 || namesOtherPeople(message));
         MyHrChatResponse framed = analytical ? null : frameResponse(message, conversation, actor, turn, FramePhase.FOLLOW_UP);
@@ -5457,8 +5611,8 @@ public class MyHrChatService {
         // router still falls through to the exact deterministic path below.
         // A question that names its own subject (the user's own profile, their direct reports, or a named person) is a
         // new question, not a continuation: the previous answer's context must not be offered to resolve it.
-        SemanticOutcome contextual = actor == null || semanticRouting == null || turn.previousState == null
-                || independent
+        SemanticOutcome contextual = actor == null || !routerOn(actor) || turn.previousState == null
+                || independent || early.attempted()
                 ? SemanticOutcome.NONE : semanticResponse(message, conversation, actor, turn);
         if (contextual.response() != null) return turn.routedBy(RouteStage.ROUTER_CONTEXT, contextual.response());
         MyHrChatResponse people = peopleReferenceResponse(message, conversation, actor, turn);
@@ -5466,7 +5620,7 @@ public class MyHrChatService {
         // Routing precedence (docs/wavi/routing-precedence.md). With semantic routing on: PRECISE deterministic
         // routes -> period follow-up -> router -> BROAD deterministic routes -> interpreter. Without it: every
         // deterministic route in its established order, then the interpreter, exactly as before.
-        boolean tiered = actor != null && semanticRouting != null && broadRoutesDeferToRouter;
+        boolean tiered = actor != null && routerOn(actor) && broadRoutesDeferToRouter;
         // An elliptical work-field follow-up ("and their employee ID?") after a stamped direct-report answer must
         // resolve before the generic other-person classifier. That classifier has no selected person and would
         // otherwise return the Employee-only privacy refusal. The continuation still re-reads the actor's current
@@ -5498,7 +5652,8 @@ public class MyHrChatService {
         if (tiered) {
             // The router decides before any keyword heuristic can claim the message. Its decision is still only a
             // choice among registered tools, gated for the verified role; the actor alone decides whose records.
-            semantic = contextual.attempted() ? contextual : semanticResponse(message, conversation, actor, turn);
+            semantic = early.attempted() ? early
+                    : contextual.attempted() ? contextual : semanticResponse(message, conversation, actor, turn);
             if (semantic.response() != null) return turn.routedBy(RouteStage.ROUTER, semantic.response());
             if (semantic.handoff()) {
                 // A confident policy or general handoff is not re-claimed by a heuristic lookup or how-to answer.
@@ -5545,7 +5700,8 @@ public class MyHrChatService {
             if (interpreted != null) return turn.routedBy(RouteStage.INTERPRETED, interpreted);
             // Semantic routing (off by default): a model chooses one of Wavi's tools for wording no route above knew.
             // The verified actor alone decides whose records are read; without a usable decision nothing changes.
-            semantic = contextual.attempted() || actor == null || semanticRouting == null ? SemanticOutcome.NONE
+            semantic = early.attempted() ? early
+                    : contextual.attempted() || actor == null || !routerOn(actor) ? SemanticOutcome.NONE
                     : semanticResponse(message, conversation, actor, turn);
             if (semantic.response() != null) return turn.routedBy(RouteStage.ROUTER, semantic.response());
         }
@@ -5574,6 +5730,7 @@ public class MyHrChatService {
                 // The record or people clarification that keeps what was asked, before the generic reply.
                 MyHrChatResponse clarified = actor == null ? null
                         : unresolvedFallback(message, conversation, actor, turn, semantic);
+                if (clarified == null) clarified = recordInterpretationFallback(message, actor, turn, semantic);
                 if (clarified != null) return clarified;
                 log.info("{} provider=none scope=unrecognized", PROVIDER_USED_MARKER);
                 turn.permitExternalUse();
@@ -5606,9 +5763,14 @@ public class MyHrChatService {
                     + "or your administrator.").withActions(List.of());
         }
         PreparedGrounding grounding = prepareGrounding(actor, message, conversation);
+        // A record lookup that no approved policy text answers would next reach a general model without records.
+        if (!payDate && (grounding == null || !grounding.grounding().prompt().containsPolicyContext())) {
+            MyHrChatResponse records = recordInterpretationFallback(message, actor, turn, semantic);
+            if (records != null) return records;
+        }
         if (grounding != null) {
             turn.servedBy("handoff");
-            MyHrChatResponse grounded = groundedResponse(grounding, message, conversation, turn);
+            MyHrChatResponse grounded = groundedResponse(grounding, message, conversation, turn, actor);
             // An approved policy that answers (or a withheld attempt) stands; otherwise say what Waypoint records.
             boolean noPolicyAnswer = grounded.knowledgeStatus() == MyHrKnowledgeStatus.NO_MATCHING_POLICY
                     || grounded.knowledgeStatus() == MyHrKnowledgeStatus.KNOWLEDGE_UNAVAILABLE;
@@ -5649,10 +5811,19 @@ public class MyHrChatService {
         // Claude and its fallback receive only history stamped as permitted for external use.
         turn.servedBy("handoff");
         List<MyHrChatHistoryMessage> providerHistory = generalHistory(conversation);
+        if ("claude".equalsIgnoreCase(primaryProvider) && !wavyAiPermitted(actor)) {
+            // The organization has not enabled Wavy AI: nothing is sent to Claude and no other model answers instead.
+            log.info("{} provider=none wavy-ai=off", PROVIDER_USED_MARKER);
+            turn.permitExternalUse();
+            turn.servedBy("wavy-ai-off");
+            return new MyHrChatResponse(WAVY_AI_OFF_REPLY).withActions(List.of());
+        }
         if ("claude".equalsIgnoreCase(primaryProvider)) {
             turn.permitExternalUse();
-            try {
-                String answer = claudeChatClient.chat(message, providerHistory);
+            // Request limits first (nothing is sent when refused), then only scrubbed text leaves Waypoint. The local
+            // fallback below receives the original wording: it never leaves the machine.
+            try (ClaudeUsageGuard.Permit ignored = paidClaudeRequest(actor, authenticatedUserId)) {
+                String answer = claudeChatClient.chat(WaviDataMinimizer.minimize(message), minimizedForProvider(providerHistory));
                 turn.provider("claude");
                 log.info("{} provider=claude", PROVIDER_USED_MARKER);
                 return new MyHrChatResponse(answer);
@@ -5712,6 +5883,9 @@ public class MyHrChatService {
                     ExternalPolicyDecision.NOT_APPLICABLE, KnowledgeRetrievalService.StageTimings.UNMEASURED,
                     generalPermitted);
         }
+        // Retrieval embeds the question with a paid provider and its answer is a paid Claude request: a user or
+        // organization already at its Claude request limit is refused before either (nothing is counted here).
+        ensureClaudeUsageAvailable(actor);
         KnowledgeRetrievalService.RetrievalResult retrieval;
         try {
             // The query is embedded by Voyage, an external provider: earlier questions are added only from turns
@@ -5842,6 +6016,9 @@ public class MyHrChatService {
         if (!externalPolicyProcessingSwitchedOn()) {
             return ExternalPolicyDecision.DISABLED;
         }
+        if (!wavyAiPermitted(actor)) {
+            return ExternalPolicyDecision.NOT_AUTHORIZED;
+        }
         if (chunks.isEmpty() || chunks.stream().anyMatch(chunk -> chunk.accessLevel() != ChunkAccessLevel.COMPANY_WIDE)) {
             return ExternalPolicyDecision.RESTRICTED_CONTENT;
         }
@@ -5875,7 +6052,7 @@ public class MyHrChatService {
      * citation rules.
      */
     private MyHrChatResponse groundedResponse(PreparedGrounding prepared, String message,
-                                               Conversation conversation, Turn turn) {
+                                               Conversation conversation, Turn turn, VerifiedMyHrActor actor) {
         MyHrKnowledgeGrounding.Grounding grounding = prepared.grounding();
         RagStageClock clock = new RagStageClock(prepared);
         MyHrKnowledgeGrounding.GroundedAnswer unsupported = MyHrKnowledgeGrounding.unsupportedPolicyAnswer(grounding, message);
@@ -5887,6 +6064,12 @@ public class MyHrChatService {
             return new MyHrChatResponse(unsupported.message(), unsupported.status(), List.of());
         }
         MyHrGroundedPrompt prompt = grounding.prompt();
+        if (!prompt.containsPolicyContext() && "claude".equalsIgnoreCase(primaryProvider) && !wavyAiPermitted(actor)) {
+            log.info("{} provider=none wavy-ai=off grounded=true", PROVIDER_USED_MARKER);
+            turn.permitExternalUse();
+            turn.servedBy("wavy-ai-off");
+            return new MyHrChatResponse(WAVY_AI_OFF_REPLY).withActions(List.of());
+        }
         String answer = null;
         List<MyHrCitedSegment> citedSegments = null;
         MyHrKnowledgeGrounding.GroundedAnswer finished;
@@ -5895,7 +6078,7 @@ public class MyHrChatService {
         try {
             if (!prompt.containsPolicyContext()) {
                 if ("claude".equalsIgnoreCase(primaryProvider)) {
-                    try {
+                    try (ClaudeUsageGuard.Permit ignored = paidClaudeRequest(actor, null)) {
                         answer = claudeChatClient.chat(prompt);
                         provider = "claude";
                     } catch (ClaudeChatClient.ClaudeUnavailableException exception) {
@@ -5912,7 +6095,7 @@ public class MyHrChatService {
                     throw new IllegalStateException("Unsupported My HR AI provider configuration");
                 }
             } else if (prepared.destination() == PolicyDestination.CLAUDE) {
-                try {
+                try (ClaudeUsageGuard.Permit ignored = paidClaudeRequest(actor, null)) {
                     citedSegments = claudeChatClient.chatWithDocuments(grounding.documentPrompt());
                     provider = "claude citations=native";
                 } catch (ClaudeChatClient.ClaudeUnavailableException exception) {
@@ -6735,6 +6918,45 @@ public class MyHrChatService {
         };
     }
 
+    /**
+     * Document requests whose next step is assigned to this Company Admin personally (DocumentRequestWorkflow), from
+     * the same list and the same definition as the Admin's document queue. 0 for anyone else: HR's assigned requests
+     * are already what HR's own counts cover.
+     */
+    /**
+     * Document requests whose current workflow step this user takes (DocumentRequestWorkflow): the one count of
+     * document work waiting for them, the same rule as the list and the record tools' waitingOn filter.
+     */
+    private int documentsWaitingOnUser(VerifiedMyHrActor actor) {
+        if (documentRequestService == null) return 0;
+        List<com.waypoint.dto.myhr.DocumentRequestResponse> visible = documentRequestService.list(actor.userId());
+        int count = 0;
+        for (com.waypoint.dto.myhr.DocumentRequestResponse request : visible == null
+                ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
+            if (request != null && WaviRecordTools.documentWaiter(actor, request) == WaviRecordTools.Waiter.ME) count++;
+        }
+        return count;
+    }
+
+    private int documentsAssignedToAdmin(VerifiedMyHrActor actor) {
+        if (actor.role() != UserRole.COMPANY_ADMIN || documentRequestService == null) return 0;
+        List<com.waypoint.dto.myhr.DocumentRequestResponse> visible = documentRequestService.list(actor.userId());
+        int count = 0;
+        for (com.waypoint.dto.myhr.DocumentRequestResponse request : visible == null
+                ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
+            if (request != null && actor.userId().equals(DocumentRequestWorkflow.actingUserId(documentStep(request),
+                    request.requestedByUserId(), request.requestedForUserId()))) count++;
+        }
+        return count;
+    }
+
+    /** " Also, N document requests are assigned to you to act on." for a Company Admin; "" when none. */
+    private String documentsAssignedNote(VerifiedMyHrActor actor) {
+        int assigned = documentsAssignedToAdmin(actor);
+        return assigned == 0 ? "" : " Also, " + assigned + " document " + plural(assigned, "request")
+                + (assigned == 1 ? " is" : " are") + " assigned to you to act on (for example to prepare).";
+    }
+
     private String documentRequestQueueResponse(VerifiedMyHrActor actor, String authenticatedUserId,
                                                 DocumentRequestQueueQuestion question) {
         if (actor.role() == UserRole.EMPLOYEE) {
@@ -6784,7 +7006,8 @@ public class MyHrChatService {
             case ADMIN_PENDING -> "There are " + summary.pendingFulfillment() + " pending document "
                     + plural(summary.pendingFulfillment(), "request") + " in your organization.";
             case ADMIN_AWAITING_APPROVAL -> "There are " + summary.pendingAdminApproval() + " submitted document "
-                    + plural(summary.pendingAdminApproval(), "request") + " awaiting Company Admin approval.";
+                    + plural(summary.pendingAdminApproval(), "request") + " awaiting Company Admin approval."
+                    + documentsAssignedNote(actor);
             case ADMIN_COMPLETED -> "There are " + summary.completed() + " completed document "
                     + plural(summary.completed(), "request") + " in your organization.";
             default -> null;
@@ -7703,6 +7926,31 @@ public class MyHrChatService {
                     + "only an active policy is used for answers. To update one, choose Replace file and Approve "
                     + "replacement (the current version keeps serving until the new one is activated); Revoke stops a "
                     + "policy being used. The status switches on that page show which of these steps are enabled.";
+            // The Reports page's own choices (ReportsPage): its two reports, their scopes, filters and downloads.
+            case REPORTS -> employee
+                    ? "Reports are available to HR and Company Admin accounts, not to Employee accounts. You can ask me "
+                    + "about your own timesheets and hours."
+                    : "Open Reports and choose Workforce Overview (headcount, designations and reporting structure for "
+                    + "your scope) or Timesheet Report. For a timesheet report, choose the Report Scope ("
+                    + (admin ? "Organization, Reporting Manager or Individual Employee"
+                            : "My HR Scope, My Reporting Assignments or Individual Employee")
+                    + ") and the period, and optionally a Status (Submitted, Approved, Rejected or Draft), an Issue / "
+                    + "Exception (Rejected, Submitted corrections, Pending approval > 3 days or Zero recorded hours) and "
+                    + "a Sort Order, then choose Generate Report. Reports are calculated from existing timesheet data "
+                    + "only. A generated report can be downloaded: the timesheet report as Excel, and reports through "
+                    + "Download as PDF or CSV.";
+            // The Audit Log page's own filters and columns (AuditHistoryPage), Company Admin only.
+            case AUDIT_LOG -> admin
+                    ? "Open Audit Log. Narrow it by category, action and a From and To date, or search by person, record "
+                    + "or description; Clear filters resets them. Each event shows when it happened, who performed it "
+                    + "and their role, the record, the change and its outcome; open Details to see the values before "
+                    + "and after."
+                    : "The Audit Log is available to Company Admin accounts only.";
+            // The Change password page reached from the profile menu (MyHrRegularChangePasswordPage) and its rules.
+            case CHANGE_PASSWORD -> "Open your profile menu (your name at the top of Waypoint) and choose Change "
+                    + "password. Enter your Current Password, a New Password of at least 8 characters that is different "
+                    + "from the current one, and the same password again in Confirm New Password, then choose Change "
+                    + "password.";
         };
     }
 
@@ -8033,7 +8281,13 @@ public class MyHrChatService {
         PROFILE_CHANGE_REVIEW,
         ORGANIZATION_SETTINGS,
         /** Adding, replacing, activating or revoking a company policy in the Knowledge Base (HR, Company Admin). */
-        KNOWLEDGE_BASE
+        KNOWLEDGE_BASE,
+        /** Generating and downloading the Workforce Overview and Timesheet Report (HR, Company Admin). */
+        REPORTS,
+        /** Filtering and reading the Audit Log (Company Admin). */
+        AUDIT_LOG,
+        /** Changing one's own password. */
+        CHANGE_PASSWORD
     }
 
     private enum ProfileChangeDateQuestion {
@@ -8666,13 +8920,275 @@ public class MyHrChatService {
             ToolAnswers answers = new ToolAnswers();
             List<WaviTool> catalog = new ArrayList<>(WaviTools.catalog(answers));
             // Tools only the agent sees (the router's prompt, and so its approved spend ceiling, never include them).
-            if (agent) catalog.addAll(WaviAgentTools.catalog(answers));
+            if (agent) {
+                catalog.addAll(WaviAgentTools.catalog(answers));
+                catalog.addAll(WaviRecordTools.catalog(new RecordSources(answers)));
+            }
             toolLayer = new WaviToolLayer(new WaviToolRegistry(catalog));
             agentToolsIncluded = agent;
         }
     }
 
+    /**
+     * Where the record tools read: the same role-scoped service methods the Waypoint pages use (Timesheets, Employees,
+     * Profile Change Requests, Document Requests), so the role and organization rules are the services' own.
+     */
+    private final class RecordSources implements WaviRecordTools.Sources {
+        private final ToolAnswers answers;
+
+        RecordSources(ToolAnswers answers) {
+            this.answers = answers;
+        }
+
+        private com.waypoint.security.MyHrAuthenticatedUserService.AuthenticatedMyHrUser currentReportActor(VerifiedMyHrActor actor) {
+            if (myHrReportService == null || reportAuthenticatedUserService == null)
+                throw new IllegalStateException("Report source unavailable");
+            var current = reportAuthenticatedUserService.require(actor.userId(), Set.of(UserRole.HR, UserRole.COMPANY_ADMIN), false);
+            if (!actor.organizationId().equals(current.organizationId()) || actor.role() != current.role())
+                throw new UnauthorizedException("The current permissions changed");
+            return current;
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.MyHrTimesheetReportResponse timesheetReport(VerifiedMyHrActor actor,
+                LocalDate from, LocalDate to, int page) {
+            return myHrReportService.getTimesheetReport(currentReportActor(actor), "ACCESSIBLE", null, from, to,
+                    null, null, null, "PERIOD_DESC", page, 1);
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.MyHrWorkforceReportResponse workforceReport(VerifiedMyHrActor actor, int days) {
+            return myHrReportService.getWorkforceReport(currentReportActor(actor), days);
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.I983WorkflowResponse i983(VerifiedMyHrActor actor, String requestId) {
+            if (i983WorkflowService == null) throw new IllegalStateException("I-983 source unavailable");
+            return i983WorkflowService.get(actor.userId(), requestId);
+        }
+
+        @Override
+        public List<com.waypoint.entity.Notification> notifications(VerifiedMyHrActor actor) {
+            if (inAppNotificationService == null) throw new IllegalStateException("Notification source unavailable");
+            return inAppNotificationService.listNotifications(actor.userId(), 100);
+        }
+
+        @Override
+        public long unreadNotificationCount(VerifiedMyHrActor actor) {
+            if (inAppNotificationService == null) throw new IllegalStateException("Notification source unavailable");
+            return inAppNotificationService.countUnread(actor.userId());
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.MyHrOwnProfileResponse ownProfile(VerifiedMyHrActor actor) {
+            return employeeManagementService == null ? null : employeeManagementService.getOwnDetail(actor.userId());
+        }
+
+        /** My Profile's own name: for a Company Admin without an employee profile, their organization admin name. */
+        @Override
+        public String ownName(VerifiedMyHrActor actor, com.waypoint.dto.myhr.MyHrOwnProfileResponse self) {
+            if (self == null) return null;
+            return self.role() == UserRole.COMPANY_ADMIN ? companyAdminName(self)
+                    : isBlank(self.name()) ? null : self.name().strip();
+        }
+
+        @Override
+        public String ownWorkEmail(VerifiedMyHrActor actor) {
+            return employeeManagementService == null ? null : employeeManagementService.ownWorkEmail(actor.userId());
+        }
+
+        @Override
+        public List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people(VerifiedMyHrActor actor) {
+            if (employeeManagementService == null) throw new IllegalStateException("Employee source unavailable");
+            return employeeManagementService.list(actor.userId());
+        }
+
+        @Override
+        public List<com.waypoint.dto.myhr.TimesheetResponse> timesheets(VerifiedMyHrActor actor) {
+            if (timesheetService == null) throw new IllegalStateException("Timesheet source unavailable");
+            return timesheetService.listForUser(actor.userId());
+        }
+
+        @Override
+        public List<com.waypoint.dto.myhr.ProfileChangeRequestResponse> ownProfileChanges(VerifiedMyHrActor actor) {
+            if (profileChangeRequestService == null) throw new IllegalStateException("Profile change source unavailable");
+            return profileChangeRequestService.listMine(actor.userId());
+        }
+
+        @Override
+        public List<com.waypoint.dto.myhr.ProfileChangeRequestResponse> profileChangesToReview(VerifiedMyHrActor actor) {
+            if (profileChangeRequestService == null) throw new IllegalStateException("Profile change source unavailable");
+            return profileChangeRequestService.listForAdmin(actor.userId());
+        }
+
+        @Override
+        public List<com.waypoint.dto.myhr.DocumentRequestResponse> documentRequests(VerifiedMyHrActor actor) {
+            if (documentRequestService == null) throw new IllegalStateException("Document request source unavailable");
+            return documentRequestService.list(actor.userId());
+        }
+
+        @Override
+        public String payrollSchedule(VerifiedMyHrActor actor) {
+            return answers.payrollSchedule(actor);
+        }
+
+        @Override
+        public String payrollReadiness(VerifiedMyHrActor actor, java.time.YearMonth month) {
+            String summary = answers.payrollReadiness(actor, WaviTools.PayrollReadinessAsk.SUMMARY, month);
+            String notReady = answers.payrollReadiness(actor, WaviTools.PayrollReadinessAsk.NOT_READY, month);
+            return java.util.stream.Stream.of(summary, notReady).filter(text -> text != null && !text.isBlank())
+                    .distinct().collect(java.util.stream.Collectors.joining("\n"));
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.PayrollReadinessResponse payrollReadinessPage(VerifiedMyHrActor actor,
+                                                                                java.time.YearMonth month, int page, int size) {
+            if (payrollReadinessService == null) return null;
+            // The Payroll Readiness page's own query and defaults (every responsibility, employee order).
+            return payrollReadinessService.getReadiness(actor.userId(), month == null ? null : month.atDay(1), null, null,
+                    "ALL", null, null, "EMPLOYEE_ASC", page, size);
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.OfferLetterApprovalListResponse offerLetterApprovals(VerifiedMyHrActor actor) {
+            return offerLetterApprovalService == null ? null : offerLetterApprovalService.list(actor.userId());
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.AuditHistoryResponse auditHistory(VerifiedMyHrActor actor,
+                                                                        AuditQueryService.AuditHistoryQuery query) {
+            return auditQueryService == null ? null : auditQueryService.getHistory(actor.userId(), query);
+        }
+
+        @Override
+        public List<PayrollReadinessService.RangeCoverage> timesheetCoverage(VerifiedMyHrActor actor, LocalDate from,
+                                                                            LocalDate to) {
+            return payrollReadinessService == null ? null
+                    : payrollReadinessService.rangeCoverage(actor.userId(), from, to, LocalDate.now(clock));
+        }
+
+        @Override
+        public Map<String, String> managerUserIds(VerifiedMyHrActor actor) {
+            return employeeManagementService == null ? Map.of() : employeeManagementService.activeManagerUserIds(actor.userId());
+        }
+
+        @Override
+        public LocalDateTime accountCreatedAt(VerifiedMyHrActor actor, String userId) {
+            return employeeManagementService == null ? null : employeeManagementService.accountCreatedAt(actor.userId(), userId);
+        }
+    }
+
+    @Autowired(required = false)
+    private InAppNotificationService inAppNotificationService;
+
+    @Autowired(required = false)
+    private I983WorkflowService i983WorkflowService;
+
+    @Autowired(required = false)
+    private MyHrReportService myHrReportService;
+
+    @Autowired(required = false)
+    private com.waypoint.security.MyHrAuthenticatedUserService reportAuthenticatedUserService;
+
+    /** The Offer Letter Approvals page's list, for Wavy's document request records; null in tests that do not set it. */
+    @Autowired(required = false)
+    private OfferLetterApprovalService offerLetterApprovalService;
+
+    /** Also used by tests. */
+    void useOfferLetterApprovalService(OfferLetterApprovalService service) {
+        this.offerLetterApprovalService = service;
+    }
+
+    // --- Paid Claude request limits (ClaudeUsageGuard) ---------------------------------------------------------------
+
+    /**
+     * Per-user, per-organization and concurrent limits on the general and grounded Claude requests. Spring always
+     * supplies it; it is null only where a test constructs the service directly.
+     */
+    private ClaudeUsageGuard usageGuard;
+
+    @Autowired
+    void configureUsageGuard(ClaudeUsageGuard guard) {
+        this.usageGuard = guard;
+    }
+
+    /**
+     * Admits one paid Claude request for this actor, or throws {@link ClaudeUsageGuard.UsageLimitException} (HTTP 429)
+     * before anything is sent. The returned permit holds a concurrent slot until closed.
+     */
+    private ClaudeUsageGuard.Permit paidClaudeRequest(VerifiedMyHrActor actor, String authenticatedUserId) {
+        ClaudeUsageGuard guard = usageGuard;
+        if (guard == null) return ClaudeUsageGuard.Permit.NONE;
+        return guard.acquire(actor == null ? authenticatedUserId : actor.userId(),
+                actor == null ? null : actor.organizationId());
+    }
+
+    private void ensureClaudeUsageAvailable(VerifiedMyHrActor actor) {
+        ClaudeUsageGuard guard = usageGuard;
+        if (guard != null && actor != null) guard.ensureAvailable(actor.userId(), actor.organizationId());
+    }
+
+    /**
+     * History on its way to Claude on the general path, scrubbed exactly as the agent's outbound text is
+     * ({@link WaviDataMinimizer}): contact details, identifiers, links and secrets are removed. Unchanged messages are
+     * passed through as they are.
+     */
+    private static List<MyHrChatHistoryMessage> minimizedForProvider(List<MyHrChatHistoryMessage> history) {
+        if (history == null || history.isEmpty()) return history;
+        return history.stream().map(entry -> {
+            String scrubbed = WaviDataMinimizer.minimize(entry.content());
+            return scrubbed.equals(entry.content()) ? entry
+                    : new MyHrChatHistoryMessage(entry.role(), scrubbed, entry.provenance());
+        }).toList();
+    }
+
     // --- Claude tool-use agent (WaviAgentLoop) ----------------------------------------------------------------------
+
+    /**
+     * Centralized external-processing authorization (no Company Admin activation). Every Claude request a Wavy turn can
+     * make - the agent, semantic routing and its shadow mode, general answers and policy answers - needs it for the
+     * actor's organization. Spring
+     * always sets it (DENY_ALL when no decision source exists); null only where a test builds the service directly.
+     */
+    private ExternalRecordProcessingAuthorization wavyAiAuthorization;
+
+    @Autowired
+    void configureWavyAiAuthorization(org.springframework.beans.factory.ObjectProvider<ExternalRecordProcessingAuthorization> authorization) {
+        useWavyAiAuthorization(authorization.getIfAvailable(() -> ExternalRecordProcessingAuthorization.DENY_ALL));
+    }
+
+    /** Also used by tests. */
+    void useWavyAiAuthorization(ExternalRecordProcessingAuthorization authorization) {
+        wavyAiAuthorization = authorization;
+    }
+
+    /**
+     * Whether Claude may be asked anything for this actor's turn: their organization (from the verified actor, never the
+     * request) is authorized for external processing. Read once per request, so an organizational opt-out applies to the
+     * next question. A failure to read the decision is a refusal.
+     */
+    private boolean wavyAiPermitted(VerifiedMyHrActor actor) {
+        ExternalRecordProcessingAuthorization authorization = wavyAiAuthorization;
+        if (authorization == null) return true;
+        if (actor == null || actor.organizationId() == null || actor.role() == null) return false;
+        Map<String, Boolean> decided = WAVY_AI_DECISIONS.get();
+        String key = actor.organizationId() + ":" + actor.role();
+        Boolean known = decided == null ? null : decided.get(key);
+        if (known != null) return known;
+        boolean permitted;
+        try {
+            permitted = authorization.permits(actor.organizationId(), actor.role());
+        } catch (RuntimeException unavailable) {
+            permitted = false;
+        }
+        if (decided != null) decided.put(key, permitted);
+        return permitted;
+    }
+
+    /** Semantic routing, only for an organization with Wavy AI enabled; otherwise every path behaves as if it were off. */
+    private boolean routerOn(VerifiedMyHrActor actor) {
+        return semanticRouting != null && wavyAiPermitted(actor);
+    }
 
     /** Null, or disabled, unless waypoint.myhr.agent.enabled is true; it also needs an authorized organization. */
     private WaviAgentLoop agentLoop;
@@ -8696,24 +9212,44 @@ public class MyHrChatService {
     }
 
     /**
-     * The agent: Claude understands the message, chooses and chains the registered tools (each gated and executed for
-     * the verified actor), and writes the answer from their results. Null means it did not answer (disabled, not
-     * authorized, over a limit, a provider failure, or an answer the grounding check rejected), and the existing
-     * pipeline answers exactly as before. A policy or general question is handed to that pipeline too, so approved
-     * policy text still comes only from the grounded, cited path.
+     * The one way Wavy answers whenever the Claude agent is wired (always, under Spring). Claude understands the message,
+     * chooses and chains the registered tools (each gated and executed for the verified actor, within their role and
+     * organization) and writes the answer from their results. A question about what a company policy says goes to the
+     * cited answer from approved policy documents, also written by Claude. Nothing else answers: when Claude cannot -
+     * Wavy AI off for the organization, unavailable, over a limit, or an answer it could not verify - the user is told so
+     * honestly and nothing is guessed.
      */
-    private MyHrChatResponse agentResponse(String message, Conversation conversation, VerifiedMyHrActor actor, Turn turn) {
-        if (!agentActive() || actor == null || toolLayer == null) return null;
+    private MyHrChatResponse wavyResponse(String message, Conversation conversation, VerifiedMyHrActor actor, Turn turn) {
+        if (actor == null) return honestReply(turn, "no-actor", WAVY_UNAVAILABLE_REPLY);
+        // The same per-request decision as every other Claude path; an unreadable decision is a refusal.
+        if (!wavyAiPermitted(actor)) return honestReply(turn, "wavy-ai-off", WAVY_AI_OFF_REPLY);
+        if (!agentActive() || toolLayer == null) return honestReply(turn, "agent-off", WAVY_UNAVAILABLE_REPLY);
         // Names are exchanged for opaque handles for this actor and login session; the people come from records the
         // actor may already see, read fresh every time they are needed.
         WaviAgentLoop.Scope scope = conversation.session() == null ? null
-                : new WaviAgentLoop.Scope(conversation.session().fingerprint(), () -> agentPeople(actor));
-        WaviAgentLoop.Outcome outcome = agentLoop.run(actor, message, conversation.agentHistory(), turn.previousState,
+                : new WaviAgentLoop.Scope(conversation.session().fingerprint(), () -> agentPeople(actor),
+                        () -> organizationNamesForMasking(actor), () -> policyRead(actor, message, conversation),
+                        reply -> UNANSWERED_REPLIES.contains(reply)
+                                || (reply != null && reply.startsWith(HOURLY_LIMIT_REPLY_START)));
+        // Every session-verified turn of this conversation, not only the ones already approved for external use: the
+        // loop replays them minimized (names as handles, identifiers removed) and drops any turn that still is not safe,
+        // so a follow-up two or three turns later keeps its subject, records and period. The agent only runs for an
+        // organization approved for external processing of its records.
+        WaviAgentLoop.Outcome outcome = agentLoop.run(actor, message, conversation.raw(), turn.previousState,
                 LocalDate.now(clock), toolLayer, scope);
         // The verified dialogue state survives a grounding problem: tools that ran still tell the next follow-up what
         // "those" means, whether or not the model's wording could be verified.
-        if (outcome.lastTool() != null && outcome.answered()) turn.answeredWith(outcome.lastTool(), outcome.lastArguments());
-        if (!outcome.answered()) return null;
+        if (outcome.lastTool() != null && outcome.answered()) {
+            turn.answeredWith(outcome.lastTool(), outcome.lastArguments());
+            turn.interpretAsDecided(outcome.lastTool(), outcome.lastArguments(), LocalDate.now(clock));
+        }
+        if (outcome.kind() == WaviAgentLoop.Kind.HANDOFF) return policyAnswer(message, conversation, actor, turn);
+        // The user's own hourly limit is not system load: they are told which limit it is and when they can ask again.
+        if ("rate-limited".equals(outcome.reason())) {
+            return honestReply(turn, "rate-limited", hourlyLimitReply(agentLoop.questionsPerHour(),
+                    agentLoop.retryAfter(actor.userId())));
+        }
+        if (!outcome.answered()) return declinedReply(outcome.reason(), turn);
         // An exchange the model saw stays usable as external history, but not one that holds data the model never saw
         // (a withheld result, or the tool results themselves) and not one the server filled with real names: those
         // are restricted. Follow-ups still work: the model is given the handle version of the last exchange.
@@ -8722,7 +9258,98 @@ public class MyHrChatService {
                 ? (outcome.localOnly() || outcome.namesRevealed() ? "agent-restricted" : "agent") : "agent-fallback");
         turn.provider("claude-agent;" + turn.servedBy);
         MyHrChatResponse response = new MyHrChatResponse(outcome.text());
-        return outcome.pageKeys().isEmpty() ? response : response.withActions(outcome.pageKeys());
+        if (!outcome.citations().isEmpty()) {
+            // Approved policy sources the answer rests on, shown exactly as the Knowledge Base cites them.
+            response = new MyHrChatResponse(outcome.text(), MyHrKnowledgeStatus.GROUNDED, chatCitations(outcome.citations()));
+            turn.answeredWithPolicy(outcome.citations());
+        }
+        // Always the server's own list, empty included: with none, the browser would choose buttons from the question's
+        // wording, beside an answer that does not rest on those pages.
+        return turn.routedBy(RouteStage.AGENT, response.withActions(outcome.pageKeys()));
+    }
+
+    /** The fixed replies of a turn that ended without an answer: replayed later as a finished, unanswered turn. */
+    private static final Set<String> UNANSWERED_REPLIES = Set.of(WAVY_UNAVAILABLE_REPLY.strip(), WAVY_BUSY_REPLY.strip(),
+            WAVY_SPEND_LIMIT_REPLY.strip(), WAVY_TOO_LONG_REPLY.strip(), WAVY_NOT_SENT_REPLY.strip(),
+            DATA_UNAVAILABLE_REPLY.strip(), WAVY_AI_OFF_REPLY.strip());
+
+    /**
+     * The Knowledge Base as one source of the agent's turn: the same retrieval, organization filter, audience levels,
+     * document approval and external-processing decision as the policy pipeline (prepareGrounding), returned as
+     * structured evidence instead of a separate answer. Excerpts go to the model only when this organization allows
+     * the AI to process exactly these excerpts; otherwise the model learns only that they cannot be shown.
+     */
+    private WaviAgentLoop.PolicyRead policyRead(VerifiedMyHrActor actor, String message, Conversation conversation) {
+        PreparedGrounding prepared = prepareGrounding(actor, message, conversation);
+        if (prepared == null) return WaviAgentLoop.PolicyRead.unavailable();
+        MyHrKnowledgeGrounding.Grounding grounding = prepared.grounding();
+        log.info("{} request={} policy-read state={} destination={} sources={}", PROVIDER_USED_MARKER, requestId(),
+                grounding.state(), prepared.destination(), grounding.sources().size());
+        return switch (grounding.state()) {
+            case UNAVAILABLE -> WaviAgentLoop.PolicyRead.unavailable();
+            case NONE_FOUND -> new WaviAgentLoop.PolicyRead("NONE", "No approved policy passage matched this question. "
+                    + "This says nothing about whether such a policy exists outside the approved documents.", List.of());
+            case FOUND -> {
+                if (prepared.destination() != PolicyDestination.CLAUDE || grounding.sources().isEmpty()) {
+                    yield new WaviAgentLoop.PolicyRead("RESTRICTED", "Approved policy passages match this question, but "
+                            + "they may not be processed by the AI assistant here. Tell the user to read them in the "
+                            + "Knowledge Base.", List.of());
+                }
+                StringBuilder text = new StringBuilder();
+                for (MyHrKnowledgeGrounding.Source source : grounding.sources()) {
+                    text.append("[S").append(source.number()).append("] ").append(source.title());
+                    if (source.approvedOn() != null) text.append(" (approved ").append(source.approvedOn()).append(')');
+                    text.append(":\n");
+                    for (String excerpt : source.excerpts()) text.append("- ").append(excerpt.strip()).append('\n');
+                }
+                yield new WaviAgentLoop.PolicyRead("POLICY", text.toString().strip(), grounding.sources());
+            }
+        };
+    }
+
+    /**
+     * Why Claude did not answer, told honestly. Nothing was guessed and no other system answered; the previous verified
+     * subject is kept, so the next follow-up still knows what "those" means.
+     */
+    private MyHrChatResponse declinedReply(String reason, Turn turn) {
+        String cause = reason == null ? "unknown" : reason;
+        String reply;
+        if ("UNMASKABLE_NAME".equals(cause)) reply = WAVY_OUT_OF_SCOPE_PERSON_REPLY;
+        // The review found the answer outside the organization's scope and no in-scope version could be verified.
+        else if (WaviAgentLoop.OUT_OF_SCOPE.equals(cause)) reply = MyHrScopeGuard.OUT_OF_SCOPE_REPLY;
+        else if ("not-authorized".equals(cause)) reply = WAVY_AI_OFF_REPLY;
+        else if (cause.equals("rate-limited") || cause.equals("provider-rate-limited") || cause.equals("busy") || cause.equals("organization-limit")) reply = WAVY_BUSY_REPLY;
+        else if (cause.endsWith("ClaudeSpendLimitException")) reply = WAVY_SPEND_LIMIT_REPLY;
+        else if (cause.endsWith("ClaudeSafetyRefusalException")) reply = REFUSAL_REPLY;
+        else if (cause.equals("deadline") || cause.equals("tool-round-limit") || cause.equals("token-budget")) reply = WAVY_TOO_LONG_REPLY;
+        else if (cause.startsWith("outbound-guard")) reply = WAVY_NOT_SENT_REPLY;
+        else reply = WAVY_UNAVAILABLE_REPLY;
+        return honestReply(turn, cause, reply);
+    }
+
+    private MyHrChatResponse honestReply(Turn turn, String cause, String reply) {
+        log.info("{} request={} provider=none wavy-declined={}", PROVIDER_USED_MARKER, requestId(), cause);
+        turn.keepPreviousState = true;
+        turn.permitExternalUse();
+        turn.servedBy("wavy-declined");
+        return turn.routedBy(RouteStage.AGENT, new MyHrChatResponse(reply).withActions(List.of()));
+    }
+
+    /**
+     * What a company policy says: the cited answer from approved policy documents (Claude when the organization approved
+     * the excerpts, under the same Wavy AI decision), or an honest reply when policy answers are not turned on here.
+     */
+    private MyHrChatResponse policyAnswer(String message, Conversation conversation, VerifiedMyHrActor actor, Turn turn) {
+        PreparedGrounding grounding = prepareGrounding(actor, message, conversation);
+        if (grounding == null) {
+            log.info("{} request={} provider=none policy=unavailable", PROVIDER_USED_MARKER, requestId());
+            turn.permitExternalUse();
+            turn.servedBy("policy-unavailable");
+            return turn.routedBy(RouteStage.PROVIDER_PATH, new MyHrChatResponse(MyHrKnowledgeGrounding.POLICY_UNAVAILABLE_ANSWER,
+                    MyHrKnowledgeStatus.KNOWLEDGE_UNAVAILABLE, List.of()));
+        }
+        turn.servedBy("policy");
+        return turn.routedBy(RouteStage.PROVIDER_PATH, groundedResponse(grounding, message, conversation, turn, actor));
     }
 
     /**
@@ -8730,12 +9357,25 @@ public class MyHrChatService {
      * and for a reviewer everyone in their scope with each one's manager. Read fresh on every call; nothing else is
      * ever hidden or revealed.
      */
+    /** Every name in the actor's own organization, read locally so out-of-scope names can be masked; never sent. */
+    private List<String> organizationNamesForMasking(VerifiedMyHrActor actor) {
+        try {
+            List<String> names = employeeManagementService.organizationNamesForMasking(actor.userId());
+            return names == null ? List.of() : names;
+        } catch (UnauthorizedException | com.waypoint.exception.BusinessException unavailable) {
+            return List.of();
+        }
+    }
+
     private List<WaviPersonHandles.Person> agentPeople(VerifiedMyHrActor actor) {
         List<WaviPersonHandles.Person> people = new ArrayList<>();
         try {
             var own = employeeManagementService.getOwnDetail(actor.userId());
             if (own != null) {
-                people.add(new WaviPersonHandles.Person(own.userId(), own.name()));
+                // The name the user's own record shows (a Company Admin without an employee profile: their admin name),
+                // so it is exchanged for a handle like every other name.
+                people.add(new WaviPersonHandles.Person(own.userId(),
+                        own.role() == UserRole.COMPANY_ADMIN ? companyAdminName(own) : own.name()));
                 if (own.reportingManager() != null) {
                     people.add(new WaviPersonHandles.Person(own.reportingManager().userId(), own.reportingManager().name()));
                     // Also by name alone: the manager's name appears in text whether or not they are in the review scope.
@@ -8834,7 +9474,8 @@ public class MyHrChatService {
     /** Hands the message to shadow mode with what answered it; any problem there never reaches the user. */
     private void shadowObserve(String message, Conversation conversation, VerifiedMyHrActor actor, Turn turn,
                                MyHrChatResponse response) {
-        if (shadowRouting == null || actor == null || response == null || toolLayer == null) return;
+        if (shadowRouting == null || actor == null || response == null || toolLayer == null
+                || !wavyAiPermitted(actor)) return;
         try {
             WaviDialogueStore.State answered = turn.dialogue.get();
             WaviShadowRouting.Served served = answered != null && !WaviTools.POLICY_QUESTION.equals(answered.tool())
@@ -9522,7 +10163,60 @@ public class MyHrChatService {
                 }
             }
         }
-        return full.isEmpty() ? partial : full;
+        if (!full.isEmpty()) return full;
+        if (!partial.isEmpty()) return partial;
+        // Nothing matched as written: a misspelled first or last name ("Ashaa", "Jhon") still finds the people in scope
+        // it is one typing slip away from. Several such people are returned together, so the caller asks which one.
+        List<T> close = new ArrayList<>();
+        String[] words = text.strip().split(" ");
+        for (T candidate : candidates) {
+            String value = name.apply(candidate);
+            if (value == null || value.isBlank()) continue;
+            boolean near = false;
+            for (String part : value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9 ]", " ").strip().split("\\s+")) {
+                for (String word : words) {
+                    if (oneSlipApart(word, part)) {
+                        near = true;
+                        break;
+                    }
+                }
+                if (near) break;
+            }
+            if (near) close.add(candidate);
+        }
+        return close;
+    }
+
+    /**
+     * One typing slip apart: one letter added, dropped or changed (words of five or more letters), or two neighbouring
+     * letters swapped (four or more). Shorter words never match, so ordinary words are not read as names.
+     */
+    static boolean oneSlipApart(String word, String name) {
+        if (word == null || name == null || word.equals(name)) return false;
+        int lw = word.length();
+        int ln = name.length();
+        if (Math.min(lw, ln) < 4 || Math.abs(lw - ln) > 1) return false;
+        if (lw == ln) {
+            int first = -1;
+            int differences = 0;
+            for (int i = 0; i < lw; i++) {
+                if (word.charAt(i) != name.charAt(i)) {
+                    if (differences++ == 0) first = i;
+                }
+            }
+            if (differences == 2 && first + 1 < lw && word.charAt(first) == name.charAt(first + 1)
+                    && word.charAt(first + 1) == name.charAt(first)) {
+                return true;
+            }
+            return differences == 1 && lw >= 5;
+        }
+        if (Math.max(lw, ln) < 5) return false;
+        String longer = lw > ln ? word : name;
+        String shorter = lw > ln ? name : word;
+        for (int skip = 0; skip < longer.length(); skip++) {
+            if ((longer.substring(0, skip) + longer.substring(skip + 1)).equals(shorter)) return true;
+        }
+        return false;
     }
 
     /** The person in scope whose employee ID appears in the message (exact, case-insensitive), or null. */
@@ -10838,7 +11532,9 @@ public class MyHrChatService {
         List<String[]> items = collected.items();
         String noun = collected.noun();
         String page = collected.page();
-        String scope = hr ? "waiting for your review" : "waiting for review in your organization";
+        String scope = hr ? "waiting for your review"
+                : queue == WaviTools.ReviewQueue.DOCUMENT_REQUESTS ? "waiting for you"
+                : "waiting for review in your organization";
         // The question's period or age condition: applied to timesheets and said; other queues can't apply one.
         QueueFilter filter = queueFilter(REQUEST_QUESTION.get());
         if (filter != null) {
@@ -10851,9 +11547,9 @@ public class MyHrChatService {
                         + " Open the page below to see their dates.").withActions(List.of(page));
             }
         }
-        // A Company Admin approves documents HR has submitted; a request HR is still preparing is not waiting for them,
-        // but is said, so the two stages are never silently merged or dropped.
-        String preparing = !hr && queue == WaviTools.ReviewQueue.DOCUMENT_REQUESTS ? preparingByHrNote(actor, person) : "";
+        // A Company Admin approves documents HR has submitted; a request someone else is still preparing is not waiting
+        // for them, but is said, so the stages are never silently merged or dropped.
+        String preparing = collected.note();
         if (items.isEmpty()) {
             return new MyHrChatResponse("No " + noun + "s " + (person == null ? "" : "from "
                     + displayName(person.person().name()) + " ") + "are " + scope + " right now." + preparing)
@@ -10864,7 +11560,7 @@ public class MyHrChatService {
         StringBuilder reply = new StringBuilder().append(items.size()).append(' ').append(plural(items.size(), noun))
                 .append(" from ").append(person != null ? displayName(person.person().name())
                         : people + " " + (people == 1 ? "person" : "people")).append(' ')
-                .append(items.size() == 1 ? "is " : "are ").append(scope).append(':');
+                .append(items.size() == 1 ? "is " : "are ").append(scope).append(collected.breakdown()).append(':');
         // Rows with identical visible details are separate records (for example two submissions made the same minute):
         // say so instead of showing what looks like a duplicate.
         java.util.Map<String, Integer> sameDetails = new java.util.HashMap<>();
@@ -10939,20 +11635,6 @@ public class MyHrChatService {
                 olderThan, label, aboutTimesheets, inclusive);
     }
 
-    /** " N document requests are still being prepared by HR ..." for a Company Admin's organization; "" when none. */
-    private String preparingByHrNote(VerifiedMyHrActor actor, ScopedPerson person) {
-        List<com.waypoint.dto.myhr.DocumentRequestResponse> visible = documentRequestService == null ? List.of()
-                : documentRequestService.list(actor.userId());
-        long preparing = (visible == null ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible).stream()
-                .filter(request -> request != null && request.status() == DocumentRequestStatus.PENDING)
-                .filter(request -> person == null || person.person().userId().equals(request.requestedByUserId())
-                        || person.person().userId().equals(request.requestedForUserId()))
-                .count();
-        if (preparing == 0) return "";
-        return "\n" + preparing + " " + plural((int) preparing, "document request") + (preparing == 1 ? " is" : " are")
-                + " still being prepared by HR and " + (preparing == 1 ? "isn't" : "aren't") + " waiting for your approval.";
-    }
-
     private static String reviewQueueOutsideRoleReply(WaviTools.ReviewQueue queue) {
         return switch (queue) {
             case TIMESHEETS -> TIMESHEET_QUEUE_REVIEWERS_ONLY;
@@ -10962,7 +11644,7 @@ public class MyHrChatService {
     }
 
     /** One review queue's waiting items: {person key, display line, person name}, in the queue's own scope. */
-    private record QueueItems(String noun, String page, List<String[]> items) { }
+    private record QueueItems(String noun, String page, List<String[]> items, String breakdown, String note) { }
 
     /**
      * How many distinct PEOPLE have items waiting in one queue (not how many items): "how many employees have
@@ -11172,6 +11854,8 @@ public class MyHrChatService {
         List<String[]> items = new ArrayList<>();
         String noun;
         String page;
+        String breakdown = "";
+        String note = "";
         switch (queue) {
             case TIMESHEETS -> {
                 noun = "timesheet";
@@ -11188,10 +11872,12 @@ public class MyHrChatService {
                     if (onlyUserId != null && !onlyUserId.equals(timesheet.employeeUserId())) continue;
                     if (filter != null && !filter.keeps(timesheet, LocalDate.now(clock))) continue;
                     // Each submission is its own record: the submission time tells same-period submissions apart.
+                    boolean assignedToYou = actor.userId().equals(timesheet.reportingManagerUserId());
                     items.add(new String[]{personKey(timesheet.employeeUserId(), timesheet.employeeName()),
                             displayName(timesheet.employeeName()) + " - " + periodText(timesheet.periodStartDate(),
-                                    timesheet.periodEndDate()) + ", " + submittedText(timesheet.submittedAt()),
-                            timesheet.employeeName()});
+                                    timesheet.periodEndDate()) + ", " + submittedText(timesheet.submittedAt())
+                                    + (hr ? "" : assignedToYou ? " (assigned to you)" : " (assigned to another reviewer)"),
+                            timesheet.employeeName(), assignedToYou ? "you" : "other"});
                 }
             }
             case PROFILE_CHANGES -> {
@@ -11204,11 +11890,13 @@ public class MyHrChatService {
                     if (request == null || request.status() != ProfileChangeStatus.PENDING) continue;
                     if (hr && !actor.userId().equals(request.assignedToUserId())) continue;
                     if (onlyUserId != null && !onlyUserId.equals(request.requesterUserId())) continue;
+                    boolean assignedToYou = actor.userId().equals(request.assignedToUserId());
                     items.add(new String[]{personKey(request.requesterUserId(), request.employeeName()),
                             displayName(request.employeeName()) + " - " + fieldLabel(request.fieldName()) + " change"
                                     + (request.requestedAt() == null ? ""
-                                    : ", requested " + formatDay(request.requestedAt().toLocalDate())),
-                            request.employeeName()});
+                                    : ", requested " + formatDay(request.requestedAt().toLocalDate()))
+                                    + (hr ? "" : assignedToYou ? " (assigned to you)" : " (assigned to another reviewer)"),
+                            request.employeeName(), assignedToYou ? "you" : "other"});
                 }
             }
             default -> {
@@ -11217,33 +11905,98 @@ public class MyHrChatService {
                         : MyHrConversationIntents.Page.DOCUMENT_APPROVALS.name();
                 List<com.waypoint.dto.myhr.DocumentRequestResponse> visible =
                         documentRequestService == null ? List.of() : documentRequestService.list(actor.userId());
+                List<String[]> approvals = new ArrayList<>();
+                List<String[]> assigned = new ArrayList<>();
                 for (com.waypoint.dto.myhr.DocumentRequestResponse request : visible == null
                         ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
                     if (request == null) continue;
-                    // The same stages the pending-work summary counts (DocumentRequestService.queueSummary and
-                    // DocumentRequestReminderRules): HR - assigned requests to fulfil (PENDING) and I-983s to review
-                    // (SUBMITTED); Company Admin - a non-I-983 request in SUBMITTED, awaiting their approval. A request
-                    // HR is still preparing (PENDING) is not waiting for the Company Admin.
-                    boolean i983 = request.documentType() == com.waypoint.enums.RequestedDocumentType.I983;
-                    boolean waiting = hr ? actor.userId().equals(request.requestedForUserId())
-                            && (request.status() == DocumentRequestStatus.PENDING
-                                || (i983 && request.status() == DocumentRequestStatus.SUBMITTED))
-                            : request.status() == DocumentRequestStatus.SUBMITTED && !i983;
-                    if (!waiting) continue;
+                    // One workflow definition for every count and list of waiting work (DocumentRequestWorkflow, the
+                    // same rule as the record tools' waitingOn filter): every open step this user takes (prepare,
+                    // provide, revise, send, I-983 review or correction), and for a Company Admin every step any
+                    // Company Admin may take. A step assigned to someone else is not waiting for them.
+                    DocumentRequestWorkflow.Step step = documentStep(request);
+                    if (WaviRecordTools.documentWaiter(actor, request) != WaviRecordTools.Waiter.ME) continue;
+                    boolean approval = step == DocumentRequestWorkflow.Step.ADMIN_APPROVAL;
                     if (onlyUserId != null && !onlyUserId.equals(request.requestedByUserId())
                             && !onlyUserId.equals(request.requestedForUserId())) continue;
                     String what = request.requestTitle() != null && !request.requestTitle().isBlank()
                             ? request.requestTitle() : request.documentType() == null ? "document"
                             : fieldLabel(request.documentType());
-                    items.add(new String[]{personKey(request.requestedByUserId(), request.requestedByName()),
+                    (approval ? approvals : assigned).add(new String[]{personKey(request.requestedByUserId(), request.requestedByName()),
                             displayName(request.requestedByName()) + " - " + what
                                     + (request.requestedAt() == null ? ""
-                                    : ", requested " + formatDay(request.requestedAt().toLocalDate())),
+                                    : ", requested " + formatDay(request.requestedAt().toLocalDate()))
+                                    + " (" + yourStep(step) + ")",
                             request.requestedByName()});
+                }
+                items.addAll(approvals);
+                items.addAll(assigned);
+                if (!hr) {
+                    if (!items.isEmpty()) breakdown = " (" + approvals.size() + " awaiting Company Admin approval in your "
+                            + "organization; " + assigned.size() + " assigned to you to act on)";
+                    note = documentsWaitingOnOthers(actor, visible, onlyUserId, items.size());
                 }
             }
         }
-        return new QueueItems(noun, page, items);
+        if (!hr && !items.isEmpty() && queue != WaviTools.ReviewQueue.DOCUMENT_REQUESTS) {
+            // A Company Admin may review every one of these (TimesheetService.canReview, ProfileChangeRequestService);
+            // which of them are assigned to the Admin is said, never merged silently.
+            long mine = items.stream().filter(item -> item.length > 3 && "you".equals(item[3])).count();
+            breakdown = " (" + mine + " assigned to you; " + (items.size() - mine) + " assigned to "
+                    + (items.size() - mine == 1 ? "another reviewer, which" : "other reviewers, which")
+                    + " you can also review as Company Admin)";
+        }
+        return new QueueItems(noun, page, items, breakdown, note);
+    }
+
+    /** The workflow step of one document request, from the shared definition the queue counts use. */
+    private static DocumentRequestWorkflow.Step documentStep(com.waypoint.dto.myhr.DocumentRequestResponse request) {
+        return DocumentRequestWorkflow.step(request.requestDirection(), request.documentType(), request.status());
+    }
+
+    /** The step, said to the person who is to take it. */
+    private static String yourStep(DocumentRequestWorkflow.Step step) {
+        return switch (step) {
+            case PROVIDE_DOCUMENT -> "for you to provide";
+            case PREPARE -> "for you to prepare";
+            case REVISE -> "returned by the Company Admin, for you to revise";
+            case SEND -> "approved, for you to send";
+            case ADMIN_APPROVAL -> "awaiting your approval";
+            case I983_REVIEW -> "for your I-983 review";
+            case I983_CORRECTION -> "returned, for you to correct";
+            case NO_STEP, CLOSED -> DocumentRequestWorkflow.describe(step);
+        };
+    }
+
+    /**
+     * For a Company Admin: the organization's other open document requests, which wait on someone else (the assigned
+     * person preparing, revising, sending or reviewing them, or an employee correcting one), or on no defined step.
+     * Said beside the queue so open requests are never silently dropped or counted as the Admin's work.
+     */
+    private String documentsWaitingOnOthers(VerifiedMyHrActor actor,
+                                                   List<com.waypoint.dto.myhr.DocumentRequestResponse> visible,
+                                                   String onlyUserId, int waitingForYou) {
+        Map<DocumentRequestWorkflow.Step, Integer> others = new java.util.EnumMap<>(DocumentRequestWorkflow.Step.class);
+        for (com.waypoint.dto.myhr.DocumentRequestResponse request : visible == null
+                ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
+            if (request == null) continue;
+            if (onlyUserId != null && !onlyUserId.equals(request.requestedByUserId())
+                    && !onlyUserId.equals(request.requestedForUserId())) continue;
+            DocumentRequestWorkflow.Step step = documentStep(request);
+            if (!DocumentRequestWorkflow.isOpen(step) || step == DocumentRequestWorkflow.Step.ADMIN_APPROVAL) continue;
+            if (actor.userId().equals(DocumentRequestWorkflow.actingUserId(step, request.requestedByUserId(),
+                    request.requestedForUserId()))) continue;
+            others.merge(step, 1, Integer::sum);
+        }
+        if (others.isEmpty()) return "";
+        int other = others.values().stream().mapToInt(Integer::intValue).sum();
+        int open = other + waitingForYou;
+        List<String> parts = new ArrayList<>();
+        others.forEach((step, count) -> parts.add(count + " " + DocumentRequestWorkflow.describe(step)));
+        return "\nIn all, " + open + " document " + plural(open, "request") + (open == 1 ? " is" : " are")
+                + " open in your organization; " + (waitingForYou == 0 ? "" : "the other ") + other
+                + (other == 1 ? " isn't" : " aren't") + " waiting for you (the step is someone else's, or none is "
+                + "defined): " + String.join("; ", parts) + ".";
     }
 
     private java.util.Set<String> activeDirectReportIds(VerifiedMyHrActor actor) {
@@ -11625,8 +12378,197 @@ public class MyHrChatService {
         return period == null || WaviTimesheetPeriod.Period.LATEST.name().equals(period.toString());
     }
 
+    /**
+     * A router decision's arguments as the decided tool's own schema validated them; null when its tool is unknown or
+     * the arguments are invalid (the tool layer then refuses the decision itself).
+     */
+    private WaviToolArguments.Validated validatedArguments(WaviRouterDecision decision, LocalDate today) {
+        if (toolLayer == null) return null;
+        return toolLayer.registry().find(decision.tool()).map(tool -> tool.schema().validate(decision.arguments(), today))
+                .filter(WaviToolArguments.Validation::valid).map(WaviToolArguments.Validation::arguments).orElse(null);
+    }
+
+    /** Stages whose tool a route picked from its own reading of the words (not a validated router or agent decision). */
+    private static final Set<RouteStage> WORDING_STAGES = java.util.EnumSet.of(RouteStage.DETERMINISTIC, RouteStage.PRECISE,
+            RouteStage.PERIOD_FOLLOW_UP, RouteStage.CONTINUATION, RouteStage.BROAD, RouteStage.INTERPRETED, RouteStage.FRAME);
+
+    /**
+     * The one check every deterministic answer passes: the tool and arguments the answering route recorded must not
+     * contradict what the question states, by the turn's interpretation. A contradiction is answered from the
+     * interpretation (its own decision through the gate, or the clarification that keeps the records asked about);
+     * otherwise the route's answer stands unchanged.
+     */
+    private MyHrChatResponse agreedWithInterpretation(String message, VerifiedMyHrActor actor, Turn turn,
+                                                      MyHrChatResponse response) {
+        if (actor == null || response == null || turn.keepPreviousState || !WORDING_STAGES.contains(turn.stage)) {
+            return response;
+        }
+        WaviDialogueStore.State answered = turn.dialogue.get();
+        if (answered == null || answered.tool() == null) return response;
+        MyHrChatResponse corrected = interpretationConflict(actor, turn, answered.tool(), answered.arguments());
+        return corrected == null ? response : corrected;
+    }
+
+    /** The gate interpretation decisions run through when no tool layer exists: the same catalog and gate. */
+    private volatile WaviToolLayer interpretationGate;
+
+    /**
+     * The gate an interpretation's own decision runs through: the tool layer when one exists; otherwise the same tool
+     * catalog, schema check and role gate, used for nothing else (no flag changes and no other route moves onto it).
+     */
+    private WaviToolLayer interpretationGate() {
+        WaviToolLayer layer = toolLayer;
+        if (layer != null) return layer;
+        WaviToolLayer gate = interpretationGate;
+        if (gate == null) {
+            gate = new WaviToolLayer(new WaviToolRegistry(WaviTools.catalog(new ToolAnswers())));
+            interpretationGate = gate;
+        }
+        return gate;
+    }
+
+    /**
+     * Runs the decision the turn's interpretation names, through the gate (schema, role, the tool's own safety checks
+     * on the message), for the verified actor. Null when there is no decision or the gate or tool cannot answer it, so
+     * the caller's next step applies. The existing answer-completeness rule is applied first, as for every route.
+     */
+    private MyHrChatResponse interpretedDecisionResponse(String message, VerifiedMyHrActor actor, Turn turn,
+                                                         WaviQuestionUnderstanding.Decision decision, String reason) {
+        if (decision == null || actor == null) return null;
+        LocalDate today = LocalDate.now(clock);
+        // The decision must mean what was asked before anything is looked up.
+        if (!decisionAgrees(actor, turn, decision.tool(), decision.arguments(), today)) return null;
+        MyHrChatResponse incomplete = answerCompletenessLimitation(message, decision.tool(), decision.arguments());
+        if (incomplete != null) return incomplete;
+        WaviRouterDecision.Intent intent = WaviTools.OPEN_PAGE.equals(decision.tool()) ? WaviRouterDecision.Intent.NAVIGATE
+                : WaviTools.GET_REVIEW_QUEUE.equals(decision.tool()) ? WaviRouterDecision.Intent.QUEUE
+                : WaviRouterDecision.Intent.RECORD_LOOKUP;
+        WaviToolLayer.Outcome outcome = interpretationGate().execute(
+                WaviRouterDecision.fastPath(intent, decision.tool(), decision.arguments()), actor, today, message);
+        WaviToolResult result = outcome.result();
+        if (result.text() == null || result.kind() == WaviToolResult.Kind.REJECTED || WaviToolLayer.isHandoff(result)
+                || "NO_ANSWER".equals(result.reasonCode())
+                // And still means it once the tool's schema has validated and normalised the arguments.
+                || !decisionAgrees(actor, turn, decision.tool(), outcome.arguments(), today)) {
+            return null;
+        }
+        log.info("{} request={} provider=none interpretation-decision tool={} reason={} interpretation={}",
+                PROVIDER_USED_MARKER, requestId(), decision.tool(), reason, turn.interpretation.code());
+        turn.restrictExternalUse();
+        if (outcome.externallyShareable()) turn.permitExternalUse();
+        turn.answeredWith(decision.tool(), outcome.arguments());
+        turn.interpretAsDecided(decision.tool(), outcome.arguments(), today);
+        MyHrChatResponse response = new MyHrChatResponse(result.text());
+        return result.pageKeys() == null ? response : response.withActions(result.pageKeys());
+    }
+
+    /**
+     * A deterministic route chose a tool its own reading of the words picked. When that contradicts what the question
+     * states (see {@link WaviQuestionUnderstanding#conflict}), the turn's interpretation answers instead - its own
+     * decision through the gate, or the clarification that keeps the records asked about. Null: no conflict.
+     */
+    private MyHrChatResponse interpretationConflict(VerifiedMyHrActor actor, Turn turn, String tool,
+                                                    Map<String, Object> arguments) {
+        WaviQuestionFrame frame = turn.frame;
+        if (frame == null || turn.interpretationValidated || !PRECISE_SUBJECT_TOOLS.contains(tool)) return null;
+        String message = REQUEST_QUESTION.get();
+        // A named person is an entity the interpretation does not carry: the route that resolved the person stands.
+        if (frame.namePart() != WaviQuestionFrame.NamePart.NONE || WaviContinuation.namesPerson(message)) return null;
+        WaviQuestionUnderstanding answered = WaviQuestionUnderstanding.from(tool, arguments, LocalDate.now(clock));
+        boolean statedOwn = frame.ownsRecord() && frame.scope() == WaviQuestionFrame.Scope.SELF;
+        boolean statedScope = frame.scope() == WaviQuestionFrame.Scope.TEAM || frame.scope() == WaviQuestionFrame.Scope.ORGANIZATION;
+        String conflict = turn.interpretation.conflict(answered, actor.role(), statedOwn, statedScope);
+        if (conflict == null) return null;
+        boolean employeeScope = actor.role() == UserRole.EMPLOYEE
+                && turn.interpretation.subject() == WaviQuestionUnderstanding.Subject.AUTHORIZED_SCOPE;
+        RecordScope employeeAsked = employeeScope ? resolveScope(actor, normalizeQuestion(message), message) : null;
+        // An Employee's only scope is their own records: the independent scope check decides. When it reads the question
+        // as theirs ("which timesheets need my action?"), the route's own-records answer stands - it is not a conflict.
+        if (employeeAsked == RecordScope.OWN) return null;
+        log.info("{} request={} provider=none interpretation-conflict={} route-tool={} interpretation={}",
+                PROVIDER_USED_MARKER, requestId(), conflict, tool, turn.interpretation.code());
+        if (employeeScope) {
+            turn.permitExternalUse();
+            MyHrChatResponse others = othersScopeReply(actor, employeeAsked, "interpretation-conflict");
+            if (others != null) return others;
+        }
+        MyHrChatResponse decided = interpretedDecisionResponse(message, actor, turn,
+                withRoutePeriod(interpretedDecision(actor, turn), arguments), "conflict-" + conflict);
+        return decided != null ? decided : interpretationClarification(actor, turn);
+    }
+
+    /**
+     * The interpretation's own decision, made only from what the question states: own records need stated ownership
+     * (the frame's possessive reading, or a follow-up that inherits the previous answer's subject).
+     */
+    private static WaviQuestionUnderstanding.Decision interpretedDecision(VerifiedMyHrActor actor, Turn turn) {
+        WaviQuestionFrame frame = turn.frame;
+        boolean ownershipStated = frame != null && (frame.ownsRecord() || frame.scope() != WaviQuestionFrame.Scope.SELF);
+        return turn.interpretation.decision(actor.role(), ownershipStated);
+    }
+
+    /**
+     * Whether a tool call answers the question as interpreted: its arguments read back through the shared tool-meaning
+     * mapping ({@link WaviQuestionUnderstanding#from}) agree on every slot, and a question asking for people (who,
+     * which employees, how many people) is not answered with records.
+     */
+    private static boolean decisionAgrees(VerifiedMyHrActor actor, Turn turn, String tool, Map<String, Object> arguments,
+                                          LocalDate today) {
+        WaviQuestionUnderstanding decided = WaviQuestionUnderstanding.from(tool, arguments, today);
+        WaviQuestionFrame frame = turn.frame;
+        boolean peopleAsked = frame != null && (frame.has(WaviQuestionFrame.Concept.PEOPLE)
+                || frame.answer() == WaviQuestionFrame.AnswerType.PERSON
+                || frame.answer() == WaviQuestionFrame.AnswerType.PEOPLE_COUNT);
+        if (peopleAsked && decided.domain() != WaviQuestionUnderstanding.Domain.PEOPLE
+                && decided.operation() != WaviQuestionUnderstanding.Operation.NAVIGATE) {
+            return false;
+        }
+        return turn.interpretation.agrees(decided, actor.role());
+    }
+
+    /** Tools whose subject is exact from the tool alone: the user's own records, or the reviewer's scope or queue. */
+    private static final Set<String> PRECISE_SUBJECT_TOOLS = Set.of(WaviTools.GET_MY_TIMESHEETS,
+            WaviTools.LIST_MY_TIMESHEETS, WaviTools.GET_MY_REQUESTS, WaviTools.LIST_MY_REQUESTS,
+            WaviTools.GET_TEAM_TIMESHEETS, WaviTools.GET_REVIEW_QUEUE);
+    /**
+     * The interpretation's decision keeping the timesheet period the route already read and validated, when the decided
+     * tool takes a period; null when the route read a period the decided tool cannot keep (the caller clarifies). The
+     * period arguments are the existing period schema's (its answer-detail argument is not part of the period).
+     */
+    private static WaviQuestionUnderstanding.Decision withRoutePeriod(WaviQuestionUnderstanding.Decision decision,
+                                                                      Map<String, Object> routeArguments) {
+        if (decision == null || routeArguments == null) return decision;
+        Map<String, Object> period = new java.util.LinkedHashMap<>();
+        for (WaviToolArguments.Spec spec : WaviTimesheetPeriod.SCHEMA.specs()) {
+            if (!"detail".equals(spec.name()) && routeArguments.get(spec.name()) != null) {
+                period.put(spec.name(), routeArguments.get(spec.name()));
+            }
+        }
+        if (period.isEmpty()) return decision;
+        if (!WaviTools.GET_TEAM_TIMESHEETS.equals(decision.tool())) return null;
+        Map<String, Object> merged = new java.util.LinkedHashMap<>(decision.arguments());
+        merged.putAll(period);
+        return new WaviQuestionUnderstanding.Decision(decision.tool(), merged);
+    }
+
+    /**
+     * Whether the authorized router reads this question before the keyword routes: only with tiered semantic routing on
+     * (the router is configured and broad routes defer to it), for a new question (follow-ups keep the verified-state
+     * continuation, which consults the router itself), with no clarification pending, from a reviewer whose question
+     * names a kind of record but leaves its owner role-dependent ("the timesheets waiting on my decision"). Waiting work
+     * in general ("my pending items") keeps the grouped pending-work answer, which covers both meanings. Decided from
+     * the turn's interpretation alone; nothing is read.
+     */
+    private boolean routerReadsFirst(String message, VerifiedMyHrActor actor, Turn turn) {
+        return actor != null && routerOn(actor) && broadRoutesDeferToRouter && isReviewer(actor)
+                && turn.interpretation.subject() == WaviQuestionUnderstanding.Subject.ROLE_DEPENDENT
+                && turn.interpretation.workflowRecordLookup() && turn.interpretation.namesRecordType()
+                && (turn.previousState == null || (turn.previousState.pending() == null && independentQuestion(message)));
+    }
+
     private SemanticOutcome semanticResponse(String message, Conversation conversation, VerifiedMyHrActor actor,
                                              Turn turn) {
+        if (!routerOn(actor)) return SemanticOutcome.NONE;
         LocalDate today = LocalDate.now(clock);
         // An independent question is routed exactly as in a fresh conversation: the previous answer's tool and
         // arguments are not offered, so an unrelated earlier topic can never change the tool chosen for it.
@@ -11682,7 +12624,14 @@ public class MyHrChatService {
         if (WaviTools.GET_TEAM_TIMESHEETS.equals(decision.tool()) && isReviewer(actor)
                 && !WaviContinuation.isNegated(routedNormalized) && asksPeopleBySubmission(message, routedNormalized)) {
             log.info("{} request={} provider=router tool={} answer=people", PROVIDER_USED_MARKER, requestId(), decision.tool());
-            return new SemanticOutcome(submittedPeopleResponse(actor, MyHrConversationIntents.periodIn(routedNormalized, today),
+            // The decision's schema-checked period is the period asked; the words are read again only when the
+            // decision names none.
+            WaviToolArguments.Validated validated = validatedArguments(decision, today);
+            MyHrConversationIntents.TimesheetRange decided = validated == null || decision.arguments().get("period") == null
+                    ? null : WaviTimesheetPeriod.range(validated, today);
+            if (validated != null) turn.interpretAsDecided(decision.tool(), decision.arguments(), today);
+            return new SemanticOutcome(submittedPeopleResponse(actor,
+                    decided != null ? decided : MyHrConversationIntents.periodIn(routedNormalized, today),
                     submissionEventOf(routedNormalized), null, false, WaviContinuation.asksCount(routedNormalized), turn),
                     true, true, false);
         }
@@ -11703,6 +12652,7 @@ public class MyHrChatService {
         if (WaviToolLayer.isHandoff(result)) {
             // Policy and general questions keep the existing grounded and provider paths with all their protections;
             // only a vocabulary-based scope refusal is lifted, never an explicit out-of-scope rule.
+            turn.interpretAsDecided(decision.tool(), Map.of(), today);
             return new SemanticOutcome(null, !MyHrScopeGuard.isExplicitlyOutOfScope(message), true, true);
         }
         if (result.kind() == WaviToolResult.Kind.REJECTED && WaviTools.GET_REQUESTABLE_DOCUMENTS.equals(decision.tool())) {
@@ -11746,6 +12696,8 @@ public class MyHrChatService {
             turn.answeredWith(decision.tool(), withResolvedPerson(actor, decision.tool(), outcome.arguments(), message));
         }
         else turn.answeredWith(WaviTools.CLARIFY, WaviTools.CLARIFY.equals(decision.tool()) ? outcome.arguments() : Map.of());
+        turn.interpretAsDecided(result.kind() == WaviToolResult.Kind.CLARIFY ? WaviTools.CLARIFY : decision.tool(),
+                outcome.arguments(), today);
         MyHrChatResponse response = new MyHrChatResponse(result.text());
         return new SemanticOutcome(result.pageKeys() == null ? response : response.withActions(result.pageKeys()), true,
                 true, false);
@@ -11901,6 +12853,11 @@ public class MyHrChatService {
      */
     private MyHrChatResponse viaTools(VerifiedMyHrActor actor, Turn turn, WaviRouterDecision.Intent intent, String tool,
                                       Map<String, Object> arguments, Supplier<MyHrChatResponse> existing) {
+        // The turn's interpretation is authoritative over a route's own reading of the words: a route whose tool
+        // contradicts what the question states is answered from the interpretation instead, or clarified.
+        MyHrChatResponse disagreed = turn == null || actor == null || arguments == null ? null
+                : interpretationConflict(actor, turn, tool, arguments);
+        if (disagreed != null) return disagreed;
         if (toolLayer == null || actor == null || arguments == null) {
             MyHrChatResponse answer = existing.get();
             // The fast-path decision is known even without the tool layer: remembered (tool + enum arguments only)
@@ -12094,11 +13051,9 @@ public class MyHrChatService {
             // The same three queue summaries the review pages and the overview use, scoped by the services to this reviewer.
             MyHrTimesheetQueueSummary timesheets = timesheetService.queueSummary(actor.userId());
             MyHrProfileChangeQueueSummary profileChanges = profileChangeRequestService.queueSummary(actor.userId());
-            long documents = 0;
-            if (documentRequestService != null) {
-                MyHrDocumentRequestQueueSummary summary = documentRequestService.queueSummary(actor.userId());
-                documents = admin ? summary.pendingAdminApproval() : summary.pendingFulfillment() + summary.awaitingI983Review();
-            }
+            // Document work: every request whose current workflow step this reviewer takes, the same definition as
+            // the review-queue list and the record tools' waitingOn filter, so the count and the list always agree.
+            long documents = documentsWaitingOnUser(actor);
             long total = timesheets.submitted() + profileChanges.pending() + documents;
             String text = "Waiting for you (" + (admin ? "in your organization" : "assigned to you") + "): "
                     + timesheets.submitted() + " submitted " + plural(timesheets.submitted(), "timesheet") + " to review; "

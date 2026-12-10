@@ -10,5 +10,10 @@ public enum ExternalProcessingApprovalScope {
      * A Company Admin's explicit exclusion of one knowledge document (every version) from the provider. While ACTIVE it
      * overrides every approval for that document; lifting it (REVOKED) is itself a recorded decision.
      */
-    DOCUMENT_EXCLUSION
+    DOCUMENT_EXCLUSION,
+    /**
+     * A recorded Wavy AI decision for an organization (ACTIVE permits, REVOKED is an opt-out): Claude may word Wavy chat
+     * answers from the minimized results of the user's own authorized record tools. Never covers policy documents, timesheet scanning or person names.
+     */
+    EMPLOYEE_RECORDS
 }

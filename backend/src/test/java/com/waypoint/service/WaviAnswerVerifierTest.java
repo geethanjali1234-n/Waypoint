@@ -53,10 +53,39 @@ class WaviAnswerVerifierTest {
     }
 
     @Test
-    void aSumOrOtherArithmeticOnTheResultsIsNotSupported() {
-        // 40 + 38.5 + 40 = 118.5; 3 + 2 = 5: neither number is stated, counted as rows, or counted as people.
+    void aSumOfThreeFiguresThatTheAnswerDoesNotShowIsNotSupported() {
+        // 40 + 38.5 + 40 = 118.5 with no working shown; 6 is no figure, count, sum, ratio or percentage of the results.
         assertThat(verify("Together they logged 118.5 hours.")).extracting(Problem::token).contains("118.5");
         assertThat(verify("That is 6 items in total.")).extracting(Problem::token).contains("6");
+    }
+
+    @Test
+    void aTotalOfFiguresTheAnswerQuotesIsSupportedWhateverTheNumberOfAddends() {
+        assertThat(verify("[P1] logged 40, and [P2] 38.5 and 40: 118.5 hours together.")).isEmpty();
+        // A quoted addend that is itself unsupported does not make the total supported.
+        assertThat(verify("[P1] logged 41, and [P2] 38.5 and 40: 119.5 hours together.")).extracting(Problem::token)
+                .contains("41", "119.5");
+    }
+
+    /** A record tool's result as the model sees it: Waypoint's totals per person, then the records. */
+    private static final String TOTALS = String.join("\n", "Timesheets you can see that match: 3; by status: SUBMITTED 3.",
+            "Hours: 118.5 h in total.", "Per person:", "- [P1]: 40 h in 1 timesheet", "- [P2]: 78.5 h in 2 timesheets");
+
+    @Test
+    void anAveragePercentageOrRatioOfStatedFiguresIsSupportedRoundedAsWritten() {
+        Evidence evidence = evidence(TOTALS);
+        // Intentional (Astra plan, Step 4): a calculated figure is supported when the answer quotes its operands.
+        for (String answer : List.of("[P2] averaged 39.25 hours per timesheet (78.5 h over 2).",
+                "[P1] logged 40 of the 118.5 hours, 33.8%; [P2] logged 78.5, 66.2%.",
+                "1 of the 3 timesheets is [P1]'s, 33.3%.", "[P2] logged 78.5 h, 1.96 times as many as the 40 h of [P1].",
+                "[P2] logged 78.5 of the 118.5 hours, 66 percent.")) {
+            assertThat(WaviAnswerVerifier.verify(answer, evidence)).as(answer).isEmpty();
+        }
+        // A wrong average or share is still caught, and so is a share with no working shown (it is merely obtainable).
+        for (String answer : List.of("[P2] averaged 47 hours per timesheet.", "[P1] logged 71% of all hours.",
+                "[P1] logged about 34% of all hours.")) {
+            assertThat(WaviAnswerVerifier.verify(answer, evidence)).as(answer).extracting(Problem::kind).contains(Kind.NUMBER);
+        }
     }
 
     @Test
@@ -149,5 +178,23 @@ class WaviAnswerVerifierTest {
     void problemsAreReportedWithTheirKindsForLogsAndNeverTheText() {
         List<Problem> problems = verify("7 timesheets for [P9] on 2026-12-01");
         assertThat(WaviAnswerVerifier.kinds(problems)).contains("NUMBER:1", "DATE:1", "UNKNOWN_HANDLE:1");
+    }
+
+    @Test
+    void aCountQuestionIsAnsweredWithTheNumberTheEvidenceStates() {
+        Evidence evidence = new Evidence();
+        evidence.addResult("Your approved timesheets (4): week of Oct 5, week of Oct 12, week of Oct 19, week of Oct 26.");
+        var count = WaviQuestionUnderstanding.Operation.COUNT;
+        // The count is stated: accepted here, and the figure itself is checked against the evidence by verify().
+        assertThat(WaviAnswerVerifier.answerType("Four... in fact 4 of your timesheets are approved.", evidence, count)).isEmpty();
+        assertThat(WaviAnswerVerifier.verify("4 of your timesheets are approved.", evidence)).isEmpty();
+        // Natural prose that never says how many is not an answer to "how many".
+        assertThat(WaviAnswerVerifier.answerType("Several of your timesheets have been approved.", evidence, count))
+                .extracting(Problem::kind).containsExactly(Kind.MISSING_COUNT);
+        // Other answer types are not checked here; nor is a count question whose results state no number.
+        assertThat(WaviAnswerVerifier.answerType("Several are approved.", evidence, WaviQuestionUnderstanding.Operation.LIST)).isEmpty();
+        Evidence noNumbers = new Evidence();
+        noNumbers.addResult("You have no approved timesheets.");
+        assertThat(WaviAnswerVerifier.answerType("None of your timesheets are approved yet.", noNumbers, count)).isEmpty();
     }
 }

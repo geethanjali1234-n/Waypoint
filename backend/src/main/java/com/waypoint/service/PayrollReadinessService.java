@@ -251,6 +251,51 @@ public class PayrollReadinessService {
                 skippedReady, skippedDuplicate, skippedUnauthorized, skippedNoRecipient, failed, results);
     }
 
+    /**
+     * Read-only timesheet coverage of any date range (a week, a month) for the people this actor may see in Payroll
+     * Readiness, by the SAME rules: the same people (accounts ACTIVE now), the same required work dates (weekends only
+     * when configured), and the same per-date status consolidation. Days after {@code today} are not yet due and are
+     * never counted as missing. Historical account status is not recorded, so a person active now is assumed to have
+     * been required for the whole range; the result says so instead of deciding otherwise.
+     */
+    public List<RangeCoverage> rangeCoverage(String actorUserId, LocalDate from, LocalDate to, LocalDate today) {
+        AuthenticatedMyHrUser actor = requireActor(actorUserId);
+        if (from == null || to == null || to.isBefore(from) || java.time.temporal.ChronoUnit.DAYS.between(from, to) > 92) {
+            throw new IllegalArgumentException("Coverage needs a valid range of at most 93 days");
+        }
+        LocalDate dueEnd = today == null || today.isAfter(to) ? to : today;
+        List<EmployeeContext> employees = scopedEmployees(actor);
+        Set<String> userIds = employees.stream().map(context -> context.profile().getUserId()).collect(Collectors.toSet());
+        Map<String, List<Timesheet>> timesheetsByUser = userIds.isEmpty() ? Map.of() : timesheetRepository
+                .findByOrganizationIdAndUserIdInAndPeriodStartDateLessThanEqualAndPeriodEndDateGreaterThanEqual(
+                        actor.organizationId(), userIds, to, from)
+                .stream()
+                .collect(Collectors.groupingBy(Timesheet::getUserId));
+        List<RangeCoverage> rows = new ArrayList<>();
+        for (EmployeeContext context : employees) {
+            List<Timesheet> timesheets = timesheetsByUser.getOrDefault(context.profile().getUserId(), List.of());
+            CoverageSnapshot whole = coverageSnapshot(new Period(from, from, to, null, null, null), timesheets);
+            CoverageSnapshot due = dueEnd.isBefore(from) ? null
+                    : coverageSnapshot(new Period(from, from, dueEnd, null, null, null), timesheets);
+            rows.add(new RangeCoverage(context.profile().getUserId(), context.profile().getName(),
+                    context.manager() == null ? null : context.manager().name(), context.profile().getStartDate(),
+                    whole.statuses(), timesheets.size(), whole.requiredDays(), whole.coveredDays(),
+                    whole.approvedCoveredDays(), whole.submittedCoveredDays(), whole.hasDraftCoverage(),
+                    whole.hasRejectedCoverage(), due == null ? 0 : due.requiredDays(), due == null ? 0 : due.missingDays()));
+        }
+        return rows;
+    }
+
+    /**
+     * One person's coverage of a range. {@code dueMissingDays} are required work dates up to today with no submitted or
+     * approved coverage; {@code timesheetRecords} 0 means no record touches the range at all.
+     */
+    public record RangeCoverage(String userId, String name, String managerName, LocalDate startDate,
+                                List<TimesheetStatus> statuses, int timesheetRecords, int requiredDays, int coveredDays,
+                                int approvedDays, int submittedDays, boolean draftCoverage, boolean rejectedCoverage,
+                                int dueRequiredDays, int dueMissingDays) {
+    }
+
     public Period resolvePeriod(LocalDate payrollMonthDate) {
         return periodResolver.resolvePayrollMonth(payrollMonthDate);
     }

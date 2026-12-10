@@ -162,7 +162,7 @@ class WaviAnswerSourceDiagnosticTest {
         var options = new WaviEvaluationWorld.Options();
         options.semanticRouter = WaviEvaluationWorld.RouterBehaviour.UNAVAILABLE;
         var world = new WaviEvaluationWorld(WaviEvaluationWorld.EMPLOYEE, options);
-        world.service.useAgentLoop(new WaviAgentLoop(model, (organization, role) -> true,
+        world.service.useAgentLoop(new WaviAgentLoop(CompliantModel.cite(model), (organization, role) -> true,
                 WaviAgentLoop.Settings.defaults(true), Clock.systemUTC()));
         world.service.answerSourceHeader(true);
         response = new MockHttpServletResponse();

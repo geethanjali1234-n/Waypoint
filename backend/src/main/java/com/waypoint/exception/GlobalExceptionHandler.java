@@ -4,6 +4,7 @@ import com.waypoint.common.ApiResponse;
 import com.waypoint.controller.MyHrChatController;
 import com.waypoint.service.OllamaClient;
 import com.waypoint.service.ClaudeChatClient;
+import com.waypoint.service.ClaudeUsageGuard;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -179,6 +180,18 @@ public class GlobalExceptionHandler {
             ClaudeChatClient.ClaudeSpendLimitException exception) {
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new ApiResponse<>(false,
                 "The AI assistant has reached its configured usage limit and cannot answer this request.", null));
+    }
+
+    /**
+     * A per-user, per-organization or concurrency limit refused a paid Claude request before it was sent: 429 with
+     * Retry-After. The limit code is logged by the guard; no user, organization or request content is.
+     */
+    @ExceptionHandler(ClaudeUsageGuard.UsageLimitException.class)
+    public ResponseEntity<ApiResponse<Void>> handleClaudeUsageLimit(ClaudeUsageGuard.UsageLimitException exception) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(exception.retryAfterSeconds()))
+                .body(new ApiResponse<>(false,
+                        "Wavy has reached its AI request limit for now. Please wait and try again.", null));
     }
 
     @ExceptionHandler(ClaudeChatClient.ClaudeRequestRejectedException.class)

@@ -68,6 +68,7 @@ public class ExternalProcessingApprovalService {
     static final String PRIVATE_NEVER_APPROVABLE = "Employee-private content can never be approved for external AI processing";
     static final String CLAUDE_COMPANY_WIDE_ONLY =
             "Claude can only be approved for company-wide policy; HR-only content always stays on the local model";
+    static final String WAVY_AI_NOT_ENABLED = "Wavy AI is already turned off for this organization";
     static final String ORGANIZATION_ALREADY_APPROVED =
             "External processing is already approved for this provider; revoke it first to change its scope";
     static final String NOTHING_TO_REVOKE = "There is no active approval to revoke";
@@ -152,7 +153,69 @@ public class ExternalProcessingApprovalService {
         return new ExternalProcessingStatusResponse(claudeSwitch, ingestionSwitch,
                 activeOrganizationApproval(records, ExternalAiProvider.ANTHROPIC_CLAUDE, ChunkAccessLevel.COMPANY_WIDE) != null,
                 activeOrganizationApproval(records, ExternalAiProvider.VOYAGE_AI, ChunkAccessLevel.HR_ONLY) != null,
+                records.stream().anyMatch(ExternalProcessingApprovalService::isActiveWavyAi),
                 responses);
+    }
+
+    // --- Wavy AI (employee records in chat) -------------------------------------------------------------------
+
+    /**
+     * Company Admin only: whether an ACTIVE Wavy AI decision is recorded for their organization, with its history.
+     * Wavy needs no activation; availability comes from centralized authorization (ExternalRecordProcessingAuthorization).
+     */
+    public com.waypoint.dto.myhr.WavyAiStatusResponse wavyAiStatus(VerifiedMyHrActor actor) {
+        requireAdmin(actor);
+        List<ExternalProcessingApproval> history = approvals.findByOrganizationIdOrderByApprovedAtDesc(actor.organizationId())
+                .stream().filter(record -> record != null && actor.organizationId().equals(record.getOrganizationId())
+                        && record.getProvider() == ExternalAiProvider.ANTHROPIC_CLAUDE
+                        && record.getScope() == ExternalProcessingApprovalScope.EMPLOYEE_RECORDS)
+                .toList();
+        return new com.waypoint.dto.myhr.WavyAiStatusResponse(
+                history.stream().anyMatch(ExternalProcessingApprovalService::isActiveWavyAi),
+                history.stream().map(record -> ExternalProcessingApprovalResponse.of(record, isActiveWavyAi(record))).toList());
+    }
+
+    /**
+     * The organization's opt-out: the next chat request no longer reaches Claude, even where Wavy is authorized
+     * centrally. Revokes any ACTIVE decision; with no decision recorded it records the opt-out itself. History is kept.
+     */
+    public List<ExternalProcessingApprovalResponse> disableWavyAi(VerifiedMyHrActor actor, String reason) {
+        requireAdmin(actor);
+        String why = requireText(reason, MAX_REASON_CHARS, REASON_INVALID, REASON_INVALID);
+        List<ExternalProcessingApproval> active = activeWavyAi(actor).toList();
+        if (!active.isEmpty()) {
+            return revokeAll(actor, active, why, "Wavy AI disabled");
+        }
+        if (!wavyAiStatus(actor).history().isEmpty()) {
+            throw new BusinessException(WAVY_AI_NOT_ENABLED);
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        ExternalProcessingApproval saved = approvals.save(ExternalProcessingApproval.builder()
+                .organizationId(actor.organizationId())
+                .provider(ExternalAiProvider.ANTHROPIC_CLAUDE)
+                .scope(ExternalProcessingApprovalScope.EMPLOYEE_RECORDS)
+                .status(ExternalProcessingApprovalStatus.REVOKED)
+                .approvedByUserId(actor.userId())
+                .approvedAt(now)
+                .revokedByUserId(actor.userId())
+                .revokedAt(now)
+                .revocationReason(why)
+                .build());
+        audit(actor, AuditActionType.EXTERNAL_AI_PROCESSING_REVOKED, saved, "Wavy AI disabled (organization opt-out)");
+        log.info("External AI processing revoked: provider={} scope=EMPLOYEE_RECORDS", saved.getProvider());
+        return List.of(toResponse(saved, List.of(saved), new LinkedHashMap<>(), actor.organizationId()));
+    }
+
+    private java.util.stream.Stream<ExternalProcessingApproval> activeWavyAi(VerifiedMyHrActor actor) {
+        return approvals.findByOrganizationIdAndProviderAndStatus(actor.organizationId(),
+                        ExternalAiProvider.ANTHROPIC_CLAUDE, ExternalProcessingApprovalStatus.ACTIVE).stream()
+                .filter(record -> isActiveWavyAi(record) && actor.organizationId().equals(record.getOrganizationId()));
+    }
+
+    static boolean isActiveWavyAi(ExternalProcessingApproval record) {
+        return record != null && record.getProvider() == ExternalAiProvider.ANTHROPIC_CLAUDE
+                && record.getScope() == ExternalProcessingApprovalScope.EMPLOYEE_RECORDS
+                && record.getStatus() == ExternalProcessingApprovalStatus.ACTIVE;
     }
 
     // --- Organization approvals -----------------------------------------------------------------------------

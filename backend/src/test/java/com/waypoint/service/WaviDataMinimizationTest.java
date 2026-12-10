@@ -34,7 +34,7 @@ class WaviDataMinimizationTest {
     }
 
     @Test
-    void identifiersAndContactFieldsAreNeverSendableWhateverIsAuthorized() {
+    void identifierAndContactFieldsAreSendableUnderApprovalButTheirValuesNeverLeaveWaypoint() {
         ExternalRecordProcessingAuthorization everything = new ExternalRecordProcessingAuthorization() {
             @Override
             public boolean permits(String organization, UserRole role) {
@@ -46,13 +46,28 @@ class WaviDataMinimizationTest {
                 return true;
             }
         };
+        // Work facts go to the provider under the organization's Wavy AI approval (so the answer is the model's own)...
         for (String field : new String[] {"EMPLOYEE_ID", "WORK_EMAIL", "PROFILE"}) {
             var level = WaviExternalDisclosure.classify(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", field), UserRole.EMPLOYEE);
-            assertThat(WaviExternalDisclosure.sendable(level, "org", UserRole.EMPLOYEE, everything)).as(field).isFalse();
+            assertThat(WaviExternalDisclosure.sendable(level, "org", UserRole.EMPLOYEE, everything)).as(field).isTrue();
+            assertThat(WaviExternalDisclosure.sendable(level, "org", UserRole.EMPLOYEE,
+                    ExternalRecordProcessingAuthorization.DENY_ALL)).as(field + " without approval").isFalse();
         }
         for (String field : new String[] {"EMPLOYEE_ID", "WORK_EMAIL", "SUMMARY"}) {
             var level = WaviExternalDisclosure.classify(WaviTools.GET_TEAM_MEMBER, Map.of("field", field), UserRole.HR);
-            assertThat(WaviExternalDisclosure.sendable(level, "org", UserRole.HR, everything)).as(field).isFalse();
+            assertThat(WaviExternalDisclosure.sendable(level, "org", UserRole.HR, everything)).as(field).isTrue();
+        }
+        // ...but the identifier and contact values in them never do: they are sent as placeholders Waypoint fills in.
+        Map<String, String> vault = new java.util.LinkedHashMap<>();
+        String sent = WaviDataMinimizer.minimize(WaviDataMinimizer.withValuePlaceholders(
+                "Ravi Teja: Employee ID: WPT-1002; Work email: ravi.teja@example.test; Phone: +1 415 555 0100", vault));
+        assertThat(sent).doesNotContain("WPT-1002", "ravi.teja@example.test", "555 0100");
+        assertThat(WaviDataMinimizer.sensitiveShape(sent)).isNull();
+        assertThat(vault.values()).containsExactlyInAnyOrder("WPT-1002", "ravi.teja@example.test", "+1 415 555 0100");
+        // Login IDs and account or organization details stay withheld whatever is authorized.
+        for (String field : new String[] {"LOGIN_ID", "ACCOUNT_EMAIL", "ORGANIZATION_EMAIL"}) {
+            var level = WaviExternalDisclosure.classify(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", field), UserRole.EMPLOYEE);
+            assertThat(WaviExternalDisclosure.sendable(level, "org", UserRole.EMPLOYEE, everything)).as(field).isFalse();
         }
     }
 
