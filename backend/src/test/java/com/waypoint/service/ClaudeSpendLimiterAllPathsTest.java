@@ -259,12 +259,12 @@ class ClaudeSpendLimiterAllPathsTest {
     void anUnfamiliarOrDearModelIsPricedConservativelyAndANormalChatCallWouldNotFitASmallCap(@TempDir Path dir) throws Exception {
         Path file = ledger(dir);
         // The default chat model and its default 4096-token allowance: its worst case alone is above a $0.05 cap.
-        ClaudeChatClient client = client(stub(), "claude-sonnet-5", 4096, new ClaudeSpendLimiter(0.05, file, null));
+        ClaudeChatClient client = client(stub(), "claude-opus-5-5", 4096, new ClaudeSpendLimiter(0.05, file, null));
         assertThatThrownBy(() -> client.chat("hello", List.of())).isInstanceOf(ClaudeChatClient.ClaudeSpendLimitException.class);
         assertThat(hits.get()).isZero();
         assertThat(total(file)).isZero();
         // Within the cap a 512-token allowance does fit, and is settled at the conservative rates.
-        ClaudeChatClient small = client(stub(), "claude-sonnet-5", 128, new ClaudeSpendLimiter(0.05, file, null));
+        ClaudeChatClient small = client(stub(), "claude-opus-5-5", 128, new ClaudeSpendLimiter(0.05, file, null));
         small.chat("hello", List.of());
         assertThat(total(file)).isEqualTo((lastInputTokens * 15.0 + 60 * 75.0) / 1_000_000d, org.assertj.core.data.Offset.offset(1e-9));
     }

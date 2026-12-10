@@ -33,7 +33,20 @@ final class WaviAgentTools {
      * that person exactly as if the user had typed their name. No tool schema changes (the router never sees this).
      */
     static final java.util.Set<String> PERSON_AWARE = java.util.Set.of(WaviTools.GET_TEAM_MEMBER,
-            WaviTools.GET_TEAM_TIMESHEETS, CHECK_PERSON_IN_SCOPE);
+            WaviTools.GET_TEAM_TIMESHEETS, CHECK_PERSON_IN_SCOPE, WaviRecordTools.GET_PEOPLE, WaviRecordTools.GET_TIMESHEETS,
+            WaviRecordTools.GET_PROFILE_CHANGE_REQUESTS, WaviRecordTools.GET_DOCUMENT_REQUESTS,
+            WaviRecordTools.GET_AUDIT_HISTORY, WaviRecordTools.GET_I983_WORKFLOWS);
+
+    /**
+     * The tools Wavy's agent is offered in production: the five general record tools (Waypoint's data, read through the
+     * role-scoped services) plus what is not data - the review queues and their server total (Waypoint's own assignment
+     * rules for who must act), the cited policy answer and catalog, and app guidance. The older question-shaped tools stay
+     * registered only for the disconnected legacy routes and are removed with them.
+     */
+    static final java.util.Set<String> OFFERED = java.util.Set.copyOf(java.util.stream.Stream.concat(
+            WaviRecordTools.NAMES.stream(), java.util.stream.Stream.of(WaviTools.GET_REVIEW_QUEUE, GET_WORK_TOTALS,
+                    WaviTools.POLICY_QUESTION, LIST_POLICY_CATALOG, WaviTools.WORKFLOW_HELP, KNOWLEDGE_BASE_HELP,
+                    WaviTools.OPEN_PAGE, WaviTools.EXPLAIN_TERM, WaviTools.GET_REQUESTABLE_DOCUMENTS)).toList());
 
     /**
      * What the agent tells the model about a tool. Mostly the registry's own description; a few are sharper for the
@@ -44,6 +57,17 @@ final class WaviAgentTools {
             case WaviTools.POLICY_QUESTION -> "What a company policy SAYS: rules, limits, entitlements, deadlines, answered "
                     + "from approved policy documents with citations. Not which policies exist or who may see them (use "
                     + "list_policy_catalog for that) and not personal records.";
+            // The two reviewer timesheet tools overlap; say which one answers which question, by meaning not wording.
+            case WaviTools.GET_REVIEW_QUEUE -> registryDescription + " Answers about the WHOLE queue only (everyone "
+                    + "waiting for this user's review). It cannot filter by person: for ONE named or referenced person's "
+                    + "waiting/pending timesheets use get_timesheets with the person and status SUBMITTED, then check "
+                    + "whether the record is awaiting this user's review. Counts here are the items waiting now; "
+                    + "get_timesheets also includes other visible statuses. Its period filters work dates, not submission dates.";
+            case WaviTools.GET_TEAM_TIMESHEETS -> registryDescription + " Includes every status (approved, rejected, "
+                    + "submitted), so its total is NOT the number waiting for review: for 'how many are waiting' over "
+                    + "everyone use get_review_queue. Use this tool for one person (pass status SUBMITTED for their "
+                    + "pending ones), for comparisons between people (call it once per person), for hours, history and "
+                    + "periods.";
             default -> registryDescription;
         };
     }

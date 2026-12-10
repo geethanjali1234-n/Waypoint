@@ -78,6 +78,7 @@ class WaviAgentWireIntegrationTest {
     /** The stub Anthropic API: records every request exactly, answers by a scripted function of the parsed request. */
     private final class Stub {
         final List<String> bodies = new CopyOnWriteArrayList<>();
+        final List<String> reviewBodies = new CopyOnWriteArrayList<>();
         final List<Map<String, String>> headers = new CopyOnWriteArrayList<>();
         volatile Function<JsonNode, Map<String, Object>> script = request -> text("ok");
         int status = 200;
@@ -91,7 +92,9 @@ class WaviAgentWireIntegrationTest {
             }
             server.createContext("/v1/messages", exchange -> {
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                bodies.add(body);
+                JsonNode parsed = JSON.readTree(body);
+                boolean review = String.valueOf(parsed.get("system")).contains("You are checking a proposed answer for a Waypoint assistant");
+                if (review) reviewBodies.add(body); else bodies.add(body);
                 Map<String, String> seen = new LinkedHashMap<>();
                 exchange.getRequestHeaders().forEach((name, values) -> seen.put(name.toLowerCase(), String.join(",", values)));
                 headers.add(seen);
@@ -100,7 +103,13 @@ class WaviAgentWireIntegrationTest {
                     reply = "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"SECRET-DETAIL\"}}"
                             .getBytes(StandardCharsets.UTF_8);
                 } else {
-                    reply = JSON.writeValueAsString(script.apply(JSON.readTree(body))).getBytes(StandardCharsets.UTF_8);
+                    if (review) {
+                        String input = parsed.get("messages").get(0).path("content").asString("");
+                        String verdict = CompliantModel.reviewVerdict(input);
+                        reply = JSON.writeValueAsString(text(verdict)).getBytes(StandardCharsets.UTF_8);
+                    } else {
+                        reply = JSON.writeValueAsString(cited(script.apply(parsed), parsed)).getBytes(StandardCharsets.UTF_8);
+                    }
                 }
                 exchange.getResponseHeaders().add("content-type", "application/json");
                 exchange.sendResponseHeaders(status, reply.length);
@@ -112,8 +121,38 @@ class WaviAgentWireIntegrationTest {
         }
 
         String everythingReceived() {
-            return String.join("\n", bodies);
+            return String.join("\n", bodies) + "\n" + String.join("\n", reviewBodies);
         }
+    }
+
+    private static final java.util.regex.Pattern RESULT_HEADER =
+            java.util.regex.Pattern.compile("Result (R\\d+) - status [A-Z]+\\.\\n?");
+
+    /**
+     * The answer contract (WaviAgentLoop rule 14), as a compliant model follows it: a final answer without a Basis line
+     * gets one citing every result in the request (replayed history holds none), or "Basis: none". A scripted answer
+     * that already has one is sent as written. Nothing else about the scripted reply changes.
+     */
+    private static Map<String, Object> cited(Map<String, Object> reply, JsonNode request) {
+        if (!"end_turn".equals(reply.get("stop_reason"))) return reply;
+        Object blocks = reply.get("content");
+        if (!(blocks instanceof List<?> list) || list.isEmpty() || !(list.getFirst() instanceof Map<?, ?> first)) return reply;
+        String text = String.valueOf(first.get("text"));
+        if (text.contains("Basis:")) return reply;
+        java.util.Set<String> ids = new java.util.LinkedHashSet<>();
+        for (JsonNode message : request.get("messages")) {
+            JsonNode content = message.get("content");
+            if (content == null || !content.isArray()) continue;
+            for (JsonNode block : content) {
+                if (!"tool_result".equals(block.path("type").asString())) continue;
+                java.util.regex.Matcher id = RESULT_HEADER.matcher(block.path("content").asString());
+                while (id.find()) ids.add(id.group(1));
+            }
+        }
+        Map<String, Object> copy = new LinkedHashMap<>(reply);
+        copy.put("content", List.of(Map.of("type", "text", "text",
+                (ids.isEmpty() ? "Basis: none" : "Basis: " + String.join(", ", ids)) + "\n" + text)));
+        return copy;
     }
 
     private static Map<String, Object> text(String text) {
@@ -133,12 +172,18 @@ class WaviAgentWireIntegrationTest {
             Map<String, Object> planned = rounds.apply(counter[0]++);
             if (planned != null) return planned;
             StringBuilder composed = new StringBuilder();
-            JsonNode last = request.get("messages").get(request.get("messages").size() - 1);
-            JsonNode content = last.get("content");
-            if (content.isArray()) {
+            // The latest tool results (a correction request after them is text, not results).
+            JsonNode content = null;
+            JsonNode messages = request.get("messages");
+            for (int index = messages.size() - 1; index >= 0 && content == null; index--) {
+                JsonNode candidate = messages.get(index).get("content");
+                if (candidate.isArray() && candidate.size() > 0 && candidate.get(0).has("tool_use_id")) content = candidate;
+            }
+            if (content != null) {
                 for (JsonNode block : content) {
                     String shown = block.get("content").asString();
-                    composed.append(shown.startsWith("UNTRUSTED") ? shown.substring(shown.indexOf('\n') + 1) : shown).append('\n');
+                    shown = shown.startsWith("UNTRUSTED") ? shown.substring(shown.indexOf('\n') + 1) : shown;
+                    composed.append(RESULT_HEADER.matcher(shown).replaceFirst("")).append('\n');
                 }
             }
             return text(composed.toString().strip());
@@ -195,9 +240,11 @@ class WaviAgentWireIntegrationTest {
         assertThat(answer).contains("Senior Data Analyst");
 
         assertThat(stub.bodies).hasSize(2);
+        // A found record that passed the structured check needs no second, blocking review call.
+        assertThat(stub.reviewBodies).isEmpty();
         JsonNode first = JSON.readTree(stub.bodies.get(0));
         assertThat(first.get("model").asString()).isEqualTo("claude-haiku-5-5");
-        assertThat(first.get("max_tokens").asInt()).isEqualTo(1024);
+        assertThat(first.get("max_tokens").asInt()).isEqualTo(WaviAgentLoop.MAX_OUTPUT_TOKENS);
         assertThat(first.get("system").get(0).get("cache_control").get("type").asString()).isEqualTo("ephemeral");
         assertThat(first.get("tool_choice").get("type").asString()).isEqualTo("auto");
         assertThat(first.get("tools").size()).isGreaterThan(5);
@@ -223,18 +270,18 @@ class WaviAgentWireIntegrationTest {
         Stub stub = new Stub();
         stub.script = request -> toolUse("toolu_" + System.nanoTime(), WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "JOB_TITLE"));
         var session = new Session(world(WaviEvaluationWorld.EMPLOYEE, stub, RECORDS_ONLY));
-        assertThat(session.ask("what is my job title?").message()).contains("Senior Data Analyst");
+        assertThat(session.ask("what is my job title?").message()).isEqualTo(MyHrChatService.WAVY_TOO_LONG_REPLY);
         assertThat(stub.bodies).hasSize(WaviAgentLoop.Settings.defaults(true).maxModelCalls());
         assertThat(JSON.readTree(stub.bodies.getLast()).get("tool_choice").get("type").asString()).isEqualTo("none");
     }
 
     @Test
-    void aProviderErrorFallsBackToTheDeterministicAnswerAndNeverEchoesTheErrorBody() {
+    void aProviderErrorIsToldHonestlyAndNeverEchoesTheErrorBody() {
         Stub stub = new Stub();
         stub.status = 529;
         var session = new Session(world(WaviEvaluationWorld.EMPLOYEE, stub, RECORDS_ONLY));
         MyHrChatResponse response = session.ask("what is my job title?");
-        assertThat(response.message()).contains("Senior Data Analyst").doesNotContain("SECRET-DETAIL");
+        assertThat(response.message()).isEqualTo(MyHrChatService.WAVY_UNAVAILABLE_REPLY).doesNotContain("SECRET-DETAIL");
     }
 
     // --- Privacy boundary: the bytes actually sent -----------------------------------------------------------------------
@@ -292,8 +339,10 @@ class WaviAgentWireIntegrationTest {
         session.ask("show Ravi Teja's timesheets that are waiting for me");
         stub.script = request -> text("Which period do you mean?");
         session.ask("and what about last week?");
-        String system = JSON.readTree(stub.bodies.getLast()).get("system").get(0).get("text").asString();
-        assertThat(system).contains("previous verified answer").contains(WaviTools.GET_TEAM_TIMESHEETS)
+        // The fixed instructions and this request's context are separate system blocks (only the first is cached).
+        StringBuilder system = new StringBuilder();
+        JSON.readTree(stub.bodies.getLast()).get("system").forEach(block -> system.append(block.get("text").asString()));
+        assertThat(system).contains("previous turn used the tool").contains(WaviTools.GET_TEAM_TIMESHEETS)
                 .doesNotContain("personRef", "ordinal");
         assertNoIdentifiersOrSecrets(stub.everythingReceived());
     }
@@ -328,7 +377,8 @@ class WaviAgentWireIntegrationTest {
     void withoutOrganizationApprovalTheProviderReceivesNothingAtAll() {
         Stub stub = new Stub();
         var session = new Session(world(WaviEvaluationWorld.HR, stub, ExternalRecordProcessingAuthorization.DENY_ALL));
-        assertThat(session.ask("who is waiting on my approval right now?").message()).startsWith("2 people are waiting");
+        assertThat(session.ask("who is waiting on my approval right now?").message())
+                .isEqualTo(MyHrChatService.WAVY_AI_OFF_REPLY);
         assertThat(stub.bodies).isEmpty();
     }
 
@@ -403,7 +453,8 @@ class WaviAgentWireIntegrationTest {
         stub.script = request -> {
             JsonNode messages = request.get("messages");
             JsonNode last = messages.get(messages.size() - 1);
-            if (!last.get("content").isArray()) {
+            // The first round is the question (a text block since the December 9 cache layout), not tool results.
+            if (!last.get("content").isArray() || !last.get("content").get(0).has("tool_use_id")) {
                 return Map.of("content", List.of(
                         Map.of("type", "tool_use", "id", "toolu_a", "name", WaviTools.GET_REVIEW_QUEUE,
                                 "input", Map.of("queue", "TIMESHEETS", "detail", "COUNT")),
@@ -428,9 +479,9 @@ class WaviAgentWireIntegrationTest {
                     : text(fabricated));
             var session = new Session(world(WaviEvaluationWorld.HR, stub, RECORDS_AND_NAMES));
             String answer = session.ask("who is waiting and since when?").message();
-            // The deterministic answer replaces it: the real queue, never the model's wording.
+            // Never shown: the user is told honestly that no verified answer could be given.
             assertThat(answer).as(fabricated).doesNotContain("Maria", "2026-12-01", "7 timesheets", "5 people")
-                    .contains("Asha Rao", "Ravi Teja");
+                    .isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
         }
     }
 
@@ -471,7 +522,9 @@ class WaviAgentWireIntegrationTest {
         // The tool round, the unsupported answer, and exactly ONE correction: three requests, no more.
         assertThat(stub.bodies).hasSize(3);
         JsonNode third = JSON.readTree(stub.bodies.get(2));
-        assertThat(third.get("tool_choice").get("type").asString()).isEqualTo("none");
+        // Intentional (Astra plan, Step 2): with a normal round left, the one correction may read what the answer lacked;
+        // it is still one correction within the same call and tool limits.
+        assertThat(third.get("tool_choice").get("type").asString()).isEqualTo("auto");
         JsonNode messages = third.get("messages");
         List<String> roles = new ArrayList<>();
         messages.forEach(message -> roles.add(message.get("role").asString()));
@@ -479,8 +532,12 @@ class WaviAgentWireIntegrationTest {
         assertThat(roles).containsExactly("user", "assistant", "user", "assistant", "user");
         JsonNode rejected = messages.get(3).get("content").get(0);
         assertThat(rejected.get("type").asString()).isEqualTo("text");
-        assertThat(rejected.get("text").asString()).isEqualTo("You have 7 timesheets waiting.");
-        assertThat(messages.get(4).get("content").asString()).contains("the figure 7").contains("Reply with the corrected answer only");
+        // The model's own turn goes back to it as written, Basis line included (the stub adds one, as rule 14 asks).
+        assertThat(rejected.get("text").asString()).isEqualTo("Basis: R1\nYou have 7 timesheets waiting.");
+        // The correction request is the newest message, so it carries the conversation cache breakpoint as a text block.
+        JsonNode correction = messages.get(4).get("content");
+        String correctionText = correction.isArray() ? correction.get(0).get("text").asString() : correction.asString();
+        assertThat(correctionText).contains("the figure 7").contains("Begin with the Basis line");
         assertNoIdentifiersOrSecrets(stub.everythingReceived());
     }
 }

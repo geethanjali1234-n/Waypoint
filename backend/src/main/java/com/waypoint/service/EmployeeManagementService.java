@@ -81,6 +81,25 @@ public class EmployeeManagementService {
     }
 
     /**
+     * Read-only: for exactly the people {@link #list} returns to this actor, the user ID of their active primary
+     * reporting manager. Lets a manager shown by a fallback display name (a login ID) be tied to the verified person.
+     */
+    public Map<String, String> activeManagerUserIds(String actorUserId) {
+        AuthenticatedMyHrUser actor = requireManager(actorUserId);
+        List<User> people = actor.role() == UserRole.HR
+                ? directReportUsers(actor)
+                : userRepository.findByOrganizationIdAndRoleIn(
+                        actor.organizationId(), List.of(UserRole.HR, UserRole.EMPLOYEE));
+        Map<String, String> managers = new java.util.LinkedHashMap<>();
+        activeAssignmentsFor(userIds(people)).forEach((employee, assignment) -> {
+            if (employee != null && assignment != null && assignment.getReportingManagerUserId() != null) {
+                managers.put(employee, assignment.getReportingManagerUserId());
+            }
+        });
+        return managers;
+    }
+
+    /**
      * Only the people whose active primary reporting assignment, in the caller's own organization, names the caller as
      * manager. For HR this equals {@link #list}; for a Company Admin it is their direct reports, not the organization.
      */
@@ -149,12 +168,35 @@ public class EmployeeManagementService {
         return assertCanManage(actor, employeeUserId).getCreatedAt();
     }
 
+    /**
+     * The work e-mail on the authenticated user's OWN employee profile (the value HR and Company Admin see for them on
+     * the Employees page); null when there is no profile or none is recorded. Read-only; for the user's own Wavi answers.
+     */
+    public String ownWorkEmail(String actorUserId) {
+        AuthenticatedMyHrUser actor = authenticatedUserService.require(actorUserId, SELF_SERVICE_ROLES, false);
+        EmployeeProfile profile = employeeProfileRepository.findByUserId(actor.userId()).orElse(null);
+        return profile == null ? null : profile.getWorkEmail();
+    }
+
     public boolean isSoleCompanyAdmin(String actorUserId) {
         AuthenticatedMyHrUser actor = authenticatedUserService.require(actorUserId, SELF_SERVICE_ROLES, false);
         if (actor.role() != UserRole.COMPANY_ADMIN) return false;
         List<User> admins = userRepository.findByOrganizationIdAndRoleIn(actor.organizationId(), List.of(UserRole.COMPANY_ADMIN));
         return admins != null && admins.size() == 1 && actor.userId().equals(admins.get(0).getId())
                 && actor.organizationId().equals(admins.get(0).getOrganizationId());
+    }
+
+    /**
+     * Server-side only, for Wavi's masking: the profile names of everyone in the caller's own organization, so names
+     * the caller may not see can be replaced before any text leaves the process. Never returned to a client or a model.
+     */
+    public List<String> organizationNamesForMasking(String actorUserId) {
+        AuthenticatedMyHrUser actor = authenticatedUserService.require(actorUserId, SELF_SERVICE_ROLES, false);
+        return employeeProfileRepository.findByOrganizationId(actor.organizationId()).stream()
+                .map(EmployeeProfile::getName)
+                .filter(name -> name != null && !name.isBlank())
+                .distinct()
+                .toList();
     }
 
     public MyHrOwnProfileResponse getOwnDetail(String actorUserId) {

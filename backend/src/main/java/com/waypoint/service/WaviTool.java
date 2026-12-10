@@ -37,10 +37,15 @@ interface WaviTool {
     /**
      * @param message the verified user's own message, held by the server. Tools that name a person resolve it only
      *                against records the services already scope to the actor; a model never supplies a name or id.
+     * @param person  the person the agent resolved from a handle against the actor's CURRENT scope, or null
      */
-    record Context(LocalDate today, String message) {
+    record Context(LocalDate today, String message, WaviPersonHandles.Person person) {
+        Context(LocalDate today, String message) {
+            this(today, message, null);
+        }
+
         Context(LocalDate today) {
-            this(today, null);
+            this(today, null, null);
         }
     }
 

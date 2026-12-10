@@ -15,8 +15,7 @@ import java.util.Map;
 
 /**
  * The hours Waypoint's Timesheets page shows in Hours Overview for a range of dates, computed with the SAME rule the
- * page uses ({@code consolidatePeriodEntries(records, start, end, includeDrafts = true)} in TimesheetsPage.jsx), so
- * Wavi and the page never disagree:
+ * page uses ({@code consolidatePeriodEntries} in TimesheetsPage.jsx):
  * <ul>
  *   <li>every submission or resubmission is a separate record; records are ordered by updatedAt, else submittedAt,
  *       else createdAt (oldest first);</li>
@@ -54,6 +53,12 @@ final class TimesheetEffectiveHours {
     private static LocalDateTime orderKey(TimesheetResponse record) {
         return record.updatedAt() != null ? record.updatedAt() : record.submittedAt() != null ? record.submittedAt()
                 : record.createdAt();
+    }
+
+    /** View Hours excludes drafts, while other consumers may explicitly include them. */
+    static Result computeViewHours(List<TimesheetResponse> records, LocalDate from, LocalDate to) {
+        return compute(records == null ? null : records.stream()
+                .filter(record -> record != null && record.status() != TimesheetStatus.DRAFT).toList(), from, to);
     }
 
     static Result compute(List<TimesheetResponse> records, LocalDate from, LocalDate to) {

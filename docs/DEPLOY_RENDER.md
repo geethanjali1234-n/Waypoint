@@ -82,3 +82,37 @@ Google Cloud: enable Gmail API; create an External OAuth Web application client;
 Organization authorization: a Company Admin opens **Organization Settings -> Email & Sender**, selects **Connect Google Account**, authorizes the organization's sender account, and uses the test-email action. A registered Organization Email alone is not authority to send; non-Google providers need a Gmail/Workspace sender authorized to send as that address. A WayPoint Admin authorizes the separate `waypointmyhr@gmail.com` platform account for global OTPs, password resets, registrations, and invitations only.
 
 Rollback: set `GOOGLE_PLATFORM_SENDER_ENABLED=false` to disable platform transactional Gmail, or `GOOGLE_EMAIL_ENABLED=false` to disable organization Gmail routing, then restart/redeploy. Preserve `GOOGLE_TOKEN_ENCRYPTION_KEY`, `GOOGLE_TOKEN_ENCRYPTION_KEY_ID`, and stored connection records so encrypted authorizations remain recoverable on re-enable.
+
+## Wavy (Claude) chat
+
+Wavy has one answering system: Claude, through the agent, using each user's own role-limited Waypoint tools. There is no per-organization activation step: Wavy is available to authenticated Company Admin, HR and Employee users wherever external processing is authorized centrally (below). When it is not authorized, or Claude cannot answer, Wavy says so honestly; no other system answers in its place. Set these under **waypoint-backend -> Environment** (none is in `render.yaml`):
+
+| Variable | Value | Why |
+|---|---|---|
+| `MYHR_CHAT_ENABLED` | `true` | Without it the chat endpoint does not exist. |
+| `WAYPOINT_MYHR_AGENT_ENABLED` | `true` | Turns on the Claude agent. |
+| `CLAUDE_API_KEY` | the workspace key | Set a monthly spend limit on that Anthropic workspace; it is the dollar cap on Render. |
+| `WAYPOINT_MYHR_AGENT_CLAUDE_MODEL` | optional, default `claude-haiku-5-5` | The model that understands questions and writes answers (for example `claude-sonnet-5-5`). |
+| `WAYPOINT_MYHR_AGENT_APPROVED_ORGANIZATION_IDS` | `*`, or a comma-separated list of organization ids | Centralized external-processing authorization. Set it only once the processing arrangement with Anthropic covers those organizations' employee records; `*` covers every organization, including new ones. Unset means Wavy answers nothing. |
+| `WAYPOINT_MYHR_HISTORY_PROVENANCE_KEY` | a random base64 secret of 32+ bytes | Keeps conversation history valid across restarts and Render free-plan spin-downs. |
+| `WAYPOINT_MYHR_CHAT_SHARED_DIALOGUE_ENABLED` | `true` (needs the key above) | Keeps follow-up context ("those", "last week") in MongoDB instead of one instance's memory. |
+
+Leave `WAYPOINT_MYHR_AGENT_SPEND_CAP_USD` and `WAYPOINT_MYHR_AGENT_SPEND_LEDGER_FILE` unset on Render: the free plan has no persistent disk, and a cap whose ledger file is missing refuses every request. An organization's recorded opt-out (a revoked Wavy AI decision) always overrides the central setting; a Company Admin records one with `POST /api/myhr/organization-settings/wavy-ai/disable`. Person names need the separate `WAYPOINT_MYHR_AGENT_APPROVED_PERSON_NAME_ORGANIZATION_IDS`, which never accepts `*`.
+
+## Wavy AI request limits and external record processing
+
+These settings matter only where `CLAUDE_API_KEY` is set. None of them is in `render.yaml`; set one by hand under **waypoint-backend -> Environment** only to change its default.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `MYHR_AI_PER_USER_PER_HOUR` | `60` | Paid Claude general and policy answers per user per hour. |
+| `MYHR_AI_PER_ORGANIZATION_PER_HOUR` | `600` | Paid Claude requests per organization per hour, across every path (also the agent and semantic routing). |
+| `MYHR_AI_MAX_CONCURRENT` | `8` | General and policy answers in flight at once on one backend instance. |
+
+The limits are counted in memory by each backend instance: they start again after every restart or redeploy, and if the backend is scaled to N instances, up to N times these numbers are admitted. Each limit must be 1 or more, or the backend does not start. A chat request over a limit gets HTTP 429 with `Retry-After`, which the app shows as "Wavy is getting a lot of questions right now"; nothing is sent to Claude for it.
+
+Behaviour changes to check when upgrading:
+
+- **General and policy answers are rate-limited** with the defaults above; before, they had no request limit.
+- **Text sent to Claude for a general answer is minimized**: e-mail addresses, phone numbers, employee codes, database ids, links and secrets typed into the question or permitted history are removed first. The local fallback model still receives the original wording.
+- **`waypoint.myhr.agent.spend-cap-usd` must be `0` or a positive amount.** A negative or non-numeric value used to mean "no cap" silently and now stops startup. `0` (the default) still means no cumulative dollar cap, and the backend now logs a warning saying so. A positive cap needs `waypoint.myhr.agent.spend-ledger-file`, or every paid Claude request is refused. The ledger is a file on one instance and is lost with Render's ephemeral disk, so also set a spending limit on the Anthropic workspace itself.

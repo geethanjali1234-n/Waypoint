@@ -181,8 +181,8 @@ class WaviToolLayerTest {
         @SuppressWarnings("unchecked")
         List<String> topics = (List<String>) ((Map<String, Object>) ((Map<String, Object>) workflow.schema()
                 .toJsonSchema().get("properties")).get("topic")).get("enum");
-        assertThat(topics).contains("TIMESHEET_UPLOAD", "TIMESHEET_ENTRY", "PROFILE_CHANGE", "DOCUMENT_REQUEST")
-                .hasSize(16);
+        assertThat(topics).contains("TIMESHEET_UPLOAD", "TIMESHEET_ENTRY", "PROFILE_CHANGE", "DOCUMENT_REQUEST",
+                "REPORTS", "AUDIT_LOG", "CHANGE_PASSWORD").hasSize(19);
         for (WaviEvaluationWorld.Person person : PEOPLE) {
             WaviEvaluationWorld someone = world(person);
             for (String topic : topics) {
@@ -355,7 +355,7 @@ class WaviToolLayerTest {
                     if (person == WaviEvaluationWorld.EMPLOYEE || (person == WaviEvaluationWorld.ADMIN && !peopleTool)) {
                         assertThat(text).as(label).doesNotContain("Ravi Teja");
                     }
-                    assertThat(text.length()).isLessThanOrEqualTo(WaviToolLayer.MAX_REPLY_CHARS);
+                    assertThat(text.length()).isLessThanOrEqualTo(WaviToolLayer.replyLimit(entry.getKey()));
                     if (run.outcome().result().pageKeys() != null) {
                         assertThat(run.outcome().result().pageKeys()).hasSizeLessThanOrEqualTo(WaviToolLayer.MAX_PAGE_KEYS)
                                 .allSatisfy(key -> assertThat(MyHrConversationIntents.Page.valueOf(key)
@@ -470,6 +470,7 @@ class WaviToolLayerTest {
         WaviToolResult result = layer.execute(fast("noisy_tool", Map.of()), employee, TODAY).result();
 
         assertThat(result.text()).hasSize(WaviToolLayer.MAX_REPLY_CHARS).endsWith("…");
+        assertThat(result.reasonCode()).isEqualTo(WaviRecordTools.PARTIAL);
         assertThat(result.pageKeys()).containsExactly("TIMESHEETS", "DASHBOARD", "MY_PROFILE", "DOCUMENT_REQUESTS");
         assertThat(result.toString()).doesNotContain("xxx");
         assertThat(new WaviToolArguments.Validated(Map.of("field", "secret-value")).toString()).doesNotContain("secret");

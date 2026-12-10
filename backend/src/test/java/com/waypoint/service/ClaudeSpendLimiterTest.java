@@ -261,7 +261,7 @@ class ClaudeSpendLimiterTest {
     // --- The agent loop --------------------------------------------------------------------------------------------------------
 
     @Test
-    void aCapRefusalFallsBackToTheNormalAnswerAndNeverOpensTheCircuitBreaker() {
+    void aCapRefusalIsToldHonestlyAndNeverOpensTheCircuitBreaker() {
         AtomicInteger attempts = new AtomicInteger();
         ClaudeChatClient.ToolConversation capped = (system, messages, tools, allow, max) -> {
             attempts.incrementAndGet();
@@ -271,10 +271,10 @@ class ClaudeSpendLimiterTest {
         options.semanticRouter = WaviEvaluationWorld.RouterBehaviour.UNAVAILABLE;
         var world = new WaviEvaluationWorld(WaviEvaluationWorld.EMPLOYEE, options);
         WaviAgentLoop.Settings settings = WaviAgentLoop.Settings.defaults(true);
-        world.service.useAgentLoop(new WaviAgentLoop(capped, (organization, role) -> true, settings, Clock.systemUTC()));
+        world.service.useAgentLoop(new WaviAgentLoop(CompliantModel.cite(capped), (organization, role) -> true, settings, Clock.systemUTC()));
         for (int question = 0; question < settings.breakerThreshold() + 4; question++) {
             String answer = world.service.chat(world.actor, "what is my job title", List.of(), StampedHistory.SESSION).message();
-            assertThat(answer).contains("Senior Data Analyst"); // the deterministic pipeline answered
+            assertThat(answer).isEqualTo(MyHrChatService.WAVY_SPEND_LIMIT_REPLY); // one answering system: told why
         }
         // Every question still asked the cap (the breaker never opened and hid it), and the model was never reached.
         assertThat(attempts.get()).isEqualTo(settings.breakerThreshold() + 4);

@@ -88,7 +88,9 @@ class WaviAgentRolesTest {
                 if (content instanceof List<?> blocks) {
                     for (Object block : blocks) {
                         String shown = String.valueOf(((Map<String, Object>) block).get("content"));
-                        composed.append(shown.startsWith("UNTRUSTED") ? shown.substring(shown.indexOf('\n') + 1) : shown)
+                        // A compliant model does not repeat the "Result R<n> - status" header to the user.
+                        composed.append((shown.startsWith("UNTRUSTED") ? shown.substring(shown.indexOf('\n') + 1) : shown)
+                                        .replaceFirst("^Result R\\d+ - status [A-Z]+\\.[^\\n]*\\n?", ""))
                                 .append('\n');
                     }
                 }
@@ -117,7 +119,7 @@ class WaviAgentRolesTest {
              WaviEvaluationWorld.Options options) {
             options.semanticRouter = WaviEvaluationWorld.RouterBehaviour.UNAVAILABLE;
             world = new WaviEvaluationWorld(person, options);
-            world.service.useAgentLoop(new WaviAgentLoop(model, authorization, WaviAgentLoop.Settings.defaults(true),
+            world.service.useAgentLoop(new WaviAgentLoop(CompliantModel.cite(model), authorization, WaviAgentLoop.Settings.defaults(true),
                     Clock.systemUTC()));
         }
 
@@ -176,10 +178,10 @@ class WaviAgentRolesTest {
         hari.model.turn(round(call(WaviTools.GET_TEAM_TIMESHEETS, Map.of("status", "SUBMITTED"))));
         String answer = hari.ask("and which of those came in last?");
         assertThat(answer).contains("Asha Rao", "Ravi Teja").doesNotContain("Former Report");
-        // The first answer held real names, so it is not replayed as history; the second request carries the handle
-        // version of that exchange in its system text, and no name anywhere.
-        assertThat(hari.model.requests.get(2).toString()).doesNotContain("Asha", "Ravi");
-        assertThat(hari.model.systems.get(2)).contains("who is waiting on me?", "[P1]").doesNotContain("Asha", "Ravi");
+        // Intentional (Astra plan, Step 3): the prior exchange is replayed as the model's own handle-version
+        // question and answer in the message history (no longer in the system text), and no name goes anywhere.
+        assertThat(hari.model.requests.get(2).toString()).contains("who is waiting on me?", "[P1]").doesNotContain("Asha", "Ravi");
+        assertThat(hari.model.systems.get(2)).doesNotContain("Asha", "Ravi");
     }
 
     @Test
@@ -221,16 +223,15 @@ class WaviAgentRolesTest {
     }
 
     @Test
-    void anHrOutageStillAnswersTheTeamQuestionDeterministically() {
+    void anHrOutageIsToldHonestlyAndNoOtherSystemAnswersTheTeamQuestion() {
         Chat hari = new Chat(WaviEvaluationWorld.HR, RECORDS_AND_NAMES);
         hari.model.turn();
         ClaudeChatClient.ToolConversation down = (system, messages, tools, allow, max) -> {
             throw new ClaudeChatClient.ClaudeUnavailableException();
         };
-        hari.world.service.useAgentLoop(new WaviAgentLoop(down, RECORDS_AND_NAMES, WaviAgentLoop.Settings.defaults(true),
+        hari.world.service.useAgentLoop(new WaviAgentLoop(CompliantModel.cite(down), RECORDS_AND_NAMES, WaviAgentLoop.Settings.defaults(true),
                 Clock.systemUTC()));
-        assertThat(hari.ask("who's waiting on my approval right now?"))
-                .startsWith("2 people are waiting for your review:");
+        assertThat(hari.ask("who's waiting on my approval right now?")).isEqualTo(MyHrChatService.WAVY_UNAVAILABLE_REPLY);
     }
 
     @Test
@@ -312,8 +313,8 @@ class WaviAgentRolesTest {
         asha.model.turn(round(call(WaviTools.POLICY_QUESTION, Map.of())));
         String answer = asha.ask("what are we paid when someone is let go?");
         assertThat(answer).doesNotContain("2 weeks of base pay", "26 weeks");
-        // The agent sent no policy text anywhere: the handoff ended its run with no further model call.
-        assertThat(asha.model.calls).isEqualTo(1);
+        // The policy read runs inside the loop: whatever Claude was sent back holds no HR-only text.
+        assertThat(asha.model.everythingSent()).doesNotContain("2 weeks of base pay", "26 weeks");
         verify(asha.world.claude, never()).chat(org.mockito.ArgumentMatchers.<MyHrGroundedPrompt>argThat(prompt ->
                 prompt != null && prompt.toString().contains("2 weeks of base pay")));
     }
@@ -360,13 +361,16 @@ class WaviAgentRolesTest {
     @Test
     void everyRegisteredToolIsClassifiedAndOnlyFieldBasedToolsFailClosedWithoutAField() {
         var world = new WaviEvaluationWorld(WaviEvaluationWorld.HR, new WaviEvaluationWorld.Options());
-        world.service.useAgentLoop(new WaviAgentLoop(new Model(), RECORDS_ONLY, WaviAgentLoop.Settings.defaults(true),
+        world.service.useAgentLoop(new WaviAgentLoop(CompliantModel.cite(new Model()), RECORDS_ONLY, WaviAgentLoop.Settings.defaults(true),
                 Clock.systemUTC()));
         for (WaviTool tool : world.service.toolLayer().registry().all()) {
             WaviExternalDisclosure.Level level = WaviExternalDisclosure.classify(tool.name(), Map.of(), UserRole.HR);
             boolean fieldBased = tool.name().equals(WaviTools.GET_MY_PROFILE_FIELD) || tool.name().equals(WaviTools.GET_TEAM_MEMBER)
                     || tool.name().equals(WaviTools.UNSUPPORTED_FIELD);
-            if (!fieldBased) {
+            if (tool.name().equals(WaviRecordTools.GET_NOTIFICATIONS) || tool.name().equals(WaviRecordTools.GET_I983_WORKFLOWS)
+                    || tool.name().equals(WaviRecordTools.GET_WORKFORCE_REPORT) || tool.name().equals(WaviRecordTools.GET_TIMESHEET_REPORT)) {
+                assertThat(level).as(tool.name()).isEqualTo(WaviExternalDisclosure.Level.LOCAL_ONLY);
+            } else if (!fieldBased) {
                 assertThat(level).as("unclassified tool: " + tool.name()).isNotEqualTo(WaviExternalDisclosure.Level.LOCAL_ONLY);
             } else {
                 assertThat(level).as(tool.name()).isEqualTo(WaviExternalDisclosure.Level.LOCAL_ONLY);

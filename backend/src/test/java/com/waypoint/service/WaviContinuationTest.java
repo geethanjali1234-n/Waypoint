@@ -670,8 +670,9 @@ class WaviContinuationTest {
             assertThat(WaviExternalDisclosure.classify(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", field), UserRole.EMPLOYEE))
                     .as(field).isEqualTo(WaviExternalDisclosure.Level.LOCAL_ONLY);
         }
+        // A start date is a work fact: sent with the person as a handle, under the organization's Wavy AI approval.
         assertThat(WaviExternalDisclosure.classify(WaviTools.GET_TEAM_MEMBER, Map.of("field", "START_DATE"), UserRole.HR))
-                .isEqualTo(WaviExternalDisclosure.Level.LOCAL_ONLY);
+                .isEqualTo(WaviExternalDisclosure.Level.NAMED);
     }
 
     // --- Explicit new questions never inherit the approval-queue context -------------------------------------------
@@ -1870,7 +1871,8 @@ class WaviContinuationTest {
             com.waypoint.enums.DocumentRequestStatus status) {
         return new com.waypoint.dto.myhr.DocumentRequestResponse(id, by.userId(), null, null, null, null, null, null,
                 by.name(), by.role(), forUser.userId(), null, forUser.name(), forUser.role(), type, "Document " + id,
-                List.of(), null, null, null, null, List.of(), List.of(), null, status, null, null, null, null, null, null,
+                // Employee requests to HR: direction TO_MANAGER, as every stored one has.
+                List.of(), null, null, null, "TO_MANAGER", List.of(), List.of(), null, status, null, null, null, null, null, null,
                 java.time.LocalDateTime.of(2026, 11, 1, 9, 0), null, null, null, false);
     }
 
@@ -1911,10 +1913,11 @@ class WaviContinuationTest {
         String waitingAdmin = adminPeople.ask("Who is waiting for my approval?").text();
         assertThat(documentCount(waitingAdmin)).as(waitingAdmin).isEqualTo(1);
 
-        // HR: requests assigned to them to fulfil (2) and the I-983 to review (1).
+        // HR: every workflow step assigned to them (here 2 to fulfil and 1 I-983 to review), one definition for the
+        // count and the list.
         Conversation hr = fixedChat(WaviEvaluationWorld.HR);
         stubDocumentStages(hr);
-        assertThat(hr.ask("What needs my approval?").text()).contains("2 document requests to fulfill and 1 I-983 request to review");
+        assertThat(hr.ask("What needs my approval?").text()).contains("3 document requests to act on");
         Conversation hrPeople = fixedChat(WaviEvaluationWorld.HR);
         stubDocumentStages(hrPeople);
         String waitingHr = hrPeople.ask("Who is waiting for my approval?").text();
@@ -3797,7 +3800,9 @@ class WaviContinuationTest {
     @Test
     void pendingTimesheetsByEmployeeStayInEachRolesScope() {
         Scoped admin = askScoped(WaviEvaluationWorld.ADMIN, "HIGH", "Which employees have pending timesheets?");
-        assertThat(admin.text()).startsWith("3 timesheets from 2 people are waiting for review in your organization:")
+        // A Company Admin may review all of them; the reply says which are assigned to the Admin (none here).
+        assertThat(admin.text()).startsWith("3 timesheets from 2 people are waiting for review in your organization "
+                        + "(0 assigned to you; 3 assigned to other reviewers, which you can also review as Company Admin):")
                 .contains("Sowmya Grandhi", "Sam Coder").doesNotContain(OWN_ADMIN);
         assertThat(askScoped(WaviEvaluationWorld.HR, "HIGH", "Which employees have pending timesheets?").text())
                 .isEqualTo("No timesheets are waiting for your review right now.");

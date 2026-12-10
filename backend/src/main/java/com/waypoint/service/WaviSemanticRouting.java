@@ -155,7 +155,7 @@ public class WaviSemanticRouting {
 
     /**
      * What routing produced for one message: a decision, or null with the reason in {@code outcome}.
-     * Outcomes: decision, cached, empty, user-limit, daily-limit, no-provider, refusal, invalid-output,
+     * Outcomes: decision, cached, empty, user-limit, daily-limit, organization-limit, no-provider, refusal, invalid-output,
      * unavailable, incomplete, rejected, configuration, budget, deadline, cancelled, error.
      *
      * @param retries  attempts after the first (each one a counted provider call)
@@ -188,6 +188,8 @@ public class WaviSemanticRouting {
     private final Map<String, Instant> openUntil = new HashMap<>();
     private LocalDate countingDay;
     private int callsToday;
+    /** The organization-wide window shared with every paid Claude path; null only where a test builds this directly. */
+    private volatile ClaudeUsageGuard usageGuard;
 
     private record CachedDecision(WaviRouterDecision decision, Instant expires) {
     }
@@ -271,6 +273,11 @@ public class WaviSemanticRouting {
         return providers;
     }
 
+    @Autowired(required = false)
+    void shareUsageGuard(ClaudeUsageGuard guard) {
+        this.usageGuard = guard;
+    }
+
     boolean enabled() {
         return enabled;
     }
@@ -321,6 +328,11 @@ public class WaviSemanticRouting {
         if (cached.isPresent()) return result(cached.get(), "cached", "cache", 0, started);
         if (!admitUser(actor.userId())) return result(null, "user-limit", "none", 0, started);
         if (!admitToday()) return result(null, "daily-limit", "none", 0, started);
+        ClaudeUsageGuard organizationLimit = usageGuard;
+        if (organizationLimit != null && !organizationLimit.admitOrganization(actor.organizationId())) {
+            refund(actor.userId());
+            return result(null, "organization-limit", "none", 0, started);
+        }
 
         String outcome = "no-provider";
         String lastProvider = "none";
@@ -389,7 +401,10 @@ public class WaviSemanticRouting {
         }
         // No provider was called (every circuit open, none usable, or a configuration error): nothing was spent, so
         // the user's and the day's admission is given back. A call that reached a provider stays counted.
-        if (trace.attempts == 0) refund(actor.userId());
+        if (trace.attempts == 0) {
+            refund(actor.userId());
+            if (organizationLimit != null) organizationLimit.refundOrganization(actor.organizationId());
+        }
         return result(null, outcome, lastProvider, started, trace);
     }
 

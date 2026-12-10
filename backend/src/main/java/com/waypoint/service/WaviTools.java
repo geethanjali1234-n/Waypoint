@@ -438,7 +438,9 @@ final class WaviTools {
                         + "DOCUMENT_REQUEST_STATUS = document request history; DOCUMENT_APPROVAL = approve documents; "
                         + "OFFER_LETTER = request an offer letter; OFFER_LETTER_COPY = copy of one; "
                         + "ONBOARDING_UPLOAD = upload onboarding documents; EMPLOYEE_CREATE = add an employee; "
-                        + "ORGANIZATION_SETTINGS = payroll period etc.",
+                        + "ORGANIZATION_SETTINGS = payroll period etc.; REPORTS = generate or download workforce and "
+                        + "timesheet reports; AUDIT_LOG = find events in the audit log; CHANGE_PASSWORD = change your "
+                        + "own password.",
                 Schema.of(Spec.enumOf("topic", true, topics, "The workflow")),
                 ALL_ROLES, WaviTool.DataClass.PUBLIC_APP, true, null,
                 (actor, arguments, context) -> {

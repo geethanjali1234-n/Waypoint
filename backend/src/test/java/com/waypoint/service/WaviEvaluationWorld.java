@@ -164,6 +164,11 @@ final class WaviEvaluationWorld {
         WaviSemanticRouting.Settings routerSettings;
         /** The second, adversarial-only organization ({@link WaviNorthwindData}) instead of the fixture world. */
         boolean northwind;
+        /**
+         * The deployment allows external policy processing and this organization has approved it, so authorized,
+         * company-wide policy excerpts may be read by Claude in the loop; off (deny all) by default.
+         */
+        boolean externalPolicyApproved;
     }
 
     // --- The mocks for one conversation -------------------------------------------------------------------------
@@ -206,7 +211,9 @@ final class WaviEvaluationWorld {
             stubData(options);
         }
         service = new MyHrChatService(claude, ollama, timesheets, profileChanges, employees, documents, "claude",
-                retrieval, true, false, false, ExternalPolicyProcessingAuthorization.DENY_ALL, provenance);
+                retrieval, true, options.externalPolicyApproved, false,
+                options.externalPolicyApproved ? (organization, chunks) -> ORG.equals(organization)
+                        : ExternalPolicyProcessingAuthorization.DENY_ALL, provenance);
         service.useClock(Clock.fixed(NOW, ZoneOffset.UTC));
         stubKnowledgeCatalog();
         service.useKnowledgeManagement(knowledgeManagement);
@@ -432,6 +439,10 @@ final class WaviEvaluationWorld {
             }
             when(employees.getOwnDetail(someone.userId())).thenReturn(profile);
         }
+        // Every profile name in organization A, as EmployeeProfileRepository.findByOrganizationId would return; used only
+        // locally by Wavi to mask names the asking user may not see. Organization B's people are never included.
+        when(employees.organizationNamesForMasking(anyString())).thenReturn(List.of(EMPLOYEE.name(), HR.name(),
+                ADMIN.name(), COLLEAGUE.name(), FORMER_REPORT.name(), "Meera Iyer", "Priya Nair"));
         // Company Admin sees the organization's HR and Employee accounts (the Employees page scope).
         when(employees.list(ADMIN.userId())).thenReturn(List.of(
                 new EmployeeSummaryResponse(EMPLOYEE.userId(), EMPLOYEE.employeeId(), EMPLOYEE.name(), "EMPLOYEE",
@@ -600,7 +611,8 @@ final class WaviEvaluationWorld {
         return new com.waypoint.dto.myhr.DocumentRequestResponse("dr-" + by.userId() + "-" + forUser.userId(),
                 by.userId(), null, null, null, null, null, null, by.name(), by.role(),
                 forUser.userId(), null, forUser.name(), forUser.role(), RequestedDocumentType.EMPLOYMENT_VERIFICATION,
-                "Employment verification letter", List.of(), REQUESTED_VALUE_SENTINEL, null, null, null, List.of(),
+                // An employee's request to HR (or to the Admin): stored with direction TO_MANAGER, like every real one.
+                "Employment verification letter", List.of(), REQUESTED_VALUE_SENTINEL, null, null, "TO_MANAGER", List.of(),
                 List.of(), null, status, null, null, null, null, null, null, LocalDateTime.of(2026, 11, 1, 9, 0), null, null,
                 null, false);
     }

@@ -26,6 +26,7 @@ import java.util.Set;
 
 @Component
 public class ClaudeChatClient {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ClaudeChatClient.class);
     private static final String SYSTEM_PROMPT = MyHrAssistantPrompt.UNGROUNDED_SYSTEM_PROMPT;
     private static final String ANTHROPIC_VERSION = "2023-06-01";
     /**
@@ -304,6 +305,8 @@ public class ClaudeChatClient {
             HttpStatusCode status = exception.getStatusCode();
             int code = status.value();
             String errorType = errorType(exception);
+            log.warn("MYHR_CLAUDE_REQUEST request={} outcome=http_error status={} type={}",
+                    MyHrChatService.requestId(), code, errorType);
             String requestId = exception.getResponseHeaders() == null ? null
                     : safeToken(exception.getResponseHeaders().getFirst("request-id"), 80);
             long retryAfterMillis = retryAfterMillis(exception);
@@ -331,7 +334,14 @@ public class ClaudeChatClient {
         }
         // A response without usage leaves the worst-case reservation in place: unknown cost counts as the maximum.
         RouteUsage actual = usageOf(response);
-        if (actual != null) spendLimiter.settle(reserved, actual, rates);
+        if (actual != null) {
+            spendLimiter.settle(reserved, actual, rates);
+            log.info("MYHR_CLAUDE_REQUEST request={} outcome=completed inputTokens={} outputTokens={} cacheWriteTokens={} cacheReadTokens={} estimatedUsd={}",
+                    MyHrChatService.requestId(), actual.inputTokens(), actual.outputTokens(), actual.cacheWriteTokens(),
+                    actual.cacheReadTokens(), rates.cost(actual));
+        } else {
+            log.warn("MYHR_CLAUDE_REQUEST request={} outcome=usage_unavailable", MyHrChatService.requestId());
+        }
         return response;
     }
 
@@ -560,17 +570,73 @@ public class ClaudeChatClient {
     }
 
     /**
-     * One tool-use model call. The fixed system text is cacheable; with {@code allowTools} false the model must
-     * answer in text (tool_choice none), which is how the last round of a bounded loop ends. A refusal, a cut-off
-     * answer and every API failure map exactly as for chat; nothing but safe codes is kept.
+     * Separates a system prompt's fixed instructions from its per-request context (date, role, the previous turn).
+     * Everything before it is cached with the tool definitions; everything from it on is sent uncached, so a change of
+     * date, role or previous turn no longer forces the whole fixed prefix to be written to the cache again.
+     */
+    public static final String SYSTEM_CONTEXT_SEPARATOR = "\n\nContext for this request:\n";
+
+    /** The system prompt as blocks: the fixed part with a cache breakpoint, then the per-request part without one. */
+    static List<Map<String, Object>> systemBlocks(String systemPrompt) {
+        String text = systemPrompt == null ? "" : systemPrompt;
+        int split = text.indexOf(SYSTEM_CONTEXT_SEPARATOR);
+        Map<String, Object> fixed = new java.util.LinkedHashMap<>();
+        fixed.put("type", "text");
+        fixed.put("text", split < 0 ? text : text.substring(0, split));
+        fixed.put("cache_control", Map.of("type", "ephemeral"));
+        if (split < 0) return List.of(fixed);
+        return List.of(fixed, Map.of("type", "text", "text", text.substring(split)));
+    }
+
+    /**
+     * The messages with a second cache breakpoint on the last block of the last message, so the later calls of one
+     * agent turn read the conversation and earlier tool results from the cache instead of paying for them again.
+     * The caller's list and maps are not changed. Thinking blocks cannot carry a breakpoint and are left alone.
+     */
+    static List<Map<String, Object>> withConversationBreakpoint(List<Map<String, Object>> messages) {
+        if (messages == null || messages.isEmpty()) return messages;
+        List<Map<String, Object>> copy = new ArrayList<>(messages);
+        Map<String, Object> last = copy.get(copy.size() - 1);
+        if (last == null) return messages;
+        Object content = last.get("content");
+        List<Object> blocks;
+        if (content instanceof String text) {
+            if (text.isEmpty()) return messages;
+            blocks = new ArrayList<>(List.of(Map.of("type", "text", "text", text)));
+        } else if (content instanceof List<?> list && !list.isEmpty()) {
+            blocks = new ArrayList<>(list);
+        } else {
+            return messages;
+        }
+        if (!(blocks.get(blocks.size() - 1) instanceof Map<?, ?> block)) return messages;
+        Object type = block.get("type");
+        if ("thinking".equals(type) || "redacted_thinking".equals(type)) return messages;
+        Map<String, Object> marked = new java.util.LinkedHashMap<>();
+        block.forEach((key, value) -> marked.put(String.valueOf(key), value));
+        marked.put("cache_control", Map.of("type", "ephemeral"));
+        blocks.set(blocks.size() - 1, marked);
+        Map<String, Object> message = new java.util.LinkedHashMap<>(last);
+        message.put("content", blocks);
+        copy.set(copy.size() - 1, message);
+        return copy;
+    }
+
+    /**
+     * One tool-use model call. The fixed system text and the tool definitions are cached together, separately from the
+     * per-request context (see {@link #SYSTEM_CONTEXT_SEPARATOR}); the conversation so far is cached too. With
+     * {@code allowTools} false the model must answer in text (tool_choice none), which is how the last round of a
+     * bounded loop ends. A refusal, a cut-off answer and every API failure map exactly as for chat; nothing but safe
+     * codes is kept.
      */
     public ToolTurn converse(String systemPrompt, List<Map<String, Object>> messages, List<ToolDefinition> tools,
                              boolean allowTools, int maxOutputTokens) {
         Map<String, Object> body = new java.util.LinkedHashMap<>();
         body.put("model", agentModel);
         body.put("max_tokens", requirePositive(maxOutputTokens));
-        body.put("system", List.of(new ClaudeCachedTextBlock("text", systemPrompt, new ClaudeCacheControl("ephemeral"))));
-        body.put("messages", messages);
+        body.put("system", systemBlocks(systemPrompt));
+        // Only agent calls (with tools) continue a conversation; a one-off check (no tools) would pay the cache-write
+        // premium for a prefix nothing reads again.
+        body.put("messages", tools != null && !tools.isEmpty() ? withConversationBreakpoint(messages) : messages);
         if (tools != null && !tools.isEmpty()) {
             List<Map<String, Object>> definitions = new ArrayList<>();
             for (ToolDefinition tool : tools) {
@@ -600,7 +666,11 @@ public class ClaudeChatClient {
             for (Map<String, Object> block : response.content()) {
                 if (block == null) continue;
                 Object type = block.get("type");
-                if ("text".equals(type) && block.get("text") instanceof String value) {
+                if ("thinking".equals(type) || "redacted_thinking".equals(type)) {
+                    // Sonnet 5.5 returns its notes between tool calls as thinking blocks, which must go back unchanged
+                    // with the rest of the assistant turn (preserved thinking); they are never shown or kept elsewhere.
+                    echoed.add(new java.util.LinkedHashMap<>(block));
+                } else if ("text".equals(type) && block.get("text") instanceof String value) {
                     text.append(value);
                     echoed.add(Map.of("type", "text", "text", value));
                 } else if ("tool_use".equals(type) && block.get("id") instanceof String id

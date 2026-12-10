@@ -342,8 +342,13 @@ public class OfferLetterApprovalService {
      * asked to provide (HR requested it) is not delivered by HR.
      */
     public static boolean requiresApproval(DocumentRequest request) {
-        if (request.getDocumentType() == RequestedDocumentType.OFFER_LETTER) return true;
-        return request.getDocumentType() != RequestedDocumentType.I983 && "TO_MANAGER".equals(request.getRequestDirection());
+        return requiresApproval(request.getDocumentType(), request.getRequestDirection());
+    }
+
+    /** The same rule from a request's document type and direction (used where only those are at hand). */
+    public static boolean requiresApproval(RequestedDocumentType type, String direction) {
+        if (type == RequestedDocumentType.OFFER_LETTER) return true;
+        return type != RequestedDocumentType.I983 && "TO_MANAGER".equals(direction);
     }
 
     private static boolean isOfferLetter(DocumentRequest request) {

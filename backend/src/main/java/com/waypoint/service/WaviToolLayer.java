@@ -73,11 +73,17 @@ class WaviToolLayer {
     }
 
     Outcome execute(WaviRouterDecision decision, VerifiedMyHrActor actor, LocalDate today, String message) {
+        return execute(decision, actor, today, message, null);
+    }
+
+    /** As above, for a person the agent resolved from a handle against the actor's CURRENT scope (never the model's word). */
+    Outcome execute(WaviRouterDecision decision, VerifiedMyHrActor actor, LocalDate today, String message,
+                    WaviPersonHandles.Person person) {
         if (actor == null) {
             throw new UnauthorizedException("Authentication is required");
         }
         long started = System.nanoTime();
-        WaviTool.Context context = new WaviTool.Context(today, message);
+        WaviTool.Context context = new WaviTool.Context(today, message, person);
         WaviRouterPolicyGate.Verdict verdict = gate.check(decision, actor.role(), context);
         Outcome outcome;
         if (verdict instanceof WaviRouterPolicyGate.Execute execute) {
@@ -85,20 +91,22 @@ class WaviToolLayer {
             if (result == null || (!isHandoff(result) && result.text() == null)) {
                 result = WaviToolResult.notAvailable("NO_ANSWER", WaviRouterPolicyGate.CANNOT_HELP_REPLY, List.of());
             }
-            outcome = new Outcome(execute.tool().name(), bounded(result, actor), true,
+            outcome = new Outcome(execute.tool().name(), bounded(result, actor, replyLimit(execute.tool().name())), true,
                     execute.tool().externallyShareable(), execute.arguments().routingValues());
         } else {
             WaviRouterPolicyGate.Answer answer = (WaviRouterPolicyGate.Answer) verdict;
             WaviTool tool = answer.tool();
             boolean shareable = tool != null && tool.externallyShareable()
                     && answer.result().kind() == WaviToolResult.Kind.NOT_AVAILABLE;
-            outcome = new Outcome(tool == null ? null : tool.name(), bounded(answer.result(), actor), false, shareable);
+            outcome = new Outcome(tool == null ? null : tool.name(), bounded(answer.result(), actor,
+                    replyLimit(tool == null ? null : tool.name())), false, shareable);
         }
         // Codes only: never the question, arguments' values or the reply.
-        log.info("{} tool={} source={} executed={} result={} latencyMs={}", TOOL_MARKER,
+        log.info("{} tool={} source={} executed={} result={} latencyMs={} request={} parameterNames={}", TOOL_MARKER,
                 outcome.tool() == null ? "none" : outcome.tool(),
                 decision == null ? "none" : decision.source(), outcome.executed(), outcome.result().reasonCode(),
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), MyHrChatService.requestId(),
+                outcome.arguments().keySet());
         Consumer<Outcome> watching = observer;
         if (watching != null) watching.accept(outcome);
         Consumer<Decided> decisions = decisionObserver;
@@ -125,10 +133,25 @@ class WaviToolLayer {
         return result.kind() == WaviToolResult.Kind.POLICY_HANDOFF || result.kind() == WaviToolResult.Kind.GENERAL_HANDOFF;
     }
 
-    private static WaviToolResult bounded(WaviToolResult result, VerifiedMyHrActor actor) {
+    /**
+     * The longest reply a tool may return. The record tools answer only the agent, whose own room for one result is
+     * larger ({@link WaviAgentLoop#MAX_TOOL_RESULT_CHARS}), so an organization-sized list arrives in one read instead of
+     * in pages; every other reply may be shown to the user as written and keeps {@link #MAX_REPLY_CHARS}.
+     */
+    static int replyLimit(String tool) {
+        return tool != null && WaviRecordTools.NAMES.contains(tool) ? WaviAgentLoop.MAX_TOOL_RESULT_CHARS : MAX_REPLY_CHARS;
+    }
+
+    private static WaviToolResult bounded(WaviToolResult result, VerifiedMyHrActor actor, int limit) {
         String text = result.text();
-        if (text != null && text.length() > MAX_REPLY_CHARS) {
-            text = text.substring(0, MAX_REPLY_CHARS - 1) + "…";
+        boolean truncated = false;
+        if (text != null && text.length() > limit) {
+            // Only between lines, so no row loses the status, date or person that qualifies its figures.
+            int lineEnd = text.lastIndexOf('\n', limit - 2);
+            // One line of prose (no rows) is shortened where it must be.
+            text = lineEnd > 0 ? text.substring(0, lineEnd) + "\n…"
+                    : text.indexOf('\n') < 0 ? text.substring(0, limit - 1) + "…" : "…";
+            truncated = true;
         }
         List<String> pages = null;
         if (result.pageKeys() != null) {
@@ -141,7 +164,16 @@ class WaviToolLayer {
                 }
             }
         }
-        return new WaviToolResult(result.kind(), text, pages, result.reasonCode(), result.policyQuery(), result.facts());
+        // The agent must not treat clipped rows as a complete result, even if the tool originally reported success.
+        // A length limit means only part of an otherwise successful result is visible. Preserve a genuine source
+        // failure as INCOMPLETE, and never turn a successful read into an apparent service outage.
+        String reason = truncated && result.kind() == WaviToolResult.Kind.ANSWER
+                && !WaviRecordTools.INCOMPLETE.equals(result.reasonCode())
+                ? WaviRecordTools.PARTIAL : result.reasonCode();
+        WaviToolResult.Evidence evidence = result.evidence();
+        if (truncated && evidence != null && evidence.completeness() != WaviToolResult.Completeness.INCOMPLETE)
+            evidence = new WaviToolResult.Evidence(WaviToolResult.Completeness.PARTIAL, evidence.matchingRecords());
+        return new WaviToolResult(result.kind(), text, pages, reason, result.policyQuery(), result.facts(), evidence);
     }
 
     private static MyHrConversationIntents.Page page(String key) {

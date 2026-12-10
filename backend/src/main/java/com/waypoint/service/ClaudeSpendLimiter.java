@@ -24,9 +24,14 @@ final class ClaudeSpendLimiter {
          * stricter, never let spending exceed it. A request whose worst case would not fit the cap is refused.
          */
         static final Prices CONSERVATIVE = new Prices(15.0, 75.0, 18.75, 1.5);
+        /** Claude Sonnet 5 and 5.5 ($2 / $10; cache reads at the higher of their two rates). */
+        static final Prices SONNET_5 = new Prices(2.0, 10.0, 2.5, 0.20);
 
         static Prices forModel(String model) {
-            return model != null && model.startsWith("claude-haiku-5") ? HAIKU : CONSERVATIVE;
+            if (model == null) return CONSERVATIVE;
+            if (model.startsWith("claude-haiku-5")) return HAIKU;
+            if (model.startsWith("claude-sonnet-5")) return SONNET_5;
+            return CONSERVATIVE;
         }
 
         double cost(ClaudeChatClient.RouteUsage usage) {
