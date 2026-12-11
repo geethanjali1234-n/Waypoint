@@ -4,13 +4,17 @@ import { useSearchParams } from 'react-router-dom';
 import { ActionCard, Button, Dropdown, EmailInput, EmptyState, Loader, Modal, PhoneInput, SearchInput, StatusTag, TextArea, TextInput } from '../../../../components';
 import { searchAddressSuggestions } from '../../../../api/addressAutocompleteApi';
 import myHrProfileChangeApi from '../../../../api/myHrProfileChangeApi';
-import { formatDateTime } from '../../../../utils/dateFormat';
+import { formatDateOnly, formatDateTime } from '../../../../utils/dateFormat';
+import { EMPLOYMENT_TYPES } from '../../../../utils/employmentTypes';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import MyHrPagination from '../MyHrPagination';
 import './profileChanges.css';
 import InteractiveProfileBadge from './components/InteractiveProfileBadge';
 
-const FIELD_LABELS = { NAME: 'Name', PERSONAL_EMAIL: 'Personal Email', PHONE_NUMBER: 'Phone Number', ADDRESS: 'Address', DESIGNATION: 'Designation' };
+const FIELD_LABELS = {
+  NAME: 'Name', PERSONAL_EMAIL: 'Personal Email', PHONE_NUMBER: 'Phone Number', ADDRESS: 'Address',
+  DESIGNATION: 'Designation', EMPLOYMENT_TYPE: 'Employment Type', START_DATE: 'Start Date',
+};
 
 function formatRequestedAt(value) {
   return value ? formatDateTime(value) : '—';
@@ -25,7 +29,9 @@ const ADDRESS_FIELD_ORDER = ['streetAddress', 'city', 'state', 'zipCode'];
 // Renders a current/requested value as text without inventing data - ADDRESS
 // values come back as an object (e.g. { streetAddress, city }), so this shows
 // exactly the keys/values present rather than "[object Object]".
-function formatFieldValue(value) {
+function formatFieldValue(value, field) {
+  if (field === 'EMPLOYMENT_TYPE') value = EMPLOYMENT_TYPES.find((option) => option.value === value)?.label || value;
+  if (field === 'START_DATE' && value) value = formatDateOnly(value);
   if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'object') {
     const orderedKeys = [...ADDRESS_FIELD_ORDER, ...Object.keys(value).filter((key) => !ADDRESS_FIELD_ORDER.includes(key))];
@@ -81,10 +87,7 @@ function sortByStatusThenDate(requests) {
   });
 }
 
-// DESIGNATION is never self-service (locked V1 scope) - excluded from the
-// request field dropdown for every role, not just EMPLOYEE.
 const REQUESTABLE_FIELDS = Object.entries(FIELD_LABELS)
-  .filter(([field]) => field !== 'DESIGNATION')
   .map(([value, label]) => ({ value, label }));
 
 function normalizeUsPhone(value) {
@@ -164,6 +167,9 @@ function RequestForm({ onSubmit }) {
       else if (!personName.test(lastName.trim())) next.lastName = 'Use letters, spaces, hyphens, or apostrophes only.';
     } else if (fieldName === 'PERSONAL_EMAIL' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(scalarValue.trim())) next.scalarValue = 'Enter a valid email address.';
     else if (fieldName === 'PHONE_NUMBER' && !normalizeUsPhone(scalarValue)) next.scalarValue = 'Enter a valid 10-digit phone number.';
+    else if (fieldName === 'DESIGNATION' && !scalarValue.trim()) next.scalarValue = 'Enter the requested designation.';
+    else if (fieldName === 'START_DATE' && !scalarValue) next.scalarValue = 'Choose the requested start date.';
+    else if (fieldName === 'EMPLOYMENT_TYPE' && !EMPLOYMENT_TYPES.some((option) => option.value === scalarValue)) next.scalarValue = 'Choose an employment type.';
     else if (fieldName === 'ADDRESS') {
       if (!streetAddress.trim() && !city.trim() && !state.trim() && !zipCode.trim()) next.streetAddress = 'Enter at least one address field.';
     }
@@ -186,7 +192,9 @@ function RequestForm({ onSubmit }) {
   };
 
   return <form className="myhr-feature__form" onSubmit={handleSubmit}>
-    <Dropdown name="fieldName" label="Field Name" options={REQUESTABLE_FIELDS} value={fieldName} onChange={(event) => { setFieldName(event.target.value); setFieldErrors({}); }} error={fieldErrors.fieldName} />
+    <Dropdown name="fieldName" label="Field Name" options={REQUESTABLE_FIELDS} value={fieldName} onChange={(event) => {
+      setFieldName(event.target.value); setScalarValue(''); setFieldErrors({});
+    }} error={fieldErrors.fieldName} />
     {fieldName === 'NAME' && <>
       <TextInput name="firstName" label="First Name" value={firstName} onChange={(event) => setFirstName(event.target.value)} error={fieldErrors.firstName} maxLength={100} />
       <TextInput name="lastName" label="Last Name" value={lastName} onChange={(event) => setLastName(event.target.value)} error={fieldErrors.lastName} maxLength={100} />
@@ -202,6 +210,12 @@ function RequestForm({ onSubmit }) {
     </>}
     {fieldName === 'PERSONAL_EMAIL' && <EmailInput name="requestedValue" label="Requested Value" value={scalarValue} onChange={(event) => updateScalarValue(event.target.value)} error={fieldErrors.scalarValue} />}
     {fieldName === 'PHONE_NUMBER' && <PhoneInput name="requestedValue" label="Requested Value" value={scalarValue} onChange={(event) => updateScalarValue(event.target.value)} error={fieldErrors.scalarValue} showCountryCode={false} />}
+    {fieldName === 'DESIGNATION' && <TextInput name="requestedValue" label="Requested Designation" value={scalarValue}
+      onChange={(event) => updateScalarValue(event.target.value)} error={fieldErrors.scalarValue} maxLength={120} />}
+    {fieldName === 'START_DATE' && <TextInput name="requestedValue" label="Requested Start Date" type="date" value={scalarValue}
+      onChange={(event) => updateScalarValue(event.target.value)} error={fieldErrors.scalarValue} />}
+    {fieldName === 'EMPLOYMENT_TYPE' && <Dropdown name="requestedValue" label="Requested Employment Type" options={EMPLOYMENT_TYPES}
+      value={scalarValue} onChange={(event) => updateScalarValue(event.target.value)} error={fieldErrors.scalarValue} />}
     <TextArea name="requestReason" label="Reason for Request (Optional)" value={requestReason} onChange={(event) => setRequestReason(event.target.value)} error={fieldErrors.requestReason} maxLength={1000} />
     {error && <p className="profile-changes__feedback" role="alert">{error}</p>}
     <div className="profile-changes__form-actions">
@@ -242,8 +256,8 @@ function AdminRequestReview({ detail }) {
           employeeId={requester?.employeeId || detail.employeeId || '—'}
           employeeName={requester?.name || requester?.employeeId || 'Employee'}
           fieldName={FIELD_LABELS[detail.fieldName] || detail.fieldName}
-          existingValue={formatFieldValue(detail.existingValue)}
-          requestedValue={formatFieldValue(detail.requestedValue)}
+          existingValue={formatFieldValue(detail.existingValue, detail.fieldName)}
+          requestedValue={formatFieldValue(detail.requestedValue, detail.fieldName)}
           status={detail.status}
           manager={managerLabel}
           requestedAt={formatRequestedAt(detail.requestedAt)}
@@ -265,8 +279,8 @@ function OwnRequestDetail({ request }) {
           employeeId={request.employeeId}
           employeeName={request.employee || request.employeeId}
           fieldName={FIELD_LABELS[request.fieldName] || request.fieldName}
-          existingValue={formatFieldValue(request.existingValue)}
-          requestedValue={formatFieldValue(request.requestedValue)}
+          existingValue={formatFieldValue(request.existingValue, request.fieldName)}
+          requestedValue={formatFieldValue(request.requestedValue, request.fieldName)}
           status={request.status}
           manager={request.manager}
           requestedAt={request.requestedAt}

@@ -3305,9 +3305,12 @@ function computeBreakdowns(consolidatedList) {
   return { dayRows, weekRows, monthRows };
 }
 
+const TimesheetFilterCalendar = createContext(null);
+
 // One viewport-constrained calendar for entry periods and team filters.
 // Pointer hover previews a range; only selected dates are committed by Apply.
 export function DateRangePicker({ label, fromDate, toDate, onChange, disabled = false, maxDate = null }) {
+  const filterCalendar = useContext(TimesheetFilterCalendar);
   const [open, setOpen] = useState(false);
   const [viewMonth, setViewMonth] = useState((fromDate || toDate || toDateKey(new Date())).slice(0, 7));
   const [pendingStart, setPendingStart] = useState(fromDate || null);
@@ -3336,8 +3339,10 @@ export function DateRangePicker({ label, fromDate, toDate, onChange, disabled = 
     if (!open) return undefined;
     const previousOverflow = document.body.style.overflow;
     const trigger = triggerRef.current;
+    const layer = dialogLayerRef.current;
+    if (filterCalendar) filterCalendar.current = layer;
     document.body.style.overflow = 'hidden';
-    const dialog = dialogLayerRef.current?.querySelector('[role="dialog"]');
+    const dialog = layer?.querySelector('[role="dialog"]');
     const controls = () => [...(dialog?.querySelectorAll('button:not(:disabled)') || [])];
     (dialog?.querySelector('.is-edge:not(:disabled)') || controls()[0])?.focus({ preventScroll: true });
     const handleKeyDown = (event) => {
@@ -3354,8 +3359,9 @@ export function DateRangePicker({ label, fromDate, toDate, onChange, disabled = 
       dialog?.removeEventListener('keydown', handleKeyDown);
       document.body.style.overflow = previousOverflow;
       trigger?.focus({ preventScroll: true });
+      if (filterCalendar && filterCalendar.current === layer) filterCalendar.current = null;
     };
-  }, [open]);
+  }, [open, filterCalendar]);
 
   const monthStart = `${viewMonth}-01`;
   const monthLabel = parseDateKey(monthStart).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
@@ -5740,10 +5746,13 @@ function TimesheetFilterPopover({ children, active }) {
   const [open, setOpen] = useState(false);
   const root = useRef(null);
   const trigger = useRef(null);
+  const calendarLayer = useRef(null);
 
   useEffect(() => {
     if (!open) return undefined;
     const dismiss = (event) => {
+      // The calendar lives under document.body but belongs to these filters.
+      if (calendarLayer.current?.contains(event.target)) return;
       if (event.type === 'keydown') {
         if (event.key === 'Escape') { setOpen(false); trigger.current?.focus(); }
       } else if (!root.current?.contains(event.target)) setOpen(false);
@@ -5753,11 +5762,13 @@ function TimesheetFilterPopover({ children, active }) {
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', dismiss); };
   }, [open]);
   if (!anchor) return null;
-  return createPortal(<div className="timesheets__filter-popover" ref={root} onMouseEnter={() => setOpen(true)} onMouseLeave={() => { if (!root.current?.contains(document.activeElement)) setOpen(false); }}>
+  return createPortal(<div className="timesheets__filter-popover" ref={root} onMouseEnter={() => setOpen(true)} onMouseLeave={() => {
+    if (!calendarLayer.current && !root.current?.contains(document.activeElement)) setOpen(false);
+  }}>
     <button ref={trigger} type="button" className={`timesheets__subtab-btn timesheets__filter-trigger${active ? ' has-filters' : ''}`} aria-expanded={open} aria-controls="timesheet-filter-panel" onClick={() => setOpen(true)}><svg className="timesheets__filter-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 4h18l-7 8v7l-4 2V12L3 4Z" /></svg>Filters {active && <span className="timesheets__filter-dot" aria-label="Filters applied" />}</button>
     {open && <section id="timesheet-filter-panel" className="timesheets__filter-panel" aria-label="Timesheet filters">
       <header><strong>Filter timesheets</strong><button type="button" aria-label="Close filters" onClick={() => { setOpen(false); trigger.current?.focus(); }}>Close</button></header>
-      {children}
+      <TimesheetFilterCalendar.Provider value={calendarLayer}>{children}</TimesheetFilterCalendar.Provider>
     </section>}
   </div>, anchor);
 }

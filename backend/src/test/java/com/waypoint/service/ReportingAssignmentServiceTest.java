@@ -67,6 +67,29 @@ class ReportingAssignmentServiceTest {
     }
 
     @Test
+    void createsHrToHrAssignment() {
+        ReportingAssignment assignment = assignment();
+        when(userRepository.findById("employee-1")).thenReturn(Optional.of(user("employee-1", "org-1", UserRole.HR)));
+        when(userRepository.findById("manager-1")).thenReturn(Optional.of(user("manager-1", "org-1", UserRole.HR)));
+        when(repository.save(assignment)).thenReturn(assignment);
+        assertThat(service.createActiveAssignment(assignment).getReportingManagerUserId()).isEqualTo("manager-1");
+    }
+
+    @Test
+    void rejectsHrReportingCycle() {
+        ReportingAssignment assignment = assignment();
+        when(userRepository.findById("employee-1")).thenReturn(Optional.of(user("employee-1", "org-1", UserRole.HR)));
+        when(userRepository.findById("manager-1")).thenReturn(Optional.of(user("manager-1", "org-1", UserRole.HR)));
+        when(repository.findByEmployeeUserIdAndRelationshipTypeAndIsActiveTrue(
+                "manager-1", RelationshipType.PRIMARY_REPORTING_MANAGER))
+                .thenReturn(Optional.of(ReportingAssignment.builder().organizationId("org-1")
+                        .employeeUserId("manager-1").reportingManagerUserId("employee-1").build()));
+        assertThatThrownBy(() -> service.createActiveAssignment(assignment))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("outside this person's reporting line");
+        verify(repository, never()).save(any());
+    }
+
+    @Test
     void rejectsCrossOrganizationAssignment() {
         ReportingAssignment assignment = assignment();
         when(userRepository.findById("employee-1")).thenReturn(Optional.of(user("employee-1", "org-1", UserRole.EMPLOYEE)));

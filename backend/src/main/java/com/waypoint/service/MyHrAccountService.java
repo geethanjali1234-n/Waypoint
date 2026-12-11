@@ -54,7 +54,11 @@ public class MyHrAccountService {
     public CreatedAccountResult createHr(String actorUserId, CreateHrAccountRequest request) {
         MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor = authenticatedUserService.require(
                 actorUserId, Set.of(UserRole.COMPANY_ADMIN), false);
-        return createWorkforceAccount(actor, request.getProfile(), UserRole.HR, actor.userId());
+        String managerId = request.getReportingManagerUserId();
+        if (managerId == null || managerId.isBlank()) {
+            throw new BusinessException("Reporting Manager is required");
+        }
+        return createWorkforceAccount(actor, request.getProfile(), UserRole.HR, managerId.trim());
     }
 
     public CreatedAccountResult createEmployee(String actorUserId, CreateEmployeeAccountRequest request) {
@@ -68,14 +72,15 @@ public class MyHrAccountService {
         MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor = authenticatedUserService.require(
                 actorUserId, Set.of(UserRole.COMPANY_ADMIN, UserRole.HR), false);
 
-        return userRepository.findByOrganizationIdAndRoleAndAccountStatus(
-                        actor.organizationId(), UserRole.HR, AccountStatus.ACTIVE).stream()
+        return userRepository.findByOrganizationIdAndAccountStatusAndRoleIn(actor.organizationId(),
+                        AccountStatus.ACTIVE, Set.of(UserRole.HR, UserRole.COMPANY_ADMIN)).stream()
                 .map(user -> {
                     EmployeeProfile profile = employeeProfileRepository.findByUserId(user.getId()).orElse(null);
                     return new ReportingManagerOption(
                             user.getId(), user.getLoginId(),
                             profile == null ? null : profile.getFirstName(),
-                            profile == null ? null : profile.getLastName());
+                            profile == null ? null : profile.getLastName(),
+                            user.getRole() == UserRole.COMPANY_ADMIN ? "Company Admin" : "HR");
                 })
                 .toList();
     }
@@ -197,12 +202,7 @@ public class MyHrAccountService {
         return "employee";
     }
 
-    /**
-     * Notifies the newly assigned reporting manager. Skipped when the "manager" is
-     * the actor themselves - this happens for {@link #createHr}, where the creating
-     * Company Admin always becomes the new HR's manager, and telling someone about
-     * their own action is a pointless self-notification.
-     */
+    /** Notifies the selected reporting manager when someone else assigned the account. */
     private void notifyNewDirectReport(
             MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor,
             User user,

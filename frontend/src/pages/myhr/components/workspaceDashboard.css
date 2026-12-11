@@ -46,6 +46,10 @@
 @media(max-width:1000px) {
   .workspace-dashboard__columns { grid-template-columns:minmax(0,1fr); }
 }
+@media(max-width:768px) {
+  .workspace-dashboard > .wp-page-header { align-items:stretch; }
+  .workspace-dashboard > .wp-page-header .wp-page-header__title { overflow-wrap:anywhere; }
+}
 @media(max-width:600px) {
   .workspace-dashboard > .wp-page-header { padding-top:8px; }
   .workspace-dashboard__attention .wp-needs-you li { display:grid; grid-template-columns:44px minmax(0,1fr); gap:8px 12px; }

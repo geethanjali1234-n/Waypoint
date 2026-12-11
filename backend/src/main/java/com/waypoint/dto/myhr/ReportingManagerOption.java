@@ -4,5 +4,6 @@ public record ReportingManagerOption(
         String userId,
         String loginId,
         String firstName,
-        String lastName) {
+        String lastName,
+        String roleLabel) {
 }

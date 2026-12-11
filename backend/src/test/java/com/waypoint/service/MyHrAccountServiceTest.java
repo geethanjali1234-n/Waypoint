@@ -88,6 +88,7 @@ class MyHrAccountServiceTest {
 
         CreateHrAccountRequest request = new CreateHrAccountRequest();
         request.setProfile(profile("hr@tardus.test"));
+        request.setReportingManagerUserId("chosen-hr");
         var result = service.createHr("admin-1", request);
 
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
@@ -111,7 +112,7 @@ class MyHrAccountServiceTest {
         ArgumentCaptor<ReportingAssignment> assignmentCaptor = ArgumentCaptor.forClass(ReportingAssignment.class);
         verify(reportingAssignmentService).createActiveAssignment(assignmentCaptor.capture());
         assertThat(assignmentCaptor.getValue().getEmployeeUserId()).isEqualTo("new-user");
-        assertThat(assignmentCaptor.getValue().getReportingManagerUserId()).isEqualTo("admin-1");
+        assertThat(assignmentCaptor.getValue().getReportingManagerUserId()).isEqualTo("chosen-hr");
         verify(employeeIdService).generateNextLoginId("org-1", UserRole.HR);
         verify(authenticatedUserService).require(
                 "admin-1", Set.of(UserRole.COMPANY_ADMIN), false);
@@ -182,6 +183,7 @@ class MyHrAccountServiceTest {
         });
         CreateHrAccountRequest request = new CreateHrAccountRequest();
         request.setProfile(profile("hr@tardus.test"));
+        request.setReportingManagerUserId("admin-1");
 
         var result = service.createHr("admin-1", request);
 
@@ -213,6 +215,7 @@ class MyHrAccountServiceTest {
         when(userRepository.existsByEmail("hr@tardus.test")).thenReturn(true);
         CreateHrAccountRequest request = new CreateHrAccountRequest();
         request.setProfile(profile("hr@tardus.test"));
+        request.setReportingManagerUserId("admin-1");
 
         assertThatThrownBy(() -> service.createHr("admin-1", request))
                 .hasMessageContaining("Email already registered");
@@ -228,10 +231,22 @@ class MyHrAccountServiceTest {
         when(reportingAssignmentService.createActiveAssignment(any())).thenThrow(new IllegalStateException("write failed"));
         CreateHrAccountRequest request = new CreateHrAccountRequest();
         request.setProfile(profile("hr@tardus.test"));
+        request.setReportingManagerUserId("admin-1");
 
         assertThatThrownBy(() -> service.createHr("admin-1", request)).isInstanceOf(IllegalStateException.class);
 
         verifyNoInteractions(credentialDelivery);
+    }
+
+    @Test
+    void creatingHrRequiresAnExplicitReportingManager() {
+        allowActor(UserRole.COMPANY_ADMIN);
+        var request = new CreateHrAccountRequest();
+        request.setProfile(profile("hr@tardus.test"));
+
+        assertThatThrownBy(() -> service.createHr("admin-1", request))
+                .hasMessageContaining("Reporting Manager is required");
+        verifyNoInteractions(reportingAssignmentService, credentialDelivery);
     }
 
     @Test
@@ -256,19 +271,22 @@ class MyHrAccountServiceTest {
     }
 
     @Test
-    void eligibleReportingManagersAreActiveHrUsersFromActorsOrganization() {
+    void eligibleReportingManagersIncludeActiveHrAndAdminsFromActorsOrganization() {
         allowActor(UserRole.HR);
         User manager = User.builder().id("manager-1").loginId("TD010").role(UserRole.HR)
                 .organizationId("org-1").accountStatus(AccountStatus.ACTIVE).build();
         EmployeeProfile managerProfile = EmployeeProfile.builder().userId("manager-1")
                 .firstName("Sarah").lastName("Jones").build();
-        when(userRepository.findByOrganizationIdAndRoleAndAccountStatus(
-                "org-1", UserRole.HR, AccountStatus.ACTIVE)).thenReturn(List.of(manager));
+        var admin = User.builder().id("admin-1").loginId("TDADMIN").role(UserRole.COMPANY_ADMIN)
+                .organizationId("org-1").accountStatus(AccountStatus.ACTIVE).build();
+        when(userRepository.findByOrganizationIdAndAccountStatusAndRoleIn(
+                "org-1", AccountStatus.ACTIVE, Set.of(UserRole.HR, UserRole.COMPANY_ADMIN)))
+                .thenReturn(List.of(manager, admin));
         when(employeeProfileRepository.findByUserId("manager-1")).thenReturn(java.util.Optional.of(managerProfile));
 
         var result = service.getEligibleReportingManagers("hr-1");
 
-        assertThat(result).singleElement().satisfies(option -> {
+        assertThat(result.get(0)).satisfies(option -> {
             assertThat(option.userId()).isEqualTo("manager-1");
             assertThat(option.loginId()).isEqualTo("TD010");
             assertThat(option.firstName()).isEqualTo("Sarah");
@@ -276,8 +294,9 @@ class MyHrAccountServiceTest {
         });
         verify(authenticatedUserService).require(
                 "hr-1", Set.of(UserRole.COMPANY_ADMIN, UserRole.HR), false);
-        verify(userRepository).findByOrganizationIdAndRoleAndAccountStatus(
-                "org-1", UserRole.HR, AccountStatus.ACTIVE);
+        assertThat(result.get(0).roleLabel()).isEqualTo("HR");
+        assertThat(result.get(1).loginId()).isEqualTo("TDADMIN");
+        assertThat(result.get(1).roleLabel()).isEqualTo("Company Admin");
     }
 
     @Test
@@ -301,14 +320,14 @@ class MyHrAccountServiceTest {
 
     @Test
     void createHrDoesNotNotifyTheCreatingCompanyAdminAboutTheirOwnAssignment() {
-        // createHr always assigns the creating Company Admin as the new HR's
-        // manager - notifying them about their own action would be pointless.
+
         allowActor(UserRole.COMPANY_ADMIN);
         when(employeeIdService.generateNextLoginId("org-1", UserRole.HR)).thenReturn("TD001");
         when(reportingAssignmentService.createActiveAssignment(any())).thenAnswer(i -> i.getArgument(0));
 
         CreateHrAccountRequest request = new CreateHrAccountRequest();
         request.setProfile(profile("hr@tardus.test"));
+        request.setReportingManagerUserId("admin-1");
         service.createHr("admin-1", request);
 
         verifyNoInteractions(inAppNotificationService);

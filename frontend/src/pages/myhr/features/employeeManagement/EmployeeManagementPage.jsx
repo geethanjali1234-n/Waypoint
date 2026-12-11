@@ -16,6 +16,7 @@ import useIsMobileViewport from '../documentRequests/useIsMobileViewport';
 import { downloadReportExcel, downloadReportPdf } from '../reports/reportExport';
 import './employeeManagement.css';
 import { isInternationalPhone } from '../../../../utils/internationalPhone';
+import { EMPLOYMENT_TYPES } from '../../../../utils/employmentTypes';
 
 const COLUMNS = [
   { key: 'employeeId', header: 'Employee ID' },
@@ -26,12 +27,6 @@ const COLUMNS = [
   { key: 'accountStatus', header: 'Status' },
 ];
 
-const EMPLOYMENT_TYPES = [
-  { value: 'FULL_TIME', label: 'Full Time' },
-  { value: 'PART_TIME', label: 'Part Time' },
-  { value: 'CONTRACT', label: 'Contract' },
-  { value: 'INTERNSHIP', label: 'Internship' },
-];
 const ROLE_OPTIONS = [{ value: 'HR', label: 'HR' }, { value: 'EMPLOYEE', label: 'Employee' }];
 const REQUIRED_FIELDS = ['firstName', 'lastName', 'personalEmail', 'phoneNumber', 'designation', 'employmentType', 'startDate', 'streetAddress', 'city', 'state', 'zipCode'];
 const FIELD_LABELS = { firstName: 'First Name', lastName: 'Last Name', personalEmail: 'Personal Email', phoneNumber: 'Phone Number', designation: 'Designation', employmentType: 'Employment Type', startDate: 'Start Date', streetAddress: 'Street Address', city: 'City', state: 'State', zipCode: 'ZIP Code', accountRole: 'Role', reportingManagerUserId: 'Reporting Manager' };
@@ -109,14 +104,15 @@ function accountErrors(form, actorRole) {
   if (form.zipCode.trim() && !/^\d{5}$/.test(form.zipCode.trim())) errors.zipCode = 'Enter a valid 5-digit ZIP code';
   const targetRole = actorRole === 'HR' ? 'EMPLOYEE' : form.accountRole;
   if (actorRole === 'COMPANY_ADMIN' && !form.accountRole) errors.accountRole = 'Role is required';
-  if (targetRole === 'EMPLOYEE' && !form.reportingManagerUserId) {
+  if (targetRole && !form.reportingManagerUserId) {
     errors.reportingManagerUserId = 'Reporting Manager is required';
   }
   return errors;
 }
 
 function managerLabel(manager) {
-  return [manager.firstName, manager.lastName].filter(Boolean).join(' ') || 'Name unavailable';
+  const name = [manager.firstName, manager.lastName].filter(Boolean).join(' ') || manager.loginId || 'Name unavailable';
+  return [name, manager.roleLabel].filter(Boolean).join(' · ');
 }
 
 function accountSummary(account) {
@@ -171,7 +167,7 @@ export default function EmployeeManagementPage({ role }) {
     setTimeout(() => setCopiedNotice(null), 2000);
   };
 
-  const [dialog, setDialog] = useState(null); // 'manager' | 'status' | 'add'
+  const [dialog, setDialog] = useState(null);
 
   // Change Reporting Manager
   const [managerOptions, setManagerOptions] = useState({ loading: false, error: null, options: [] });
@@ -235,6 +231,7 @@ export default function EmployeeManagementPage({ role }) {
     setAddressSuggestions([]); setAddressSearching(false); setAddressMessage('');
   };
   const closeDialog = () => {
+    if (dialog === 'role' && actionBusy) return;
     setDialog(null); setActionError(null); setActionBusy(false);
     setReassignOptions({ loading: false, error: null, options: [] }); setReassignManagerUserId('');
     resetAccountFlow();
@@ -243,7 +240,7 @@ export default function EmployeeManagementPage({ role }) {
   useDialogFocus(dialog, closeDialog);
 
   useEffect(() => {
-    if (dialog !== 'add' || targetRole !== 'EMPLOYEE') return undefined;
+    if (dialog !== 'add') return undefined;
     let active = true;
     setLoadingManagers(true);
     myHrAccountApi.getEligibleReportingManagers()
@@ -251,7 +248,7 @@ export default function EmployeeManagementPage({ role }) {
       .catch((error) => { if (active && error?.response?.status !== 401) setFormError(error?.response?.data?.message || 'Unable to load reporting managers.'); })
       .finally(() => { if (active) setLoadingManagers(false); });
     return () => { active = false; };
-  }, [dialog, targetRole]);
+  }, [dialog]);
 
   useEffect(() => {
     const search = form.streetAddress.trim();
@@ -297,7 +294,7 @@ export default function EmployeeManagementPage({ role }) {
     const value = ['firstName', 'lastName'].includes(name)
       ? event.target.value.replace(/[^\p{L}\p{M} ]/gu, '')
       : event.target.value;
-    setForm((current) => ({ ...current, [name]: value, ...(name === 'accountRole' && value === 'HR' ? { reportingManagerUserId: '' } : {}) }));
+    setForm((current) => ({ ...current, [name]: value }));
     setErrors((current) => ({ ...current, [name]: undefined }));
     setFormError('');
   };
@@ -328,7 +325,7 @@ export default function EmployeeManagementPage({ role }) {
     const profile = normalizedProfile(form);
     try {
       const response = targetRole === 'HR'
-        ? await myHrAccountApi.createHrAccount(profile)
+        ? await myHrAccountApi.createHrAccount(profile, form.reportingManagerUserId)
         : await myHrAccountApi.createEmployeeAccount(profile, form.reportingManagerUserId);
       setCreatedName(`${profile.firstName} ${profile.lastName}`);
       setCreatedAccount(accountSummary(response.data.data));
@@ -466,7 +463,7 @@ export default function EmployeeManagementPage({ role }) {
       return;
     }
     setReassignOptions({ loading: true, error: null, options: [] });
-    myHrEmployeeApi.reportingManagers()
+    myHrEmployeeApi.reportingManagers(selectedId)
       .then((response) => {
         const options = (response.data.data || [])
           .filter((manager) => manager.userId !== detail.userId)
@@ -490,6 +487,23 @@ export default function EmployeeManagementPage({ role }) {
       })
       .catch((error) => { setActionError(errorMessage(error, 'Unable to update account status.')); setActionBusy(false); });
   };
+
+  const submitPromotion = async () => {
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const response = await myHrEmployeeApi.promoteToHr(selectedId);
+      setDetailState({ loading: false, error: null, data: response.data.data });
+      setDialog(null);
+      setNotice('Employee promoted to HR. They can sign in again to open their HR workspace.');
+      loadList();
+    } catch (error) {
+      setActionError(errorMessage(error, 'Unable to promote this employee to HR.'));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+  const hasEligibleManager = ['HR', 'Company Admin'].includes(detail?.reportingManager?.roleLabel);
 
   return <MyHrFeaturePage
     hideBack
@@ -648,7 +662,7 @@ export default function EmployeeManagementPage({ role }) {
     <DetailPanel open={Boolean(selectedId)} onClose={closeEmployee} title="Employee details" fullScreen className="employee-management__panel">
     <div className="employee-management__detail">
       <Button type="button" variant="secondary" onClick={closeEmployee}>Back to employees</Button>
-      {notice && <p className="myhr-feature__notice">{notice}</p>}
+      {notice && <p className="myhr-feature__notice" role="status">{notice}</p>}
 
       {detailState.loading ? <Loader label="Loading employee…" />
         : detailState.error ? <EmptyState title="Could not load this employee" description={detailState.error} action={<Button type="button" variant="secondary" onClick={() => loadDetail(selectedId)}>Try again</Button>} />
@@ -658,7 +672,12 @@ export default function EmployeeManagementPage({ role }) {
             <div><p>{personLabel(detail.personType).toUpperCase()}</p><h2>{detail.name}</h2><small>{[detail.employeeId, detail.designation].filter(Boolean).join(' · ') || '—'}</small></div>
             <StatusBadge status={detail.accountStatus === 'ACTIVE' ? 'Active' : 'Inactive'} tone={detail.accountStatus === 'ACTIVE' ? 'success' : 'neutral'} />
             <div className="employee-management__identity-actions">
-              <Button type="button" variant="secondary" onClick={openManagerDialog}>Change Reporting Manager</Button>
+              <Button type="button" variant="secondary" onClick={() => openManagerDialog()}>Change Reporting Manager</Button>
+              {role === 'COMPANY_ADMIN' && detail.personType === 'EMPLOYEE' && detail.accountStatus === 'ACTIVE' &&
+                <Button type="button" variant="secondary" onClick={() => {
+                  setActionError(null);
+                  setDialog('role');
+                }}>Change Role</Button>}
               <Button type="button" variant={detail.accountStatus === 'ACTIVE' ? 'danger' : 'secondary'} onClick={openStatusDialog}>{detail.accountStatus === 'ACTIVE' ? 'Deactivate Account' : 'Activate Account'}</Button>
             </div>
           </section>
@@ -732,6 +751,19 @@ export default function EmployeeManagementPage({ role }) {
       </form>}
     </Modal>
 
+    <Modal isOpen={dialog === 'role'} title="Change Role" onClose={closeDialog} footer={<>
+      <Button type="button" variant="secondary" disabled={actionBusy} onClick={closeDialog}>Cancel</Button>
+      {hasEligibleManager
+        ? <Button type="button" loading={actionBusy} onClick={submitPromotion}>{actionBusy ? 'Saving…' : 'Promote to HR'}</Button>
+        : <Button type="button" onClick={openManagerDialog}>Assign Reporting Manager</Button>}
+    </>}>
+      <p>Promote <strong>{detail?.name}</strong> from Employee to HR. Their existing account, login ID, and records carry over.</p>
+      {hasEligibleManager
+        ? <p>Their reporting manager will stay {formatReportingManager(detail.reportingManager)}. They can sign in again after promotion to open their HR workspace.</p>
+        : <p>Select an active HR user or Company Admin as their reporting manager before promoting them.</p>}
+      {actionError && <ValidationMessage variant="error" message={actionError} />}
+    </Modal>
+
     <Modal isOpen={dialog === 'status'} title={nextStatus === 'ACTIVE' ? 'Activate Account?' : 'Deactivate Account?'} onClose={closeDialog} footer={<>
       <Button type="button" variant="secondary" onClick={closeDialog}>Cancel</Button>
       <Button type="button" variant="primary" disabled={actionBusy || (needsReassignment && !reassignManagerUserId)} onClick={submitStatusChange}>{actionBusy ? 'Saving…' : nextStatus === 'ACTIVE' ? 'Activate' : 'Deactivate'}</Button>
@@ -766,8 +798,8 @@ export default function EmployeeManagementPage({ role }) {
         </div>
         <div className="myhr-feature__form-grid"><TextInput name="city" label="City" value={form.city} onChange={setField('city')} error={errors.city} maxLength={100} required /><TextInput name="state" label="State" value={form.state} onChange={setField('state')} error={errors.state} maxLength={100} required /></div>
         <TextInput name="zipCode" label="ZIP Code" value={form.zipCode} onChange={setField('zipCode')} error={errors.zipCode} required />
-        {targetRole === 'EMPLOYEE' && <Dropdown name="reportingManagerUserId" label="Reporting Manager" value={form.reportingManagerUserId} onChange={setField('reportingManagerUserId')} options={managers.map((manager) => ({ value: manager.userId, label: managerLabel(manager) }))} placeholder={loadingManagers ? 'Loading active HR users…' : 'Select Reporting Manager'} error={errors.reportingManagerUserId} disabled={loadingManagers} required />}
-      </form> : <div className="employee-management__account-review"><dl><div><dt>Name</dt><dd>{form.firstName.trim()} {form.lastName.trim()}</dd></div><div><dt>Role</dt><dd>{targetRole === 'HR' ? 'HR' : 'Employee'}</dd></div><div><dt>Personal Email</dt><dd>{form.personalEmail.trim()}</dd></div><div><dt>Phone Number</dt><dd>{form.phoneNumber.trim()}</dd></div><div><dt>Designation</dt><dd>{form.designation.trim()}</dd></div><div><dt>Employment Type</dt><dd>{EMPLOYMENT_TYPES.find((item) => item.value === form.employmentType)?.label}</dd></div><div><dt>Start Date</dt><dd>{formatDate(form.startDate)}</dd></div><div><dt>Address</dt><dd>{form.streetAddress.trim()}, {form.city.trim()}, {form.state.trim()} {form.zipCode.trim()}</dd></div>{targetRole === 'EMPLOYEE' && <div><dt>Reporting Manager</dt><dd>{managerLabel(managers.find((manager) => manager.userId === form.reportingManagerUserId) || { userId: form.reportingManagerUserId })}</dd></div>}<div><dt>User/Employee ID</dt><dd>Auto-generated when account is created</dd></div></dl></div>}</>}
+        {targetRole && <Dropdown name="reportingManagerUserId" label="Reporting Manager" value={form.reportingManagerUserId} onChange={setField('reportingManagerUserId')} options={managers.map((manager) => ({ value: manager.userId, label: managerLabel(manager) }))} placeholder={loadingManagers ? 'Loading reporting managers…' : 'Select HR or Company Admin'} error={errors.reportingManagerUserId} disabled={loadingManagers} required />}
+      </form> : <div className="employee-management__account-review"><dl><div><dt>Name</dt><dd>{form.firstName.trim()} {form.lastName.trim()}</dd></div><div><dt>Role</dt><dd>{targetRole === 'HR' ? 'HR' : 'Employee'}</dd></div><div><dt>Personal Email</dt><dd>{form.personalEmail.trim()}</dd></div><div><dt>Phone Number</dt><dd>{form.phoneNumber.trim()}</dd></div><div><dt>Designation</dt><dd>{form.designation.trim()}</dd></div><div><dt>Employment Type</dt><dd>{EMPLOYMENT_TYPES.find((item) => item.value === form.employmentType)?.label}</dd></div><div><dt>Start Date</dt><dd>{formatDate(form.startDate)}</dd></div><div><dt>Address</dt><dd>{form.streetAddress.trim()}, {form.city.trim()}, {form.state.trim()} {form.zipCode.trim()}</dd></div><div><dt>Reporting Manager</dt><dd>{managerLabel(managers.find((manager) => manager.userId === form.reportingManagerUserId) || { loginId: form.reportingManagerUserId })}</dd></div><div><dt>User/Employee ID</dt><dd>Auto-generated when account is created</dd></div></dl></div>}</>}
     </Modal>
   </MyHrFeaturePage>;
 }

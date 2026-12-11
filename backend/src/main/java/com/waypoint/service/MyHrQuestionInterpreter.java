@@ -498,6 +498,8 @@ final class MyHrQuestionInterpreter {
             case PERSONAL_EMAIL -> "personal email";
             case NAME -> "name";
             case DESIGNATION -> "job title";
+            case EMPLOYMENT_TYPE -> "employment type";
+            case START_DATE -> "start date";
         };
     }
 

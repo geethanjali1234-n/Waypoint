@@ -5,5 +5,7 @@ public enum ProfileChangeField {
     PERSONAL_EMAIL,
     PHONE_NUMBER,
     ADDRESS,
-    DESIGNATION
+    DESIGNATION,
+    EMPLOYMENT_TYPE,
+    START_DATE
 }

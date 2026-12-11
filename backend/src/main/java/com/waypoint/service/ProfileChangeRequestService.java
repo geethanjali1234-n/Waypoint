@@ -12,6 +12,7 @@ import com.waypoint.entity.ReportingAssignment;
 import com.waypoint.entity.User;
 import com.waypoint.enums.AccountStatus;
 import com.waypoint.enums.AuditActionType;
+import com.waypoint.enums.EmploymentType;
 import com.waypoint.enums.NotificationType;
 import com.waypoint.enums.ProfileChangeField;
 import com.waypoint.enums.ProfileChangeStatus;
@@ -30,7 +31,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.Comparator;
 import java.util.Optional;
@@ -51,9 +54,6 @@ public class ProfileChangeRequestService {
     private static final Logger log = LoggerFactory.getLogger(ProfileChangeRequestService.class);
     private static final Set<UserRole> REVIEWER_ROLES = Set.of(UserRole.COMPANY_ADMIN, UserRole.HR);
     private static final Set<UserRole> REQUESTER_ROLES = Set.of(UserRole.EMPLOYEE, UserRole.HR);
-    private static final Set<ProfileChangeField> SELF_SERVICE_FIELDS = Set.of(
-            ProfileChangeField.NAME, ProfileChangeField.PERSONAL_EMAIL,
-            ProfileChangeField.PHONE_NUMBER, ProfileChangeField.ADDRESS);
     private static final Set<String> ADDRESS_KEYS = Set.of("streetAddress", "city", "state", "zipCode");
     private static final Pattern PERSON_NAME = Pattern.compile("^[\\p{L}\\p{M}]+(?:[ '\\-][\\p{L}\\p{M}]+)*$");
     private static final Pattern PLACE_NAME = Pattern.compile("^[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+)*$");
@@ -67,7 +67,9 @@ public class ProfileChangeRequestService {
             ProfileChangeField.PERSONAL_EMAIL, "Personal Email",
             ProfileChangeField.PHONE_NUMBER, "Phone Number",
             ProfileChangeField.ADDRESS, "Address",
-            ProfileChangeField.DESIGNATION, "Designation");
+            ProfileChangeField.DESIGNATION, "Designation",
+            ProfileChangeField.EMPLOYMENT_TYPE, "Employment Type",
+            ProfileChangeField.START_DATE, "Start Date");
     private static final List<String> ADDRESS_DISPLAY_ORDER =
             List.of("streetAddress", "city", "state", "zipCode");
 
@@ -86,7 +88,7 @@ public class ProfileChangeRequestService {
                 .orElseThrow(() -> new BusinessException("Employee profile not found"));
 
         ProfileChangeField field = input.fieldName();
-        if (field == null || !SELF_SERVICE_FIELDS.contains(field)) {
+        if (field == null) {
             throw new BusinessException("This profile field cannot be changed through self-service");
         }
         if (profileChangeRequestRepository.existsByOrganizationIdAndRequesterUserIdAndFieldNameAndStatus(
@@ -334,7 +336,21 @@ public class ProfileChangeRequestService {
             case PERSONAL_EMAIL -> validateEmail(value);
             case PHONE_NUMBER -> validatePhone(value);
             case ADDRESS -> validateAddress(value);
-            case DESIGNATION -> throw new BusinessException("Designation is managed through Employee Management");
+            case DESIGNATION -> requiredString(value, "Designation", 120);
+            case EMPLOYMENT_TYPE -> {
+                try {
+                    yield EmploymentType.valueOf(requiredString(value, "Employment type", 32)).name();
+                } catch (IllegalArgumentException exception) {
+                    throw new BusinessException("Choose a valid employment type");
+                }
+            }
+            case START_DATE -> {
+                try {
+                    yield LocalDate.parse(requiredString(value, "Start date", 10)).toString();
+                } catch (DateTimeParseException exception) {
+                    throw new BusinessException("Enter a valid start date");
+                }
+            }
         };
     }
 
@@ -432,7 +448,7 @@ public class ProfileChangeRequestService {
             case PERSONAL_EMAIL -> value == null ? "" : String.valueOf(value).trim();
             case PHONE_NUMBER -> value == null ? "" : validatePhone(value);
             case ADDRESS -> normalizeAddressBaseline(value);
-            case DESIGNATION -> value;
+            case DESIGNATION, EMPLOYMENT_TYPE, START_DATE -> value == null ? "" : value.toString().trim();
         };
     }
 
@@ -466,6 +482,8 @@ public class ProfileChangeRequestService {
                 yield address;
             }
             case DESIGNATION -> normalizeExisting(profile.getDesignation());
+            case EMPLOYMENT_TYPE -> profile.getEmploymentType() == null ? "" : profile.getEmploymentType().name();
+            case START_DATE -> profile.getStartDate() == null ? "" : profile.getStartDate().toString();
         };
     }
 
@@ -497,7 +515,9 @@ public class ProfileChangeRequestService {
                     default -> throw new BusinessException("Address contains an unsupported field");
                 }
             });
-            case DESIGNATION -> throw new BusinessException("Designation is managed through Employee Management");
+            case DESIGNATION -> profile.setDesignation((String) value);
+            case EMPLOYMENT_TYPE -> profile.setEmploymentType(EmploymentType.valueOf((String) value));
+            case START_DATE -> profile.setStartDate(LocalDate.parse((String) value));
         }
     }
 
@@ -707,11 +727,12 @@ public class ProfileChangeRequestService {
 
     private record ProfileSnapshot(String name, String firstName, String lastName, String personalEmail,
                                    String phoneNumber, String streetAddress, String city, String state,
-                                   String zipCode) {
+                                   String zipCode, String designation, EmploymentType employmentType, LocalDate startDate) {
         static ProfileSnapshot capture(EmployeeProfile profile) {
             return new ProfileSnapshot(profile.getName(), profile.getFirstName(), profile.getLastName(),
                     profile.getPersonalEmail(), profile.getPhoneNumber(), profile.getStreetAddress(),
-                    profile.getCity(), profile.getState(), profile.getZipCode());
+                    profile.getCity(), profile.getState(), profile.getZipCode(), profile.getDesignation(),
+                    profile.getEmploymentType(), profile.getStartDate());
         }
 
         void restore(EmployeeProfile profile) {
@@ -724,6 +745,9 @@ public class ProfileChangeRequestService {
             profile.setCity(city);
             profile.setState(state);
             profile.setZipCode(zipCode);
+            profile.setDesignation(designation);
+            profile.setEmploymentType(employmentType);
+            profile.setStartDate(startDate);
         }
     }
 }

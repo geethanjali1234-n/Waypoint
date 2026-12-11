@@ -38,7 +38,7 @@ class MyHrAccountControllerTest {
                         .header("Authorization", "Bearer token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"profile":{"firstName":"HR","lastName":"User",
+                                {"reportingManagerUserId":"manager-1","profile":{"firstName":"HR","lastName":"User",
                                 "personalEmail":"hr@tardus.test","phoneNumber":"+442079460958",
                                 "designation":"HR Manager","employmentType":"FULL_TIME",
                                 "startDate":"2026-09-01","streetAddress":"1 Main Street",
@@ -82,7 +82,7 @@ class MyHrAccountControllerTest {
         when(currentUserResolver.resolveUserId(any())).thenReturn("hr-1");
         when(accountService.getEligibleReportingManagers("hr-1")).thenReturn(java.util.List.of(
                 new com.waypoint.dto.myhr.ReportingManagerOption(
-                        "hr-2", "TD002", "Sarah", "Jones")));
+                        "hr-2", "TD002", "Sarah", "Jones", "HR")));
 
         mockMvc.perform(get("/api/myhr/accounts/reporting-managers")
                         .header("Authorization", "Bearer token"))
@@ -90,6 +90,7 @@ class MyHrAccountControllerTest {
                 .andExpect(jsonPath("$.data[0].userId").value("hr-2"))
                 .andExpect(jsonPath("$.data[0].loginId").value("TD002"))
                 .andExpect(jsonPath("$.data[0].firstName").value("Sarah"))
-                .andExpect(jsonPath("$.data[0].lastName").value("Jones"));
+                .andExpect(jsonPath("$.data[0].lastName").value("Jones"))
+                .andExpect(jsonPath("$.data[0].roleLabel").value("HR"));
     }
 }

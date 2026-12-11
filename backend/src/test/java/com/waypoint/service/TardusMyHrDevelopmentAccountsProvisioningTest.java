@@ -73,6 +73,7 @@ class TardusMyHrDevelopmentAccountsProvisioningTest {
         CreatedAccountResult hr = existingCredential("TD001");
         if (hr == null) {
             CreateHrAccountRequest request = new CreateHrAccountRequest();
+            request.setReportingManagerUserId(admin.userId());
             request.setProfile(profile(
                     "Tardus Development HR", System.getenv("MYHR_DEV_HR_EMAIL"), "HR"));
             hr = accountService.createHr(admin.userId(), request);

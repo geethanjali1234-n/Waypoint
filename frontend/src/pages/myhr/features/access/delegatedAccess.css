@@ -32,6 +32,14 @@
   max-inline-size: 820px;
 }
 
+.access-settings__saved {
+  padding: 10px 12px;
+  border-radius: var(--wp-radius-control, 8px);
+  background: var(--wp-color-success-bg);
+  color: var(--wp-color-success);
+  font-weight: 600;
+}
+
 .access-settings__fieldset {
   min-width: 0;
   padding: 0;

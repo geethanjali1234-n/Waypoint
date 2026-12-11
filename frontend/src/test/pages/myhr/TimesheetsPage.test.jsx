@@ -2737,14 +2737,14 @@ describe('TimesheetsPage', () => {
       periodEndDate: addDaysKey(currentMonthStart, 6),
       status: 'APPROVED',
     });
-    // Fixed, safely-in-the-past dates for the custom-range step, so this
-    // record never accidentally matches the Current month preset above.
+    const previousMonthStart = toDateKey(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1));
+    const previousMonthEnd = addDaysKey(previousMonthStart, 6);
     const oldRecord = record({
       id: 'ts-all-old',
       employeeUserId: 'emp-all-old',
       employeeName: 'Old Submission',
-      periodStartDate: '2020-01-01',
-      periodEndDate: '2020-01-07',
+      periodStartDate: previousMonthStart,
+      periodEndDate: previousMonthEnd,
       status: 'APPROVED',
     });
     timesheetApi.list.mockResolvedValue({ data: { data: [currentMonthRecord, oldRecord] } });
@@ -2767,7 +2767,7 @@ describe('TimesheetsPage', () => {
     // range there in turn disables Period and resets it back to "All periods".
     await user.selectOptions(periodDropdown, 'ALL');
     expect(screen.getByLabelText('Custom range')).not.toBeDisabled();
-    await pickDateRange(user, 'Custom range', { startKey: '2020-01-01', endKey: '2020-01-07' });
+    await pickDateRange(user, 'Custom range', { startKey: previousMonthStart, endKey: previousMonthEnd });
 
     expect(screen.getByText('Old Submission')).toBeInTheDocument();
     expect(screen.queryByText('Current Month Submission')).not.toBeInTheDocument();
@@ -2787,7 +2787,10 @@ describe('TimesheetsPage', () => {
     expect(screen.getByLabelText('Custom range')).not.toBeDisabled();
   });
 
-  it('a custom range only matches periods that START inside it, not every period merely touching it', async () => {
+  it.each([
+    ['COMPANY_ADMIN', 'admin-1', 'admin'],
+    ['HR', 'hr-1', 'hr'],
+  ])('%s can apply a custom range from the filter popover and filter by period start', async (role, userId, workspace) => {
     const user = userEvent.setup();
     // Regression coverage: picking Sep 1-30 was wrongly pulling in a
     // submission whose period starts Aug 31 and only crosses one day into
@@ -2810,7 +2813,7 @@ describe('TimesheetsPage', () => {
     });
     timesheetApi.list.mockResolvedValue({ data: { data: [spanningRecord, septemberRecord] } });
 
-    renderPage('HR', 'hr-1', '/myhr/hr/timesheets');
+    renderPage(role, userId, `/myhr/${workspace}/timesheets`);
     await user.click(await screen.findByRole('button', { name: /All Submissions/i }));
 
     expect(await screen.findByText('Late August Submission')).toBeInTheDocument();
@@ -2820,6 +2823,15 @@ describe('TimesheetsPage', () => {
 
     expect(screen.getByText('Clean September Submission')).toBeInTheDocument();
     expect(screen.queryByText('Late August Submission')).not.toBeInTheDocument();
+    const filters = screen.getByRole('region', { name: 'Timesheet filters' });
+    const customRange = within(filters).getByLabelText('Custom range');
+    expect(customRange).toHaveTextContent('Sep 1 - Sep 30, 2026');
+    await user.click(customRange);
+    expect(screen.getByRole('dialog', { name: 'Select custom range' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Select custom range' })).not.toBeInTheDocument();
+    expect(filters).toBeInTheDocument();
+    expect(customRange).toHaveFocus();
   });
 
   it('handles sorting, search, and pagination in Required Actions workspace', async () => {
@@ -2868,7 +2880,7 @@ describe('TimesheetsPage', () => {
     expect(screen.getByText('Pending Emp 01')).toBeInTheDocument();
   });
 
-  it('filters Required Actions by a custom range picked from a single calendar popover, matching any period that overlaps it', async () => {
+  it('filters Required Actions by a custom range picked from the calendar popover', async () => {
     const user = userEvent.setup();
     const julyRecord = record({
       id: 'req-ts-july',

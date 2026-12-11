@@ -92,6 +92,13 @@ public class EmployeeManagementController {
                 employeeManagementService.changeReportingManager(actorUserId, employeeUserId, request));
     }
 
+    @PatchMapping("/{employeeUserId}/promote-to-hr")
+    public ApiResponse<EmployeeDetailResponse> promoteToHr(HttpServletRequest servletRequest,
+            @PathVariable String employeeUserId) {
+        return new ApiResponse<>(true, "Employee promoted to HR",
+                employeeManagementService.promoteToHr(currentUserResolver.resolveUserId(servletRequest), employeeUserId));
+    }
+
     @PatchMapping("/{employeeUserId}/status")
     public ApiResponse<EmployeeDetailResponse> updateStatus(
             HttpServletRequest servletRequest,

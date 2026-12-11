@@ -10,7 +10,8 @@ vi.mock('../../../api/myHrAccountApi');
 
 const managers = [
   { userId: 'hr-self', loginId: 'TD001', firstName: 'Anil', lastName: 'Patel' },
-  { userId: 'hr-sarah', loginId: 'TD002', firstName: 'Sarah', lastName: 'Jones' },
+  { userId: 'hr-sarah', loginId: 'TD002', firstName: 'Sarah', lastName: 'Jones', roleLabel: 'HR' },
+  { userId: 'company-admin', loginId: 'TDADMIN', roleLabel: 'Company Admin' },
 ];
 
 function renderPage(role) {
@@ -105,7 +106,7 @@ describe('EmployeeManagementPage account creation', () => {
     expect(within(dialog).getByLabelText(/^State/)).toHaveValue('Texs');
   });
 
-  it('creates HR without showing or requiring an Employee reporting manager', async () => {
+  it('creates HR with the explicitly selected reporting manager', async () => {
     const user = userEvent.setup();
     myHrAccountApi.createHrAccount.mockResolvedValue({ data: { data: {
       loginId: 'LOGIN-010', employeeId: 'EMP-010', role: 'HR', temporaryPassword: 'Temporary9!',
@@ -113,13 +114,19 @@ describe('EmployeeManagementPage account creation', () => {
     renderPage('COMPANY_ADMIN');
     const dialog = await openAccountForm(user);
     await user.selectOptions(within(dialog).getByLabelText(/Role/), 'HR');
-    expect(within(dialog).queryByLabelText(/Reporting Manager/)).not.toBeInTheDocument();
     await fillRequiredProfile(user, dialog);
+    const managerSelect = await within(dialog).findByLabelText(/Reporting Manager/);
+    expect(managerSelect).toHaveValue('');
+    expect(within(managerSelect).getByRole('option', { name: /Sarah Jones.*HR/ })).toBeInTheDocument();
+    expect(within(managerSelect).getByRole('option', { name: /TDADMIN.*Company Admin/ })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+    expect(await within(dialog).findByText('Reporting Manager is required')).toBeInTheDocument();
+    await user.selectOptions(managerSelect, 'hr-sarah');
     await continueAndCreate(user);
 
     expect(myHrAccountApi.createHrAccount).toHaveBeenCalledWith(expect.objectContaining({
       firstName: 'John', lastName: 'Smith', personalEmail: 'john@example.com',
-    }));
+    }), 'hr-sarah');
     expect(myHrAccountApi.createEmployeeAccount).not.toHaveBeenCalled();
   });
 
@@ -213,6 +220,7 @@ describe('EmployeeManagementPage account creation', () => {
     const dialog = await openAccountForm(user);
     await user.selectOptions(within(dialog).getByLabelText(/Role/), 'HR');
     await fillRequiredProfile(user, dialog);
+    await user.selectOptions(await within(dialog).findByLabelText(/Reporting Manager/), 'company-admin');
     await continueAndCreate(user);
 
     const success = await screen.findByRole('dialog', { name: 'Account Created Successfully' });
@@ -229,6 +237,7 @@ describe('EmployeeManagementPage account creation', () => {
     const dialog = await openAccountForm(user);
     await user.selectOptions(within(dialog).getByLabelText(/Role/), 'HR');
     await fillRequiredProfile(user, dialog);
+    await user.selectOptions(await within(dialog).findByLabelText(/Reporting Manager/), 'hr-sarah');
     await continueAndCreate(user);
 
     const success = await screen.findByRole('dialog', { name: 'Account Created Successfully' });

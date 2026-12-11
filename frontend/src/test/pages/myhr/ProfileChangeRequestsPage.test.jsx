@@ -550,23 +550,43 @@ describe('ProfileChangeRequestsPage (EMPLOYEE/HR self-service)', () => {
     expect(screen.getByRole('button', { name: 'Submit Request' })).toBeInTheDocument();
   });
 
-  it('never offers DESIGNATION as a self-service field for EMPLOYEE', async () => {
+  it('offers the account profile fields for employees', async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><ProfileChangeRequestsPage role="EMPLOYEE" /></MemoryRouter>);
     await screen.findByText('No profile change requests available.');
     await user.click(screen.getByRole('button', { name: 'Request a Change' }));
 
     const options = Array.from(screen.getByLabelText('Field Name').options).map((option) => option.value);
-    expect(options).not.toContain('DESIGNATION');
+    expect(options).toEqual(expect.arrayContaining([
+      'NAME', 'PERSONAL_EMAIL', 'PHONE_NUMBER', 'ADDRESS', 'DESIGNATION', 'EMPLOYMENT_TYPE', 'START_DATE',
+    ]));
   });
 
-  it('never offers DESIGNATION as a self-service field for HR', async () => {
+  it('submits a designation request from the HR self-service form', async () => {
+    myHrProfileChangeApi.create.mockResolvedValue({ data: { data: { id: 'request-2', status: 'PENDING' } } });
     const user = userEvent.setup();
     render(<MemoryRouter><ProfileChangeRequestsPage role="HR" /></MemoryRouter>);
     await user.click(await screen.findByRole('button', { name: /Request a Change/ }));
 
-    const options = Array.from(screen.getByLabelText('Field Name').options).map((option) => option.value);
-    expect(options).not.toContain('DESIGNATION');
+    await user.click(await screen.findByRole('button', { name: 'Request a Change' }));
+    await user.selectOptions(screen.getByLabelText('Field Name'), 'DESIGNATION');
+    await user.type(screen.getByLabelText('Requested Designation'), 'Senior HR Manager');
+    await user.click(screen.getByRole('button', { name: 'Submit Request' }));
+    expect(myHrProfileChangeApi.create).toHaveBeenCalledWith('DESIGNATION', 'Senior HR Manager', undefined);
+  });
+
+  it.each([
+    ['START_DATE', 'Requested Start Date', '2026-03-05'],
+    ['EMPLOYMENT_TYPE', 'Requested Employment Type', 'PART_TIME'],
+  ])('submits the selected %s account profile field', async (field, label, value) => {
+    myHrProfileChangeApi.create.mockResolvedValue({ data: { data: { id: 'request-2', status: 'PENDING' } } });
+    const user = userEvent.setup();
+    render(<MemoryRouter><ProfileChangeRequestsPage role="EMPLOYEE" /></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: 'Request a Change' }));
+    await user.selectOptions(screen.getByLabelText('Field Name'), field);
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    await user.click(screen.getByRole('button', { name: 'Submit Request' }));
+    expect(myHrProfileChangeApi.create).toHaveBeenCalledWith(field, value, undefined);
   });
 
   it('submits a structured NAME request with firstName and lastName, not a free-text value', async () => {

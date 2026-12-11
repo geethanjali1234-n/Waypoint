@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.HashSet;
 
 @Service
 @RequiredArgsConstructor
@@ -47,14 +48,11 @@ public class ReportingAssignmentService {
         if (employee.getRole() != UserRole.EMPLOYEE && employee.getRole() != UserRole.HR) {
             throw new BusinessException("Reporting assignments can only be created for Employee or HR users");
         }
-        boolean eligibleManager = employee.getRole() == UserRole.EMPLOYEE
-                ? manager.getRole() == UserRole.HR || manager.getRole() == UserRole.COMPANY_ADMIN
-                : manager.getRole() == UserRole.COMPANY_ADMIN;
-        if (!eligibleManager) {
+        if (!isEligibleManager(organizationId, manager)) {
             throw new BusinessException("Reporting Manager must be an active HR or Company Admin user");
         }
-        if (manager.getAccountStatus() != AccountStatus.ACTIVE) {
-            throw new BusinessException("Reporting Manager must be an active HR or Company Admin user");
+        if (employee.getRole() == UserRole.HR && manager.getRole() == UserRole.HR) {
+            requireAcyclicReportingLine(organizationId, employee.getId(), manager.getId());
         }
 
         if (reportingAssignmentRepository
@@ -96,6 +94,9 @@ public class ReportingAssignmentService {
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Employee does not have an active primary Reporting Manager"));
 
+        if (!organizationId.equals(current.getOrganizationId())) {
+            throw new ResourceNotFoundException("Reporting assignment not found");
+        }
         if (current.getReportingManagerUserId().equals(newManagerUserId)) {
             throw new BusinessException("Employee already reports to this Reporting Manager");
         }
@@ -126,6 +127,28 @@ public class ReportingAssignmentService {
             current.setUpdatedAt(LocalDateTime.now());
             reportingAssignmentRepository.save(current);
             throw exception;
+        }
+    }
+
+    static boolean isEligibleManager(String organizationId, User manager) {
+        return organizationId.equals(manager.getOrganizationId())
+                && manager.getAccountStatus() == AccountStatus.ACTIVE
+                && (manager.getRole() == UserRole.HR || manager.getRole() == UserRole.COMPANY_ADMIN);
+    }
+
+    void requireAcyclicReportingLine(String organizationId, String employeeId, String managerId) {
+        var visited = new HashSet<String>();
+        visited.add(employeeId);
+        String currentId = managerId;
+        while (currentId != null) {
+            if (!visited.add(currentId)) {
+                throw new BusinessException("Choose a reporting manager outside this person's reporting line");
+            }
+            currentId = reportingAssignmentRepository.findByEmployeeUserIdAndRelationshipTypeAndIsActiveTrue(
+                            currentId, RelationshipType.PRIMARY_REPORTING_MANAGER)
+                    .filter(assignment -> organizationId.equals(assignment.getOrganizationId()))
+                    .map(ReportingAssignment::getReportingManagerUserId)
+                    .orElse(null);
         }
     }
 

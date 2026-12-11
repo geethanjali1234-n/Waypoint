@@ -32,15 +32,22 @@ export default function AccessSettingsCard({ employeeId }) {
     return () => controller.abort();
   }, [employeeId, reload]);
 
+  function editGrants(update) {
+    setNotice((current) => current?.type === 'success' ? null : current);
+    setGrants(update);
+  }
+
   function change(permission, scope) {
-    const updated = { ...grants };
-    if (scope) updated[permission] = { scope, employeeIds: [] };
-    else delete updated[permission];
-    setGrants(updated);
+    editGrants((current) => {
+      const updated = { ...current };
+      if (scope) updated[permission] = { scope, employeeIds: [] };
+      else delete updated[permission];
+      return updated;
+    });
   }
 
   function changeEmployeeSelection(permission, update) {
-    setGrants((current) => ({
+    editGrants((current) => ({
       ...current, [permission]: { scope: 'SELECTED', employeeIds: update(current[permission].employeeIds) },
     }));
   }
@@ -51,10 +58,14 @@ export default function AccessSettingsCard({ employeeId }) {
     setSaving(true);
     try {
       const { data } = await api.save(employeeId, { version: record.version, grants });
+      if (data?.success === false || !data?.data) {
+        setNotice({ type: 'error', message: data?.message || 'Could not save organization access.' });
+        return;
+      }
       setRecord(data.data);
       setGrants(data.data.grants);
       setEmployees(data.data.selectedEmployees || {});
-      setNotice({ type: 'success', message: 'Delegated access saved.' });
+      setNotice({ type: 'success', message: 'Organization access saved.' });
     } catch (failure) {
       setNotice({ type: 'error', message: failure.response?.data?.message || 'Could not save delegated access.' });
     } finally {
@@ -62,9 +73,18 @@ export default function AccessSettingsCard({ employeeId }) {
     }
   }
 
+  function reloadSavedAccess() {
+    setRecord(null);
+    setNotice(null);
+    setReload((value) => value + 1);
+  }
+
   return <Card title="Organization access">
     <p>Grant access to work records separately from the employee's primary role.</p>
-    {notice && <ValidationMessage variant={notice.type} message={notice.message} />}
+    {!record && notice?.type === 'error' && <>
+      <ValidationMessage variant="error" message={notice.message} />
+      <Button variant="secondary" onClick={reloadSavedAccess}>Reload saved access</Button>
+    </>}
     {!record && !notice && <p role="status">Loading organization access...</p>}
     {record && <form onSubmit={save} className="access-settings">
       <fieldset disabled={saving} className="access-settings__fieldset">
@@ -84,23 +104,25 @@ export default function AccessSettingsCard({ employeeId }) {
             onRemove={(id) => changeEmployeeSelection(permission, (ids) => ids.filter((value) => value !== id))} />}
         </div>)}
         <div className="delegated-access__toolbar">
-          <Button type="button" variant="secondary" onClick={() => setGrants({
-            ...grants, DIRECTORY_VIEW: { scope: 'ORGANIZATION', employeeIds: [] },
+          <Button type="button" variant="secondary" onClick={() => editGrants((current) => ({
+            ...current, DIRECTORY_VIEW: { scope: 'ORGANIZATION', employeeIds: [] },
             DOCUMENT_VIEW: { scope: 'ORGANIZATION', employeeIds: [] },
             TIMESHEET_VIEW: { scope: 'ORGANIZATION', employeeIds: [] },
-          })}>Use organization-wide view preset</Button>
-          <Button type="button" variant="secondary" onClick={() => setGrants({})}>Clear grants</Button>
+          }))}>Use organization-wide view preset</Button>
+          <Button type="button" variant="secondary" onClick={() => editGrants({})}>Clear grants</Button>
           <Button type="submit" loading={saving}
             disabled={Object.values(grants).some((grant) => grant.scope === 'SELECTED' && !grant.employeeIds.length)}>
-            Save access
+            {saving ? 'Saving access…' : 'Save access'}
           </Button>
         </div>
       </fieldset>
+      <div role="status" className={notice?.type === 'success' ? 'access-settings__saved' : undefined}>
+        {notice?.type === 'success' && notice.message}
+      </div>
+      {notice?.type === 'error' && <>
+        <ValidationMessage variant="error" message={notice.message} />
+        <Button variant="secondary" onClick={reloadSavedAccess}>Reload saved access</Button>
+      </>}
     </form>}
-    {notice?.type === 'error' && <Button variant="secondary" onClick={() => {
-      setRecord(null);
-      setNotice(null);
-      setReload((value) => value + 1);
-    }}>Reload saved access</Button>}
   </Card>;
 }

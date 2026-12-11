@@ -652,19 +652,70 @@ class EmployeeManagementServiceTest {
     }
 
     @Test
-    void eligibleReportingManagersRestrictsToCompanyAdminWhenTargetIsHr() {
+    void eligibleReportingManagersForHrIncludesAdminsAndHrOutsideTheirReportingLine() {
         actor("admin-1", UserRole.COMPANY_ADMIN);
         when(userRepository.findById("hr-9"))
                 .thenReturn(Optional.of(user("hr-9", UserRole.HR, AccountStatus.ACTIVE)));
-        when(userRepository.findByOrganizationIdAndRoleIn("org-1", List.of(UserRole.COMPANY_ADMIN)))
-                .thenReturn(List.of(user("admin-1", UserRole.COMPANY_ADMIN, AccountStatus.ACTIVE)));
+        when(userRepository.findByOrganizationIdAndRoleIn("org-1", List.of(UserRole.HR, UserRole.COMPANY_ADMIN)))
+                .thenReturn(List.of(user("admin-1", UserRole.COMPANY_ADMIN, AccountStatus.ACTIVE),
+                        user("hr-1", UserRole.HR, AccountStatus.ACTIVE),
+                        user("hr-2", UserRole.HR, AccountStatus.ACTIVE)));
+        when(reportingAssignmentRepository.findByOrganizationIdAndRelationshipTypeAndIsActiveTrue(
+                "org-1", RelationshipType.PRIMARY_REPORTING_MANAGER)).thenReturn(List.of(active("hr-2", "hr-9")));
 
         List<EligibleReportingManagerResponse> result =
                 service.eligibleReportingManagers("admin-1", "hr-9");
 
         assertThat(result).extracting(EligibleReportingManagerResponse::userId)
-                .containsExactly("admin-1");
+                .containsExactly("admin-1", "hr-1");
         assertThat(result.get(0).roleLabel()).isEqualTo("Company Admin");
+    }
+
+    @Test
+    void companyAdminPromotesExistingEmployeeAndAuditsRoleChange() {
+        actor("admin-1", UserRole.COMPANY_ADMIN);
+        var employee = user("emp-1", UserRole.EMPLOYEE, AccountStatus.ACTIVE);
+        when(userRepository.findById("emp-1")).thenReturn(Optional.of(employee));
+        when(userRepository.findById("admin-1")).thenReturn(Optional.of(user("admin-1", UserRole.COMPANY_ADMIN, AccountStatus.ACTIVE)));
+        when(reportingAssignmentRepository.findByEmployeeUserIdAndRelationshipTypeAndIsActiveTrue(
+                "emp-1", RelationshipType.PRIMARY_REPORTING_MANAGER)).thenReturn(Optional.of(active("emp-1", "admin-1")));
+        when(userRepository.promoteActiveEmployeeToHr(eq("emp-1"), eq("org-1"), any())).thenReturn(1L);
+
+        var detail = service.promoteToHr("admin-1", "emp-1");
+        assertThat(detail.personType()).isEqualTo("HR");
+        assertThat(detail.userId()).isEqualTo("emp-1");
+        verify(authenticatedUserService).require("admin-1", Set.of(UserRole.COMPANY_ADMIN), false);
+        verify(auditService).record(any(), eq(AuditActionType.ACCOUNT_UPDATED), eq("USER"), eq("emp-1"),
+                anyString(), eq("Promoted employee to HR"), eq(java.util.Map.of("role", "EMPLOYEE")), eq(java.util.Map.of("role", "HR")));
+        verifyNoInteractions(reportingAssignmentService);
+    }
+
+    @Test
+    void promotionKeepsAnExistingHrReportingManager() {
+        actor("admin-1", UserRole.COMPANY_ADMIN);
+        when(userRepository.findById("emp-1")).thenReturn(Optional.of(user("emp-1", UserRole.EMPLOYEE, AccountStatus.ACTIVE)));
+        when(userRepository.findById("hr-1")).thenReturn(Optional.of(user("hr-1", UserRole.HR, AccountStatus.ACTIVE)));
+        when(reportingAssignmentRepository.findByEmployeeUserIdAndRelationshipTypeAndIsActiveTrue(
+                "emp-1", RelationshipType.PRIMARY_REPORTING_MANAGER)).thenReturn(Optional.of(active("emp-1", "hr-1")));
+
+        when(userRepository.promoteActiveEmployeeToHr(eq("emp-1"), eq("org-1"), any())).thenReturn(1L);
+        assertThat(service.promoteToHr("admin-1", "emp-1").personType()).isEqualTo("HR");
+        verifyNoInteractions(reportingAssignmentService);
+    }
+
+    @Test
+    void refusesPromotionFromHrOrForEmployeesOutsideTheOrganization() {
+        when(authenticatedUserService.require("hr-1", Set.of(UserRole.COMPANY_ADMIN), false))
+                .thenThrow(new ForbiddenException("You do not have access to this resource"));
+        assertThatThrownBy(() -> service.promoteToHr("hr-1", "emp-1")).isInstanceOf(ForbiddenException.class);
+        verifyNoInteractions(userRepository);
+
+        actor("admin-1", UserRole.COMPANY_ADMIN);
+        var foreign = user("emp-1", UserRole.EMPLOYEE, AccountStatus.ACTIVE);
+        foreign.setOrganizationId("org-2");
+        when(userRepository.findById("emp-1")).thenReturn(Optional.of(foreign));
+        assertThatThrownBy(() -> service.promoteToHr("admin-1", "emp-1")).isInstanceOf(ResourceNotFoundException.class);
+        verify(userRepository, never()).promoteActiveEmployeeToHr(any(), any(), any());
     }
 
     @Test

@@ -36,6 +36,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -501,6 +502,39 @@ public class EmployeeManagementService {
         }
     }
 
+    public EmployeeDetailResponse promoteToHr(String actorUserId, String employeeUserId) {
+        var actor = authenticatedUserService.require(actorUserId, Set.of(UserRole.COMPANY_ADMIN), false);
+        var target = assertCanManage(actor, employeeUserId);
+        if (target.getRole() == UserRole.HR) return buildDetail(target);
+        if (target.getAccountStatus() != AccountStatus.ACTIVE) {
+            throw new BusinessException("Activate this employee's account before promoting them to HR.");
+        }
+
+        boolean hasEligibleManager = reportingAssignmentRepository
+                .findByEmployeeUserIdAndRelationshipTypeAndIsActiveTrue(employeeUserId, RelationshipType.PRIMARY_REPORTING_MANAGER)
+                .filter(assignment -> actor.organizationId().equals(assignment.getOrganizationId()))
+                .map(ReportingAssignment::getReportingManagerUserId)
+                .flatMap(userRepository::findById)
+                .filter(manager -> ReportingAssignmentService.isEligibleManager(actor.organizationId(), manager))
+                .isPresent();
+        if (!hasEligibleManager) {
+            throw new BusinessException("Assign an active HR user or Company Admin as the reporting manager before promoting this employee to HR.");
+        }
+
+        var updatedAt = LocalDateTime.now();
+        if (userRepository.promoteActiveEmployeeToHr(employeeUserId, actor.organizationId(), updatedAt) == 0) {
+            var current = assertCanManage(actor, employeeUserId);
+            if (current.getRole() == UserRole.HR) return buildDetail(current);
+            throw new BusinessException("The employee account changed. Reopen the employee details and retry.");
+        }
+        target.setRole(UserRole.HR);
+        target.setUpdatedAt(updatedAt);
+        auditService.record(actor, AuditActionType.ACCOUNT_UPDATED, "USER", employeeUserId,
+                displayName(target, employeeProfileRepository.findByUserId(employeeUserId).orElse(null)),
+                "Promoted employee to HR", Map.of("role", "EMPLOYEE"), Map.of("role", "HR"));
+        return buildDetail(target);
+    }
+
     public EmployeeDetailResponse updateAccountStatus(
             String actorUserId, String employeeUserId, AccountStatus status, String reassignToUserId) {
 
@@ -561,6 +595,7 @@ public class EmployeeManagementService {
         if (reassignToUserId == null || reassignToUserId.isBlank()) {
             throw new BusinessException("Reassign this HR's employees to another manager before deactivating");
         }
+        reportingAssignmentService.requireAcyclicReportingLine(actor.organizationId(), departingHr.getId(), reassignToUserId);
         LocalDate effectiveFrom = LocalDate.now();
         LocalDate newManagerStartDate = employeeProfileRepository.findByUserId(reassignToUserId)
                 .map(EmployeeProfile::getStartDate)
@@ -585,15 +620,27 @@ public class EmployeeManagementService {
     public List<EligibleReportingManagerResponse> eligibleReportingManagers(String actorUserId, String employeeUserId) {
         AuthenticatedMyHrUser actor = requireManager(actorUserId);
 
-        // An HR user may only report to a Company Admin; an Employee may report to
-        // either an HR or a Company Admin (see ReportingAssignmentService rules).
         List<UserRole> allowedRoles = List.of(UserRole.HR, UserRole.COMPANY_ADMIN);
+        Set<String> excluded = new HashSet<>();
         if (employeeUserId != null && !employeeUserId.isBlank()) {
+            excluded.add(employeeUserId);
             User target = userRepository.findById(employeeUserId)
                     .filter(user -> actor.organizationId().equals(user.getOrganizationId()))
                     .orElse(null);
-            if (target != null && target.getRole() == UserRole.HR) {
-                allowedRoles = List.of(UserRole.COMPANY_ADMIN);
+            if (target != null && target.getRole() == UserRole.HR
+                    && (actor.role() == UserRole.COMPANY_ADMIN || isAssignedTo(actor, employeeUserId))) {
+                var reports = reportingAssignmentRepository.findByOrganizationIdAndRelationshipTypeAndIsActiveTrue(
+                                actor.organizationId(), RelationshipType.PRIMARY_REPORTING_MANAGER).stream()
+                        .filter(assignment -> assignment.getReportingManagerUserId() != null)
+                        .collect(Collectors.groupingBy(ReportingAssignment::getReportingManagerUserId));
+                var queue = new ArrayDeque<String>();
+                queue.add(employeeUserId);
+                while (!queue.isEmpty()) {
+                    for (var report : reports.getOrDefault(queue.remove(), List.of())) {
+                        String reportId = report.getEmployeeUserId();
+                        if (reportId != null && excluded.add(reportId)) queue.add(reportId);
+                    }
+                }
             }
         }
 
@@ -603,7 +650,7 @@ public class EmployeeManagementService {
 
         return managers.stream()
                 .filter(user -> user.getAccountStatus() == AccountStatus.ACTIVE)
-                .filter(user -> !user.getId().equals(employeeUserId))
+                .filter(user -> !excluded.contains(user.getId()))
                 .filter(user -> hasStarted(profiles.get(user.getId())))
                 .map(user -> new EligibleReportingManagerResponse(
                         user.getId(),
@@ -746,15 +793,19 @@ public class EmployeeManagementService {
             return target;
         }
 
-        boolean isDirectReport = reportingAssignmentRepository
-                .findByEmployeeUserIdAndRelationshipTypeAndIsActiveTrue(
-                        employeeUserId, RelationshipType.PRIMARY_REPORTING_MANAGER)
-                .map(assignment -> actor.userId().equals(assignment.getReportingManagerUserId()))
-                .orElse(false);
-        if (!isDirectReport) {
+        if (!isAssignedTo(actor, employeeUserId)) {
             throw new ForbiddenException("You can only manage your own direct reports");
         }
         return target;
+    }
+
+    private boolean isAssignedTo(AuthenticatedMyHrUser actor, String employeeUserId) {
+        return reportingAssignmentRepository
+                .findByEmployeeUserIdAndRelationshipTypeAndIsActiveTrue(
+                        employeeUserId, RelationshipType.PRIMARY_REPORTING_MANAGER)
+                .filter(assignment -> actor.organizationId().equals(assignment.getOrganizationId()))
+                .map(assignment -> actor.userId().equals(assignment.getReportingManagerUserId()))
+                .orElse(false);
     }
 
     private List<User> directReportUsers(AuthenticatedMyHrUser actor) {

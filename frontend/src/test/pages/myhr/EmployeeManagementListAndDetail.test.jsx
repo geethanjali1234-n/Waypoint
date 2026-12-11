@@ -9,6 +9,9 @@ import * as reportExport from '../../../pages/myhr/features/reports/reportExport
 
 vi.mock('../../../api/myHrEmployeeApi');
 vi.mock('../../../api/myHrAccountApi');
+vi.mock('../../../api/myHrOrganizationAccessApi', () => ({
+  default: { get: vi.fn().mockResolvedValue({ data: { data: { version: null, grants: {} } } }) },
+}));
 vi.mock('../../../pages/myhr/features/reports/reportExport', () => ({
   downloadReportExcel: vi.fn(),
   downloadReportPdf: vi.fn(),
@@ -52,6 +55,28 @@ describe('EmployeeManagementPage list and detail (non account-creation flows)', 
     localStorage.clear();
     vi.clearAllMocks();
     myHrEmployeeApi.list.mockResolvedValue({ data: { data: summaryRows } });
+  });
+
+  it('lets a Company Admin promote an existing employee from the Change Role dialog', async () => {
+    const user = userEvent.setup();
+    const detail = detailFor('emp-1', {
+      reportingManager: { userId: 'hr-1', name: 'Sarah Jones', roleLabel: 'HR' },
+    });
+    myHrEmployeeApi.get.mockResolvedValue({ data: { data: detail } });
+    myHrEmployeeApi.promoteToHr.mockResolvedValue({ data: { data: { ...detail, personType: 'HR' } } });
+    renderPage();
+
+    await user.click(await screen.findByText('John Doe'));
+    await user.click(await screen.findByRole('button', { name: 'Change Role' }));
+    const dialog = screen.getByRole('dialog', { name: 'Change Role' });
+    expect(within(dialog).getByText('John Doe')).toBeInTheDocument();
+    expect(within(dialog).getByText(/reporting manager will stay Sarah Jones/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Promote to HR' }));
+
+    expect(await screen.findByText(/Employee promoted to HR/)).toBeInTheDocument();
+    expect(myHrEmployeeApi.promoteToHr).toHaveBeenCalledOnce();
+    expect(myHrEmployeeApi.promoteToHr).toHaveBeenCalledWith('emp-1');
+    expect(screen.queryByRole('button', { name: 'Change Role' })).not.toBeInTheDocument();
   });
 
   it('keeps roster counts in filter pills and uses them to filter the shared table', async () => {
@@ -385,7 +410,7 @@ describe('EmployeeManagementPage list and detail (non account-creation flows)', 
 
     await user.click(screen.getByRole('button', { name: 'Deactivate Account' }));
     const dialog = await screen.findByRole('dialog', { name: 'Deactivate Account?' });
-    expect(myHrEmployeeApi.reportingManagers).toHaveBeenCalledWith();
+    expect(myHrEmployeeApi.reportingManagers).toHaveBeenCalledWith('hr-1');
     expect(await within(dialog).findByText(/1 employee currently reports to Sarah/)).toBeInTheDocument();
 
     const confirmButton = within(dialog).getByRole('button', { name: 'Deactivate' });

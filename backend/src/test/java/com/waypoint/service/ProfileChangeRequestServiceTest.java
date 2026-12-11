@@ -160,36 +160,76 @@ class ProfileChangeRequestServiceTest {
     }
 
     @Test
-    void employeesCannotRequestADesignationChange() {
+    void rejectsAnEmptyDesignationChange() {
         when(authenticatedUserService.require(
                 "employee-1", Set.of(UserRole.EMPLOYEE, UserRole.HR), false))
                 .thenReturn(employeeActor());
         when(employeeProfileRepository.findByUserId("employee-1")).thenReturn(Optional.of(fullyPopulatedProfile()));
 
         CreateProfileChangeRequestRequest createRequest =
-                new CreateProfileChangeRequestRequest(ProfileChangeField.DESIGNATION, "Senior Engineer", null);
+                new CreateProfileChangeRequestRequest(ProfileChangeField.DESIGNATION, " ", null);
 
         assertThatThrownBy(() -> service().create("employee-1", createRequest))
-                .isInstanceOf(BusinessException.class);
+                .isInstanceOf(BusinessException.class).hasMessageContaining("Designation is required");
 
         verify(profileChangeRequestRepository, never()).save(any());
     }
 
     @Test
-    void hrCannotRequestADesignationChangeForThemselves() {
+    void rejectsAnInvalidStartDate() {
         EmployeeProfile hrProfile = EmployeeProfile.builder()
                 .id("profile-hr-1").userId("hr-1").organizationId("organization-1")
                 .employeeId("TD001").name("Riley Chen").designation("HR Manager").build();
         CreateProfileChangeRequestRequest createRequest =
-                new CreateProfileChangeRequestRequest(ProfileChangeField.DESIGNATION, "Senior HR Manager", null);
+                new CreateProfileChangeRequestRequest(ProfileChangeField.START_DATE, "2026-02-30", null);
 
         when(authenticatedUserService.require(
                 "hr-1", Set.of(UserRole.EMPLOYEE, UserRole.HR), false))
                 .thenReturn(hrActor());
         when(employeeProfileRepository.findByUserId("hr-1")).thenReturn(Optional.of(hrProfile));
         assertThatThrownBy(() -> service().create("hr-1", createRequest))
-                .isInstanceOf(BusinessException.class);
+                .isInstanceOf(BusinessException.class).hasMessageContaining("Enter a valid start date");
         verify(profileChangeRequestRepository, never()).save(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "DESIGNATION,Software Engineer,Senior Engineer",
+            "EMPLOYMENT_TYPE,FULL_TIME,PART_TIME",
+            "START_DATE,2026-03-08,2026-03-05"
+    })
+    void submitsAndApprovesAnEmploymentDetail(ProfileChangeField field, String existing, String requested) {
+        EmployeeProfile profile = fullyPopulatedProfile();
+        when(authenticatedUserService.require("employee-1", Set.of(UserRole.EMPLOYEE, UserRole.HR), false))
+                .thenReturn(employeeActor());
+        when(authenticatedUserService.require("hr-1", Set.of(UserRole.COMPANY_ADMIN, UserRole.HR), false))
+                .thenReturn(hrActor());
+        when(employeeProfileRepository.findByUserId("employee-1")).thenReturn(Optional.of(profile));
+        when(reportingAssignmentRepository.findByEmployeeUserIdAndRelationshipTypeAndIsActiveTrue(
+                "employee-1", RelationshipType.PRIMARY_REPORTING_MANAGER))
+                .thenReturn(Optional.of(ReportingAssignment.builder().organizationId("organization-1")
+                        .reportingManagerUserId("hr-1").build()));
+        when(userRepository.findById("hr-1")).thenReturn(Optional.of(User.builder().id("hr-1")
+                .organizationId("organization-1").role(UserRole.HR).accountStatus(AccountStatus.ACTIVE).build()));
+        when(profileChangeRequestRepository.save(any(ProfileChangeRequest.class))).thenAnswer(invocation -> {
+            ProfileChangeRequest request = invocation.getArgument(0);
+            request.setId("request-1");
+            return request;
+        });
+
+        service().create("employee-1", new CreateProfileChangeRequestRequest(field, requested, "Correction"));
+        var saved = ArgumentCaptor.forClass(ProfileChangeRequest.class);
+        verify(profileChangeRequestRepository).save(saved.capture());
+        var request = saved.getValue();
+        assertThat(request.getExistingValue()).isEqualTo(existing);
+        assertThat(request.getStatus()).isEqualTo(ProfileChangeStatus.PENDING);
+        verify(employeeProfileRepository, never()).save(any(EmployeeProfile.class));
+
+        when(profileChangeRequestRepository.findById("request-1")).thenReturn(Optional.of(request));
+        assertThat(service().approve("hr-1", "request-1", null).getStatus()).isEqualTo(ProfileChangeStatus.APPROVED);
+        assertThat(profile.getDesignation()).isEqualTo(field == ProfileChangeField.DESIGNATION ? requested : "Software Engineer");
+        assertThat(profile.getEmploymentType().name()).isEqualTo(field == ProfileChangeField.EMPLOYMENT_TYPE ? requested : "FULL_TIME");
+        assertThat(profile.getStartDate().toString()).isEqualTo(field == ProfileChangeField.START_DATE ? requested : "2026-03-08");
     }
 
     @Test

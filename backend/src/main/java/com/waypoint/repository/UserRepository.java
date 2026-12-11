@@ -4,12 +4,19 @@ import com.waypoint.entity.User;
 import com.waypoint.enums.AccountStatus;
 import com.waypoint.enums.UserRole;
 import org.springframework.data.mongodb.repository.MongoRepository;
+import org.springframework.data.mongodb.repository.Query;
+import org.springframework.data.mongodb.repository.Update;
 
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 public interface UserRepository extends MongoRepository<User, String> {
+
+    @Query("{ '_id': ?0, 'organizationId': ?1, 'role': 'EMPLOYEE', 'accountStatus': 'ACTIVE' }")
+    @Update("{ '$set': { 'role': 'HR', 'updatedAt': ?2 } }")
+    long promoteActiveEmployeeToHr(String userId, String organizationId, LocalDateTime updatedAt);
 
     boolean existsByEmail(String email);
 

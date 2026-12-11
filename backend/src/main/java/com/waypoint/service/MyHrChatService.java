@@ -7204,6 +7204,8 @@ public class MyHrChatService {
             case PERSONAL_EMAIL -> "personal email";
             case NAME -> "name";
             case DESIGNATION -> "designation";
+            case EMPLOYMENT_TYPE -> "employment type";
+            case START_DATE -> "start date";
         };
     }
 

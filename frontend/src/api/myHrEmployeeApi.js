@@ -23,6 +23,7 @@ const myHrEmployeeApi = {
     apiClient.patch(`/myhr/employees/${userId}/reporting-manager`, payload),
   updateStatus: (userId, payload) =>
     apiClient.patch(`/myhr/employees/${userId}/status`, payload),
+  promoteToHr: (userId) => apiClient.patch(`/myhr/employees/${userId}/promote-to-hr`),
 };
 
 export default myHrEmployeeApi;
