@@ -28,6 +28,10 @@ import com.waypoint.repository.OrganizationSettingsRepository;
 import com.waypoint.repository.UserRepository;
 import com.waypoint.security.MyHrAuthenticatedUserService;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -39,6 +43,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import com.waypoint.enums.NotificationType;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -124,6 +129,19 @@ class TimesheetServiceTest {
 
     @Mock
     private MyHrAuthenticatedUserService authenticatedUserService;
+
+    @Mock
+    private OrganizationAccessService organizationAccess;
+
+    @BeforeEach
+    void defaultDelegation() {
+        org.mockito.Mockito.lenient().when(organizationAccess.scope(any(), anySet()))
+                .thenReturn(new OrganizationAccessService.AccessScope(false, Set.of()));
+        org.mockito.Mockito.lenient().when(organizationAccess.scope(any(), any(OrganizationAccessService.Permission.class)))
+                .thenReturn(new OrganizationAccessService.AccessScope(false, Set.of()));
+    }
+
+    @Mock MongoTemplate mongoTemplate;
 
     @InjectMocks
     private TimesheetService service;
@@ -494,7 +512,7 @@ class TimesheetServiceTest {
                 .containsExactly("submitted");
 
         when(timesheetRepository.findById("submitted")).thenReturn(Optional.of(submitted));
-        when(timesheetRepository.save(any(Timesheet.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        stubReviewOf(submitted);
 
         TimesheetResponse response = service.review(actor.userId(), "submitted",
                 new TimesheetReviewRequest(TimesheetStatus.APPROVED, "Hours verified"));
@@ -502,7 +520,6 @@ class TimesheetServiceTest {
         assertThat(response.status()).isEqualTo(TimesheetStatus.APPROVED);
         assertThat(response.reviewedByUserId()).isEqualTo(actor.userId());
         assertThat(response.reviewComment()).isEqualTo("Hours verified");
-        verify(timesheetRepository).save(submitted);
         verify(inAppNotificationService).createNotification(
                 eq(actor.organizationId()),
                 eq("employee-1"),
@@ -523,7 +540,7 @@ class TimesheetServiceTest {
                 .userId("admin-1").employeeId("TARDU001").firstName("Alex").lastName("Admin").build()));
         when(authenticatedUserService.require(eq(actor.userId()), anySet(), eq(false))).thenReturn(actor);
         when(timesheetRepository.findById("submitted")).thenReturn(Optional.of(submitted));
-        when(timesheetRepository.save(any(Timesheet.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        stubReviewOf(submitted);
 
         TimesheetResponse response = service.review(actor.userId(), "submitted",
                 new TimesheetReviewRequest(TimesheetStatus.REJECTED, "Invalid hours on Sep 1"));
@@ -748,7 +765,7 @@ class TimesheetServiceTest {
 
         when(authenticatedUserService.require(eq(actor.userId()), anySet(), eq(false))).thenReturn(actor);
         when(timesheetRepository.findById("hr-ts")).thenReturn(Optional.of(submitted));
-        when(timesheetRepository.save(any(Timesheet.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        stubReviewOf(submitted);
         when(userRepository.findById("hr-owner")).thenReturn(Optional.of(user("hr-owner", UserRole.HR)));
 
         service.review(actor.userId(), "hr-ts", new TimesheetReviewRequest(TimesheetStatus.APPROVED, "ok"));
@@ -771,7 +788,7 @@ class TimesheetServiceTest {
         when(authenticatedUserService.require(eq(actor.userId()), anySet(), eq(false))).thenReturn(actor);
         when(reportingAssignmentRepository.findByReportingManagerUserId(actor.userId())).thenReturn(List.of(assignment));
         when(timesheetRepository.findById("submitted-1")).thenReturn(Optional.of(submitted));
-        when(timesheetRepository.save(any(Timesheet.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        stubReviewOf(submitted);
         when(employeeProfileRepository.findByUserId(anyString())).thenReturn(Optional.empty());
         when(userRepository.findById(anyString())).thenReturn(Optional.empty());
 
@@ -797,7 +814,7 @@ class TimesheetServiceTest {
         submitted.setReportingManagerUserId("hr-1");
         when(authenticatedUserService.require(eq(actor.userId()), anySet(), eq(false))).thenReturn(actor);
         when(timesheetRepository.findById("submitted-2")).thenReturn(Optional.of(submitted));
-        when(timesheetRepository.save(any(Timesheet.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        stubReviewOf(submitted);
         when(userRepository.findById(anyString())).thenReturn(Optional.empty());
         when(inAppNotificationService.createNotification(anyString(), eq("employee-1"), any(), anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(new IllegalStateException("store unavailable"));
@@ -869,7 +886,7 @@ class TimesheetServiceTest {
                 .userId("admin-1").employeeId("TARDU001").firstName("Alex").lastName("Admin").build()));
         when(authenticatedUserService.require(eq(adminActor.userId()), anySet(), eq(false))).thenReturn(adminActor);
         when(timesheetRepository.findById("ts-sub-1")).thenReturn(Optional.of(timesheet));
-        when(timesheetRepository.save(any(Timesheet.class))).thenAnswer(inv -> inv.getArgument(0));
+        stubReviewOf(timesheet);
 
         TimesheetReviewRequest approveReq = new TimesheetReviewRequest(TimesheetStatus.APPROVED, "Looks good");
         service.review(adminActor.userId(), "ts-sub-1", approveReq);
@@ -1046,7 +1063,7 @@ class TimesheetServiceTest {
     @Test
     void manualReviewAllowsValidUnverifiedDocumentsAndRecordsTheDecision() {
         var submitted = setupDocumentApproval("UNVERIFIED");
-        when(timesheetRepository.save(any())).thenAnswer(call -> call.getArgument(0));
+        stubReviewOf(submitted);
         var reviewed = service.review("admin-1", submitted.getId(), new TimesheetReviewRequest(TimesheetStatus.APPROVED,
                 "Checked name, dates and hours against manager confirmation", true));
         assertThat(reviewed.status()).isEqualTo(TimesheetStatus.APPROVED);
@@ -1146,6 +1163,52 @@ class TimesheetServiceTest {
                 .relationshipType(RelationshipType.PRIMARY_REPORTING_MANAGER)
                 .isActive(true)
                 .build();
+    }
+
+    private void stubReviewOf(Timesheet sheet) {
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                any(FindAndModifyOptions.class), eq(Timesheet.class))).thenAnswer(call -> {
+            Query query = call.getArgument(0);
+            assertThat(query.getQueryObject()).containsEntry("id", sheet.getId())
+                    .containsEntry("organizationId", sheet.getOrganizationId())
+                    .containsEntry("status", TimesheetStatus.SUBMITTED);
+            Update decision = call.getArgument(1);
+            var fields = decision.getUpdateObject().get("$set", org.bson.Document.class);
+            sheet.setStatus(fields.get("status", TimesheetStatus.class));
+            sheet.setReviewedByUserId(fields.getString("reviewedByUserId"));
+            sheet.setReviewedAt(fields.get("reviewedAt", LocalDateTime.class));
+            sheet.setReviewComment(fields.getString("reviewComment"));
+            sheet.setUpdatedAt(fields.get("updatedAt", LocalDateTime.class));
+            return sheet;
+        });
+    }
+
+    @Test
+    void employeeCanReviewAnotherEmployeesSubmittedTimesheetWithAnExplicitGrant() {
+        var reviewer = actor("reviewer", UserRole.EMPLOYEE);
+        var submitted = timesheet("submitted", reviewer.organizationId(), "employee-1", TimesheetStatus.SUBMITTED);
+        when(authenticatedUserService.require(eq(reviewer.userId()), anySet(), eq(false))).thenReturn(reviewer);
+        when(timesheetRepository.findById(submitted.getId())).thenReturn(Optional.of(submitted));
+        when(organizationAccess.scope(reviewer, OrganizationAccessService.Permission.TIMESHEET_REVIEW))
+                .thenReturn(new OrganizationAccessService.AccessScope(false, Set.of("employee-1")));
+        stubReviewOf(submitted);
+
+        var result = service.review(reviewer.userId(), submitted.getId(),
+                new TimesheetReviewRequest(TimesheetStatus.REJECTED, "Please verify the hours."));
+        assertThat(result.reviewedByUserId()).isEqualTo(reviewer.userId());
+        assertThat(result.status()).isEqualTo(TimesheetStatus.REJECTED);
+    }
+
+    @Test
+    void employeeCannotReviewTheirOwnTimesheet() {
+        var reviewer = actor("employee-1", UserRole.EMPLOYEE);
+        var submitted = timesheet("submitted", reviewer.organizationId(), reviewer.userId(), TimesheetStatus.SUBMITTED);
+        when(authenticatedUserService.require(eq(reviewer.userId()), anySet(), eq(false))).thenReturn(reviewer);
+        when(timesheetRepository.findById(submitted.getId())).thenReturn(Optional.of(submitted));
+        assertThatThrownBy(() -> service.review(reviewer.userId(), submitted.getId(),
+                new TimesheetReviewRequest(TimesheetStatus.REJECTED, "Hours need review.")))
+                .isInstanceOf(com.waypoint.exception.ResourceNotFoundException.class);
+        org.mockito.Mockito.verifyNoInteractions(mongoTemplate);
     }
 
     private MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor(String id, UserRole role) {

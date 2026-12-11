@@ -107,4 +107,18 @@ public class MyHrDocumentRequestController {
         return DocumentDownloads.of(content.fileName(), content.contentType(), content.content(), download);
     }
     private String userId(HttpServletRequest request) { return currentUserResolver.resolveUserId(request); }
+
+    @GetMapping("/delegated")
+    public ApiResponse<java.util.List<DocumentRequestService.DelegatedDocument>> delegated(
+            HttpServletRequest request, @RequestParam(defaultValue = "0") int page) {
+        if (page < 0 || page > 1000) throw new com.waypoint.exception.BusinessException("Choose a page from 0 to 1000.");
+        return new ApiResponse<>(true, "Delegated documents", service.delegatedDocuments(userId(request), page));
+    }
+
+    @GetMapping("/delegated/{requestId}/content")
+    public ResponseEntity<byte[]> delegatedContent(HttpServletRequest request, @PathVariable String requestId,
+            @RequestParam(defaultValue = "false") boolean download) {
+        var content = service.delegatedDocument(userId(request), requestId, download);
+        return DocumentDownloads.of(content.fileName(), content.contentType(), content.content(), download);
+    }
 }

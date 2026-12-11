@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import MyHrShell from '../../../pages/myhr/MyHrShell';
@@ -8,9 +8,13 @@ import { saveMyHrAuthentication } from '../../../auth/myHrSession';
 import myHrAuthApi from '../../../api/myHrAuthApi';
 import myHrNotificationApi from '../../../api/myHrNotificationApi';
 import myHrEmployeeApi from '../../../api/myHrEmployeeApi';
+import myHrOrganizationAccessApi from '../../../api/myHrOrganizationAccessApi';
 
 vi.mock('../../../api/myHrAuthApi');
 vi.mock('../../../api/myHrEmployeeApi');
+vi.mock('../../../api/myHrOrganizationAccessApi', () => ({
+  default: { mine: vi.fn().mockResolvedValue({ data: { data: [] } }) },
+}));
 vi.mock('../../../api/myHrNotificationApi', () => ({
   default: {
     listNotifications: vi.fn(),
@@ -36,6 +40,14 @@ function renderShell(role) {
     </MemoryRouter>,
   );
 }
+
+it('refreshes delegated navigation when the staff workspace regains focus', async () => {
+  myHrOrganizationAccessApi.mine.mockResolvedValueOnce({ data: { data: ['DOCUMENT_VIEW'] } });
+  renderShell('EMPLOYEE');
+  expect(await screen.findByRole('link', { name: 'Delegated Access' })).toBeInTheDocument();
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.queryByRole('link', { name: 'Delegated Access' })).not.toBeInTheDocument());
+});
 
 describe('MyHrShell logout', () => {
   beforeEach(() => {

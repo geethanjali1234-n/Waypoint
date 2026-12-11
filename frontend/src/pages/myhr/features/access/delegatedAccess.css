@@ -1,0 +1,161 @@
+.delegated-access__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-block: 12px;
+}
+
+.delegated-access__table {
+  overflow-x: auto;
+}
+
+.delegated-access__table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.delegated-access__table :is(th, td) {
+  text-align: left;
+  padding: 12px;
+  border-bottom: 1px solid var(--wp-color-border);
+}
+
+.delegated-access__employee-id {
+  display: block;
+  margin-top: 4px;
+  color: var(--wp-color-text-muted);
+  font-weight: normal;
+}
+
+.access-settings {
+  max-inline-size: 820px;
+}
+
+.access-settings__fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.access-settings__permission {
+  padding-block: 12px;
+  border-bottom: 1px solid var(--wp-color-border);
+}
+
+.access-settings__scope {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(170px, 235px);
+  align-items: center;
+  gap: 12px;
+}
+
+.access-settings__scope select,
+.access-employee-picker input {
+  width: 100%;
+  min-height: 42px;
+  box-sizing: border-box;
+  border: 1px solid var(--wp-color-border);
+  border-radius: var(--wp-radius-control, 8px);
+  background: var(--wp-color-surface-solid);
+  color: var(--wp-color-text);
+  font: inherit;
+  padding: 8px 12px;
+}
+
+.access-employee-picker {
+  margin-top: 12px;
+}
+
+.access-employee-picker__label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.access-employee-picker__search {
+  position: relative;
+}
+
+.access-employee-picker__popup {
+  position: absolute;
+  z-index: 5;
+  inset: calc(100% + 4px) 0 auto;
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--wp-color-border);
+  border-radius: var(--wp-radius-control, 8px);
+  background: var(--wp-color-surface-solid);
+  box-shadow: var(--ui-card-shadow);
+}
+
+.access-employee-picker__popup ul,
+.access-employee-picker__selected {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.access-employee-picker__popup [role="option"] {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  min-height: 48px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.access-employee-picker__popup [role="option"]:is(:hover, [data-highlighted="true"]) {
+  background: color-mix(in srgb, var(--wp-color-primary) 13%, var(--wp-color-surface-solid));
+}
+
+.access-employee-picker__popup [aria-disabled="true"] {
+  cursor: default;
+  opacity: .65;
+}
+
+.access-employee-picker__check {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--wp-color-border);
+  border-radius: 4px;
+  color: var(--wp-color-primary);
+}
+
+.access-employee-picker__popup small {
+  display: block;
+  color: var(--wp-color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.access-employee-picker__popup p {
+  margin: 0;
+  padding: 10px 12px;
+}
+
+.access-employee-picker__hint {
+  margin: 6px 0;
+  color: var(--wp-color-text-muted);
+  font-size: .875rem;
+}
+
+.access-employee-picker__selected {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 152px;
+  overflow-y: auto;
+  padding: 3px;
+}
+
+@media (max-width: 540px) {
+  .access-settings__scope {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+}

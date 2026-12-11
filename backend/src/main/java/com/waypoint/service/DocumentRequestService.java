@@ -82,6 +82,88 @@ public class DocumentRequestService {
     private final MongoTemplate mongoTemplate;
     private final Clock clock;
     private final DocumentRequestReminderProperties reminderProperties;
+    private final OrganizationAccessService organizationAccess;
+
+    public record DelegatedDocument(String requestId, String title, String employeeName, String employeeLoginId,
+                                    boolean canDownload) {}
+
+    public List<DelegatedDocument> delegatedDocuments(String actorId, int page) {
+        var actor = authenticatedUserService.require(actorId, ALL_ROLES, false);
+        var view = organizationAccess.scope(actor, OrganizationAccessService.Permission.DOCUMENT_VIEW);
+        if (view.empty()) return List.of();
+        var download = organizationAccess.scope(actor, OrganizationAccessService.Permission.DOCUMENT_DOWNLOAD);
+        var constraints = new ArrayList<Criteria>();
+        constraints.add(Criteria.where("organizationId").is(actor.organizationId()));
+        constraints.add(new Criteria().orOperator(
+                Criteria.where("documentType").is(RequestedDocumentType.I983)
+                        .and("status").is(DocumentRequestStatus.APPROVED).and("organizationSignedDocumentId").ne(null),
+                Criteria.where("documentType").ne(RequestedDocumentType.I983)
+                        .and("status").in(DocumentRequestStatus.FULFILLED, DocumentRequestStatus.APPROVED)
+                        .and("fulfilledDocumentId").ne(null)));
+        constraints.add(new Criteria().orOperator(
+                scopedSubject("TO_EMPLOYEE", "requestedForUserId", actor.userId(), view),
+                scopedSubject("TO_MANAGER", "requestedByUserId", actor.userId(), view)));
+        var query = Query.query(new Criteria().andOperator(constraints.toArray(Criteria[]::new)))
+                .with(Sort.by(Sort.Direction.DESC, "requestedAt", "id")).skip((long) page * 25).limit(25);
+        query.fields().include("id").include("requestTitle").include("requestDirection")
+                .include("requestedByUserId").include("requestedForUserId");
+        var requests = mongoTemplate.find(query, DocumentRequest.class);
+        if (requests.isEmpty()) return List.of();
+        var subjectIds = requests.stream().map(DocumentRequestService::subject)
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        var employees = organizationAccess.employeeOptions(actor.organizationId(), subjectIds);
+        return requests.stream().map(request -> {
+            String employeeId = subject(request);
+            var employee = employees.get(employeeId);
+            return new DelegatedDocument(request.getId(), request.getRequestTitle(),
+                    employee == null ? null : employee.name(), employee == null ? null : employee.loginId(),
+                    download.includes(employeeId));
+        }).toList();
+    }
+
+    public RequestDocumentContent delegatedDocument(String actorId, String requestId, boolean download) {
+        var actor = authenticatedUserService.require(actorId, ALL_ROLES, false);
+        var request = requireOrganizationRequest(actor, requestId);
+        var subject = subject(request);
+        String documentId = releasedDocumentId(request);
+        if (documentId == null || actor.userId().equals(subject)
+                || !organizationAccess.scope(actor, OrganizationAccessService.Permission.DOCUMENT_VIEW).includes(subject)
+                || (download && !organizationAccess.scope(actor, OrganizationAccessService.Permission.DOCUMENT_DOWNLOAD).includes(subject))) {
+            throw new ResourceNotFoundException("Document not found");
+        }
+        var metadata = documents().getMetadata(documentId);
+        validateDocumentLink(request, metadata);
+        var mediaType = conservativeContentType(safeContentType(metadata.getContentType()));
+        if (!download && !Set.of("application/pdf", "image/png", "image/jpeg", "image/gif").contains(mediaType)) {
+            throw new BusinessException("This file format requires document download access.");
+        }
+        var content = documents().getContent(documentId);
+        auditService.record(AuditEvent.builder().organizationId(actor.organizationId()).actorUserId(actor.userId())
+                .actorRole(actor.role()).actionType(AuditActionType.DOCUMENT_ACCESSED)
+                .entityType("DOCUMENT_REQUEST").entityId(requestId)
+                .description(download ? "Downloaded a delegated employee document" : "Previewed a delegated employee document").build());
+        return new RequestDocumentContent(metadata.getFileName(), mediaType, content.content());
+    }
+
+    private static Criteria scopedSubject(String direction, String field, String actorId,
+            OrganizationAccessService.AccessScope scope) {
+        var employee = Criteria.where(field).exists(true).nin(java.util.Arrays.asList(actorId, null));
+        if (!scope.organizationWide()) employee.in(scope.employeeIds());
+        return new Criteria().andOperator(Criteria.where("requestDirection").is(direction), employee);
+    }
+
+    private static String subject(DocumentRequest request) {
+        if ("TO_EMPLOYEE".equals(request.getRequestDirection())) return request.getRequestedForUserId();
+        return "TO_MANAGER".equals(request.getRequestDirection()) ? request.getRequestedByUserId() : null;
+    }
+
+    private static String releasedDocumentId(DocumentRequest request) {
+        if (request.getDocumentType() == RequestedDocumentType.I983) {
+            return request.getStatus() == DocumentRequestStatus.APPROVED ? request.getOrganizationSignedDocumentId() : null;
+        }
+        if (request.getStatus() != DocumentRequestStatus.FULFILLED && request.getStatus() != DocumentRequestStatus.APPROVED) return null;
+        return request.getFulfilledDocumentId();
+    }
 
     public List<RequestableEmployeeResponse> requestableEmployees(String actorUserId) {
         var actor = authenticatedUserService.require(actorUserId, MANAGER_ROLES, false);

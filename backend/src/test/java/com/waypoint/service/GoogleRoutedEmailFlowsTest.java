@@ -193,7 +193,7 @@ class GoogleRoutedEmailFlowsTest {
         ObjectProvider<DocumentService> documents = mock(ObjectProvider.class);
         return new DocumentRequestService(requests, assignments, users, profiles, authenticated, documents, mock(AuditService.class),
                 orchestrator, mock(MyHrDocumentFulfillmentEmailService.class), mock(MongoTemplate.class),
-                Clock.fixed(Instant.parse("2026-10-21T03:00:00Z"), ZoneOffset.UTC), new DocumentRequestReminderProperties());
+                Clock.fixed(Instant.parse("2026-10-21T03:00:00Z"), ZoneOffset.UTC), new DocumentRequestReminderProperties(), mock(OrganizationAccessService.class));
     }
 
     private void employeeRequestsDocument(String orgId) {

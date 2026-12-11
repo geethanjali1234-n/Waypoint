@@ -9,6 +9,8 @@ import myHrEmployeeApi from '../../../../api/myHrEmployeeApi';
 import { formatDateOnly } from '../../../../utils/dateFormat';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import MyHrPagination from '../MyHrPagination';
+import AccessSettingsCard from '../access/AccessSettingsCard';
+import '../access/delegatedAccess.css';
 import { isMobileDevice } from '../../../../utils/deviceDetection';
 import useIsMobileViewport from '../documentRequests/useIsMobileViewport';
 import { downloadReportExcel, downloadReportPdf } from '../reports/reportExport';
@@ -661,6 +663,7 @@ export default function EmployeeManagementPage({ role }) {
             </div>
           </section>
 
+          {role === 'COMPANY_ADMIN' && <AccessSettingsCard key={selectedId} employeeId={selectedId} />}
           <div className="employee-management__summary-grid">
             <section>
               <h3>Profile Summary</h3>

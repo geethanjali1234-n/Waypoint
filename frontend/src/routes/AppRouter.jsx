@@ -40,6 +40,7 @@ import MyHrRoleLandingPage from "../pages/myhr/MyHrRoleLandingPage";
 import MyHrChangePasswordPage from "../pages/myhr/MyHrChangePasswordPage";
 import MyHrRegularChangePasswordPage from "../pages/myhr/MyHrRegularChangePasswordPage";
 import EmployeeManagementPage from "../pages/myhr/features/employeeManagement/EmployeeManagementPage";
+import DelegatedAccessPage from "../pages/myhr/features/access/DelegatedAccessPage";
 import ProfileChangeRequestsPage from "../pages/myhr/features/profileChanges/ProfileChangeRequestsPage";
 import MyHrProfilePage from "../pages/myhr/features/profile/MyHrProfilePage";
 import TimesheetsPage from "../pages/myhr/features/timesheets/TimesheetsPage";
@@ -288,6 +289,10 @@ const router = createBrowserRouter([
     element: <MyHrProtectedRoute allowedRoles={["HR"]}><ProfileChangeRequestsPage role="HR" /></MyHrProtectedRoute>,
   },
   {
+    path: "/myhr/hr/delegated-access",
+    element: <MyHrProtectedRoute allowedRoles={["HR"]}><DelegatedAccessPage /></MyHrProtectedRoute>,
+  },
+  {
     path: "/myhr/hr/timesheets",
     element: <MyHrProtectedRoute allowedRoles={["HR"]}><TimesheetsPage role="HR" /></MyHrProtectedRoute>,
   },
@@ -431,6 +436,10 @@ const router = createBrowserRouter([
   {
     path: "/myhr/employee/profile-change-requests",
     element: <MyHrProtectedRoute allowedRoles={["EMPLOYEE"]}><ProfileChangeRequestsPage role="EMPLOYEE" /></MyHrProtectedRoute>,
+  },
+  {
+    path: "/myhr/employee/delegated-access",
+    element: <MyHrProtectedRoute allowedRoles={["EMPLOYEE"]}><DelegatedAccessPage /></MyHrProtectedRoute>,
   },
   {
     path: "/myhr/employee/timesheets",

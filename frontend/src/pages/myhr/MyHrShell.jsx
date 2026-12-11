@@ -12,6 +12,7 @@ import WaypointChatbot from '../../components/chatbot/WaypointChatbot';
 import './MyHrShell.css';
 import MyHrNavigation from './components/MyHrNavigation';
 import MyHrMobileDrawer from './components/MyHrMobileDrawer';
+import organizationAccessApi from '../../api/myHrOrganizationAccessApi';
 import './myHrLaptop.css';
 
 function initials(value) {
@@ -68,12 +69,34 @@ function myProfilePath(role) {
 export default function MyHrShell({ children, fullWidth = false }) {
   const navigate = useNavigate();
   const session = getMyHrSession();
+  const [delegatedUserId, setDelegatedUserId] = useState(null);
+  const delegatedAccess = Boolean(session?.userId && delegatedUserId === session.userId);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(null);
   const [notificationLoading, setNotificationLoading] = useState(false);
   const [notificationError, setNotificationError] = useState('');
   const [personName, setPersonName] = useState(() => personDisplayName(null, session));
   const notificationRequestRef = useRef(0);
+  useEffect(() => {
+    if (!session?.userId || !['HR', 'EMPLOYEE'].includes(session.role) || !localStorage.getItem('accessToken')) return undefined;
+    let controller;
+    const refresh = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      organizationAccessApi.mine(signal).then(({ data }) => {
+        if (!signal.aborted) setDelegatedUserId(data.data.some((permission) => permission !== 'DOCUMENT_DOWNLOAD') ? session.userId : null);
+      }).catch(() => {
+        if (!signal.aborted) setDelegatedUserId(null);
+      });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      controller?.abort();
+      window.removeEventListener('focus', refresh);
+    };
+  }, [session?.role, session?.userId]);
   const refreshNotifications = useCallback(async () => {
     if (!session?.userId || !localStorage.getItem('accessToken')) return;
 
@@ -172,9 +195,9 @@ export default function MyHrShell({ children, fullWidth = false }) {
   const home = '/myhr/' + (session?.role === 'COMPANY_ADMIN' ? 'admin' : session?.role?.toLowerCase() || 'login') + '/dashboard';
   return <WorkspaceFrame home={home} workspaceLabel={workspaceLabel} className="myhr-shell"
     mainClassName={fullWidth ? 'myhr-shell__main myhr-shell__main--full' : 'myhr-shell__main'}
-    sidebar={<MyHrNavigation role={session?.role} />}
+    sidebar={<MyHrNavigation role={session?.role} delegatedAccess={delegatedAccess} />}
     mobileTitle="WayPoint HR"
-    mobileDrawer={({ close }) => <MyHrMobileDrawer role={session?.role} title="WayPoint HR" workspaceLabel={workspaceLabel} onClose={close} />}
+    mobileDrawer={({ close }) => <MyHrMobileDrawer role={session?.role} title="WayPoint HR" workspaceLabel={workspaceLabel} onClose={close} delegatedAccess={delegatedAccess} />}
     mobileNav={<MobileBottomNav />}
     assistant={<WaypointChatbot displayName={personName} />}
     account={<>

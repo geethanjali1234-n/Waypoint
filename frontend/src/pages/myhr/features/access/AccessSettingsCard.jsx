@@ -1,0 +1,106 @@
+import { useEffect, useState } from 'react';
+import { Button, Card, ValidationMessage } from '../../../../components';
+import api from '../../../../api/myHrOrganizationAccessApi';
+import EmployeeAccessPicker from './EmployeeAccessPicker';
+
+const permissions = {
+  DIRECTORY_VIEW: 'View employee directory',
+  DOCUMENT_VIEW: 'View released employee documents',
+  DOCUMENT_DOWNLOAD: 'Use document download action',
+  TIMESHEET_VIEW: 'View submitted timesheets',
+  TIMESHEET_REVIEW: 'Approve and reject submitted timesheets',
+};
+const scopes = { ASSIGNED: 'Assigned employees', SELECTED: 'Selected employees', ORGANIZATION: 'Entire organization' };
+
+export default function AccessSettingsCard({ employeeId }) {
+  const [record, setRecord] = useState(null);
+  const [grants, setGrants] = useState({});
+  const [employees, setEmployees] = useState({});
+  const [notice, setNotice] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.get(employeeId, controller.signal).then(({ data }) => {
+      setRecord(data.data);
+      setGrants(data.data.grants);
+      setEmployees(data.data.selectedEmployees || {});
+    }).catch((failure) => {
+      if (!controller.signal.aborted) setNotice({ type: 'error',
+        message: failure.response?.data?.message || 'Could not load delegated access.' });
+    });
+    return () => controller.abort();
+  }, [employeeId, reload]);
+
+  function change(permission, scope) {
+    const updated = { ...grants };
+    if (scope) updated[permission] = { scope, employeeIds: [] };
+    else delete updated[permission];
+    setGrants(updated);
+  }
+
+  function changeEmployeeSelection(permission, update) {
+    setGrants((current) => ({
+      ...current, [permission]: { scope: 'SELECTED', employeeIds: update(current[permission].employeeIds) },
+    }));
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    setNotice(null);
+    setSaving(true);
+    try {
+      const { data } = await api.save(employeeId, { version: record.version, grants });
+      setRecord(data.data);
+      setGrants(data.data.grants);
+      setEmployees(data.data.selectedEmployees || {});
+      setNotice({ type: 'success', message: 'Delegated access saved.' });
+    } catch (failure) {
+      setNotice({ type: 'error', message: failure.response?.data?.message || 'Could not save delegated access.' });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <Card title="Organization access">
+    <p>Grant access to work records separately from the employee's primary role.</p>
+    {notice && <ValidationMessage variant={notice.type} message={notice.message} />}
+    {!record && !notice && <p role="status">Loading organization access...</p>}
+    {record && <form onSubmit={save} className="access-settings">
+      <fieldset disabled={saving} className="access-settings__fieldset">
+        <legend>Additional permissions</legend>
+        {Object.entries(permissions).map(([permission, label]) => <div key={permission} className="access-settings__permission">
+          <label className="access-settings__scope"><span>{label}</span><select value={grants[permission]?.scope || ''}
+            onChange={(event) => change(permission, event.target.value)}>
+            <option value="">No additional access</option>
+            {Object.entries(scopes).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+          </select></label>
+          {grants[permission]?.scope === 'SELECTED' && <EmployeeAccessPicker
+            accountId={employeeId} label={label} selected={grants[permission].employeeIds} employees={employees}
+            onSelect={(employee) => {
+              setEmployees((current) => ({ ...current, [employee.id]: employee }));
+              changeEmployeeSelection(permission, (ids) => [...new Set([...ids, employee.id])]);
+            }}
+            onRemove={(id) => changeEmployeeSelection(permission, (ids) => ids.filter((value) => value !== id))} />}
+        </div>)}
+        <div className="delegated-access__toolbar">
+          <Button type="button" variant="secondary" onClick={() => setGrants({
+            ...grants, DIRECTORY_VIEW: { scope: 'ORGANIZATION', employeeIds: [] },
+            DOCUMENT_VIEW: { scope: 'ORGANIZATION', employeeIds: [] },
+            TIMESHEET_VIEW: { scope: 'ORGANIZATION', employeeIds: [] },
+          })}>Use organization-wide view preset</Button>
+          <Button type="button" variant="secondary" onClick={() => setGrants({})}>Clear grants</Button>
+          <Button type="submit" loading={saving}
+            disabled={Object.values(grants).some((grant) => grant.scope === 'SELECTED' && !grant.employeeIds.length)}>
+            Save access
+          </Button>
+        </div>
+      </fieldset>
+    </form>}
+    {notice?.type === 'error' && <Button variant="secondary" onClick={() => {
+      setRecord(null);
+      setNotice(null);
+      setReload((value) => value + 1);
+    }}>Reload saved access</Button>}
+  </Card>;
+}

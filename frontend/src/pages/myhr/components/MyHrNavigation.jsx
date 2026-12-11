@@ -27,7 +27,7 @@ export function DashboardNavIcon({ type }) {
   </span>;
 }
 
-export default function MyHrNavigation({ role }) {
+export default function MyHrNavigation({ role, delegatedAccess }) {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem('waypoint_sidebar_collapsed') === 'true'; } catch { return false; }
@@ -44,12 +44,14 @@ export default function MyHrNavigation({ role }) {
   };
   const groups = [
     ['', ['dashboard']],
+    ['', ['delegated-access']],
     ['People', ['employees', 'profile', 'profile-change-requests']],
     ['Time & pay', ['timesheets', 'payroll-readiness', 'reports']],
     ['Documents', ['document-requests', 'offer-letter-approvals']],
     ['Governance', ['knowledge-base', 'audit', 'organization']],
   ];
   const available = [['dashboard', 'Dashboard'], ...ROLE_LINKS[role]];
+  if (delegatedAccess) available.push(['delegated-access', 'Delegated Access']);
   const links = groups.flatMap(([group, paths]) => paths.flatMap((path) => available.filter(([key]) => key === path).map(([key, title]) => [key, title, group])));
   return <aside className={`myhr-navigation ${role === 'EMPLOYEE' ? 'myhr-navigation--employee' : ''} ${collapsed ? 'is-collapsed' : ''} ${collapsed && peeking ? 'is-peeking' : ''}`} aria-label="Workspace navigation"
     onMouseEnter={() => { if (collapsed) setPeeking(true); }}

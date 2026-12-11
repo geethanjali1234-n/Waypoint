@@ -46,13 +46,14 @@ class DocumentRequestServiceTest {
     @Mock InAppNotificationService notifications;
     @Mock EmailService emailService;
     @Mock MyHrDocumentFulfillmentEmailService fulfillmentEmails;
+    @Mock OrganizationAccessService organizationAccess;
     @Mock org.springframework.data.mongodb.core.MongoTemplate mongoTemplate;
     DocumentRequestService service;
 
     @BeforeEach void setUp() {
         service = new DocumentRequestService(requests, assignments, users, profiles, authenticated, documentProvider, audit,
                 TestOrchestrators.create(notifications, emailService, new EmailTemplateService(), users, profiles), fulfillmentEmails, mongoTemplate,
-                CLOCK, new DocumentRequestReminderProperties());
+                CLOCK, new DocumentRequestReminderProperties(), organizationAccess);
         lenient().when(profiles.findByOrganizationId(anyString())).thenReturn(List.of());
         lenient().when(users.findByIdIn(any())).thenReturn(List.of());
         lenient().when(documentProvider.getIfAvailable()).thenReturn(documents);
@@ -61,6 +62,33 @@ class DocumentRequestServiceTest {
             if (request.getId() == null) request.setId("request-1");
             return request;
         });
+    }
+
+    @Test void previewGrantDoesNotAllowTheDownloadEndpoint() {
+        actor("delegate", UserRole.EMPLOYEE);
+        var request = pending("employee-1", "hr-1");
+        request.setStatus(DocumentRequestStatus.FULFILLED);
+        request.setFulfilledDocumentId("released-file");
+        when(requests.findByIdAndOrganizationId("request-1", "org-1")).thenReturn(Optional.of(request));
+        when(organizationAccess.scope(any(), eq(OrganizationAccessService.Permission.DOCUMENT_VIEW)))
+                .thenReturn(new OrganizationAccessService.AccessScope(true, Set.of()));
+        when(organizationAccess.scope(any(), eq(OrganizationAccessService.Permission.DOCUMENT_DOWNLOAD)))
+                .thenReturn(new OrganizationAccessService.AccessScope(false, Set.of()));
+
+        assertThatThrownBy(() -> service.delegatedDocument("delegate", "request-1", true))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verifyNoInteractions(documents);
+    }
+
+    @Test void delegatedReadDoesNotLoadAnUnreleasedFile() {
+        actor("delegate", UserRole.EMPLOYEE);
+        var request = pending("employee-1", "hr-1");
+        request.setFulfilledDocumentId("pending-file");
+        when(requests.findByIdAndOrganizationId("request-1", "org-1")).thenReturn(Optional.of(request));
+
+        assertThatThrownBy(() -> service.delegatedDocument("delegate", "request-1", false))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verifyNoInteractions(documents, organizationAccess);
     }
 
     @Test void dashboardSummaryScopesHrToTheirOrganizationAndAssignedIncomingRequests() {

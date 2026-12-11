@@ -3,9 +3,17 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import MyHrNavigation from '../../../pages/myhr/components/MyHrNavigation';
 beforeEach(() => localStorage.clear());
-function show(role = 'COMPANY_ADMIN', path = '/myhr/admin/dashboard') {
-  render(<MemoryRouter initialEntries={[path]}><MyHrNavigation role={role} name="SNR Tech" /><Routes><Route path="*" element={<p>Page content</p>} /></Routes></MemoryRouter>);
+function show(role = 'COMPANY_ADMIN', path = '/myhr/admin/dashboard', delegatedAccess = false) {
+  render(<MemoryRouter initialEntries={[path]}><MyHrNavigation role={role} delegatedAccess={delegatedAccess} /><Routes><Route path="*" element={<p>Page content</p>} /></Routes></MemoryRouter>);
 }
+it('shows the delegated workspace in the employee role when access is granted', () => {
+  show('EMPLOYEE', '/myhr/employee/dashboard', true);
+  expect(screen.getByRole('link', { name: 'Delegated Access' })).toHaveAttribute('href', '/myhr/employee/delegated-access');
+});
+it('hides the delegated workspace when access has not been granted', () => {
+  show('HR', '/myhr/hr/dashboard');
+  expect(screen.queryByRole('link', { name: 'Delegated Access' })).not.toBeInTheDocument();
+});
 it('keeps navigation available and highlights the destination after navigating', () => {
   show();
   expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('aria-current', 'page');

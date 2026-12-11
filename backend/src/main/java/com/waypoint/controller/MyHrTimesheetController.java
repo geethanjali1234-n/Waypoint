@@ -52,6 +52,28 @@ public class MyHrTimesheetController {
     private final TimesheetDocumentParserService timesheetDocumentParserService;
     private final Optional<MyHrDocumentService> myHrDocumentService;
 
+    @GetMapping("/delegated")
+    public ApiResponse<List<TimesheetService.DelegatedTimesheet>> delegated(
+            HttpServletRequest request, @RequestParam(defaultValue = "0") int page) {
+        if (page < 0 || page > 1000) throw new BusinessException("Choose a page from 0 to 1000.");
+        return new ApiResponse<>(true, "Delegated timesheets",
+                timesheetService.delegatedTimesheets(currentUserResolver.resolveUserId(request), page));
+    }
+
+    @GetMapping("/{timesheetId}/supporting-documents/{documentId}")
+    public ResponseEntity<byte[]> supportingDocument(HttpServletRequest request, @PathVariable String timesheetId,
+            @PathVariable String documentId) {
+        String actorId = currentUserResolver.resolveUserId(request);
+        var sheet = timesheetService.getForUser(actorId, timesheetId);
+        if (sheet.supportingDocuments().stream().noneMatch(document -> document.id().equals(documentId))) {
+            throw new com.waypoint.exception.ResourceNotFoundException("Supporting document not found");
+        }
+        var content = myHrDocumentService.orElseThrow(() -> new BusinessException("Document storage is not configured"))
+                .getLinkedTimesheetDocument(actorId, documentId, sheet.employeeUserId());
+        return DocumentDownloads.of(content.metadata().getFileName(),
+                DocumentDownloads.safeInlineType(content.contentType()), content.content(), false);
+    }
+
     @PostMapping(value = "/parse-document", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<ParsedTimesheetResponse> parseDocument(
             HttpServletRequest request,

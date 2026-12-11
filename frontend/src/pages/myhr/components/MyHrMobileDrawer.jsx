@@ -10,6 +10,7 @@ import './myHrMobileDrawer.css';
 // Only links the role already has are shown; empty sections are skipped.
 const SECTIONS = [
   ['People', ['employees', 'profile', 'profile-change-requests']],
+  ['Delegated work', ['delegated-access']],
   ['Time & Payroll', ['timesheets', 'payroll-readiness']],
   ['Documents', ['document-requests', 'offer-letter-approvals']],
   ['Insights', ['reports', 'audit']],
@@ -36,9 +37,10 @@ function DrawerSection({ label, links, basePath, pathname, onNavigate }) {
   </section>;
 }
 
-export default function MyHrMobileDrawer({ role, title, workspaceLabel, onClose }) {
+export default function MyHrMobileDrawer({ role, title, workspaceLabel, onClose, delegatedAccess }) {
   const { pathname } = useLocation();
-  const roleLinks = ROLE_LINKS[role] || [];
+  const roleLinks = [...(ROLE_LINKS[role] || [])];
+  if (delegatedAccess) roleLinks.push(['delegated-access', 'Delegated Access']);
   const basePath = myHrBasePath(role);
   const sections = SECTIONS
     .map(([label, keys]) => [label, keys.flatMap((key) => roleLinks.filter(([linkKey]) => linkKey === key))])

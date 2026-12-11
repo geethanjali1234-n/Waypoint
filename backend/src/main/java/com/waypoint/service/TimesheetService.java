@@ -39,6 +39,12 @@ import com.waypoint.repository.UserRepository;
 import com.waypoint.security.MyHrAuthenticatedUserService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -80,6 +86,8 @@ public class TimesheetService {
     private final InAppNotificationService inAppNotificationService;
     private final MyHrAuthenticatedUserService authenticatedUserService;
     private final TimesheetDocumentIdentityService identityService;
+    private final OrganizationAccessService organizationAccess;
+    private final MongoTemplate mongoTemplate;
 
     public PayrollPeriod getPayrollPeriodForOrganization(String actorUserId) {
         MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor = requireActor(actorUserId);
@@ -239,6 +247,26 @@ public class TimesheetService {
         return toResponse(timesheet);
     }
 
+    public record DelegatedTimesheet(TimesheetResponse timesheet, boolean canReview) {}
+
+    public List<DelegatedTimesheet> delegatedTimesheets(String actorUserId, int page) {
+        var actor = requireActor(actorUserId);
+        var scope = organizationAccess.scope(actor, Set.of(
+                OrganizationAccessService.Permission.TIMESHEET_VIEW, OrganizationAccessService.Permission.TIMESHEET_REVIEW));
+        if (scope.empty()) return List.of();
+        var review = organizationAccess.scope(actor, OrganizationAccessService.Permission.TIMESHEET_REVIEW);
+        var criteria = Criteria.where("organizationId").is(actor.organizationId()).and("status")
+                .in(TimesheetStatus.SUBMITTED, TimesheetStatus.APPROVED, TimesheetStatus.REJECTED)
+                .and("userId").exists(true).nin(java.util.Arrays.asList(actor.userId(), null));
+        if (!scope.organizationWide()) criteria.in(scope.employeeIds());
+        var query = Query.query(criteria).with(Sort.by(Sort.Direction.DESC, "submittedAt", "id"))
+                .skip((long) page * 25).limit(25);
+        return toResponses(mongoTemplate.find(query, Timesheet.class)).stream()
+                .map(sheet -> new DelegatedTimesheet(sheet, review.includes(sheet.employeeUserId())
+                        && sheet.status() == TimesheetStatus.SUBMITTED))
+                .toList();
+    }
+
     public TimesheetResponse create(String actorUserId, TimesheetUpsertRequest request) {
         return save(actorUserId, null, request);
     }
@@ -297,15 +325,17 @@ public class TimesheetService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        timesheet.setStatus(request.status());
-        timesheet.setReviewedByUserId(actor.userId());
-        timesheet.setReviewedAt(now);
         String reviewNote = trimToNull(request.comment());
         if (needsManualDocumentReview) reviewNote = "[Manual document review confirmed] " + reviewNote;
-        timesheet.setReviewComment(reviewNote);
-        timesheet.setUpdatedAt(now);
-
-        Timesheet reviewed = timesheetRepository.save(timesheet);
+        if (!canReview(actor, timesheet)) throw new ResourceNotFoundException("Timesheet not found");
+        var pending = Query.query(Criteria.where("id").is(timesheetId)
+                .and("organizationId").is(actor.organizationId()).and("userId").is(timesheet.getUserId())
+                .and("status").is(TimesheetStatus.SUBMITTED).and("updatedAt").is(timesheet.getUpdatedAt()));
+        var decision = new Update().set("status", request.status()).set("reviewedByUserId", actor.userId())
+                .set("reviewedAt", now).set("reviewComment", reviewNote).set("updatedAt", now);
+        Timesheet reviewed = mongoTemplate.findAndModify(pending, decision,
+                FindAndModifyOptions.options().returnNew(true), Timesheet.class);
+        if (reviewed == null) throw new BusinessException("This timesheet changed. Reload it before reviewing.");
         logReviewAudit(actor, reviewed, request.status(), reviewNote);
         notifyTimesheetReview(actor, reviewed, request.status(), request.comment());
         return toResponse(reviewed);
@@ -562,8 +592,9 @@ public class TimesheetService {
         if (actor.role() == UserRole.COMPANY_ADMIN) {
             return true;
         }
-        return actor.role() == UserRole.HR
-                && activeDirectReportIds(actor).contains(timesheet.getUserId());
+        return (actor.role() == UserRole.HR && activeDirectReportIds(actor).contains(timesheet.getUserId()))
+                || organizationAccess.scope(actor, Set.of(OrganizationAccessService.Permission.TIMESHEET_VIEW,
+                        OrganizationAccessService.Permission.TIMESHEET_REVIEW)).includes(timesheet.getUserId());
     }
 
     private Set<String> activeDirectReportIds(
@@ -585,14 +616,16 @@ public class TimesheetService {
             MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor,
             Timesheet timesheet) {
 
-        if (!TIMESHEET_REVIEWERS.contains(actor.role())
-                || !actor.organizationId().equals(timesheet.getOrganizationId())) {
+        if (!actor.organizationId().equals(timesheet.getOrganizationId())
+                || actor.userId().equals(timesheet.getUserId())) {
             return false;
         }
         if (actor.role() == UserRole.COMPANY_ADMIN) {
             return true;
         }
-        return activeDirectReportIds(actor).contains(timesheet.getUserId());
+        return (actor.role() == UserRole.HR && activeDirectReportIds(actor).contains(timesheet.getUserId()))
+                || (timesheet.getStatus() != TimesheetStatus.DRAFT
+                && organizationAccess.scope(actor, OrganizationAccessService.Permission.TIMESHEET_REVIEW).includes(timesheet.getUserId()));
     }
 
     private Optional<Timesheet> findExistingPeriod(

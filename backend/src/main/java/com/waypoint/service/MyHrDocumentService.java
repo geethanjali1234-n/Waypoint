@@ -112,6 +112,19 @@ public class MyHrDocumentService {
         }
     }
 
+    /** Called after the timesheet controller authorizes the sheet and confirms the attachment link. */
+    public DocumentService.DocumentContent getLinkedTimesheetDocument(
+            String actorId, String documentId, String employeeId) {
+        var actor = authenticatedUserService.require(actorId, MY_HR_ROLES, false);
+        var metadata = documentService.getMetadata(documentId);
+        if (!actor.organizationId().equals(metadata.getOrganizationId())
+                || !employeeId.equals(metadata.getOwnerUserId())
+                || metadata.getDocumentType() != DocumentType.TIMESHEET_SUPPORTING_DOCUMENT) {
+            throw new com.waypoint.exception.ResourceNotFoundException("Supporting document not found");
+        }
+        return documentService.getContent(documentId);
+    }
+
     private String relatedEntityType(DocumentType documentType) {
         return documentType == DocumentType.TIMESHEET_SUPPORTING_DOCUMENT ? "TIMESHEET" : null;
     }
