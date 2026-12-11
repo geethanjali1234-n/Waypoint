@@ -30,7 +30,7 @@ import './dateRangePicker.css';
 import '../timeAndPaySpacing.css';
 import TimesheetChronometer from './components/TimesheetChronometer';
 import DocumentTablePreview from './components/DocumentTablePreview';
-import AndroidPdfPreview from '../../../../components/global/AndroidPdfPreview';
+import PdfPagePreview from '../../../../components/global/PdfPagePreview';
 import { getMobileOS } from '../../../../utils/deviceDetection';
 import ApplePayBloom from '../../components/ApplePayBloom';
 import {
@@ -5466,7 +5466,7 @@ export function DocumentViewerModal({ doc, onClose, onError }) {
         {!loading && !error && (
           <div className="timesheets__doc-preview-area">
             {preview?.type === 'pdf' && (useCanvasPdf ? (
-              <AndroidPdfPreview blob={blob} url={preview.url} onDownload={handleDownloadOriginal} />
+              <PdfPagePreview blob={blob} url={preview.url} onDownload={handleDownloadOriginal} />
             ) : (
               <div className="timesheets__doc-pdf-wrap">
                 <div
@@ -5698,16 +5698,12 @@ function SupportingDocument({ document }) {
             width: '100%'
           }}
         >
-          {preview.type === 'pdf' && (getMobileOS() === 'android' ? (
-            <AndroidPdfPreview blob={preview.blob} url={preview.url}
-              onDownload={() => downloadSupportingDocument(document.id, document.fileName, setError)} />
-          ) : (
-            <iframe
-              title="Timesheet document preview"
-              src={preview.url}
-              className="timesheets__preview-iframe"
+          {preview.type === 'pdf' && (
+            <PdfPagePreview
+              blob={preview.blob}
+              onDownload={() => downloadSupportingDocument(document.id, document.fileName, setError)}
             />
-          ))}
+          )}
           {preview.type === 'image' && (
             <img
               alt="Attached timesheet"

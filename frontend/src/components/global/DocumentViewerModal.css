@@ -185,16 +185,6 @@
   -webkit-user-drag: none;
 }
 
-.wp-doc-viewer-iframe {
-  width: 90vw;
-  max-width: 900px;
-  height: 80vh;
-  border: none;
-  border-radius: 8px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
-  background: #ffffff;
-}
-
 .wp-doc-viewer-docx-container {
   width: 90vw;
   max-width: 900px;
@@ -236,8 +226,7 @@
   .wp-doc-zoom-level { display:none; }
   .wp-doc-zoom-btn,.wp-doc-action-btn,.wp-doc-close-btn { width:40px; height:40px; min-width:40px; padding:0; }
   .wp-doc-viewer-body { padding:12px 8px; align-items:flex-start; }
-  .wp-doc-viewer-iframe,.wp-doc-viewer-docx-container,.wp-doc-viewer-text { width:100%; max-width:100%; min-height:calc(100dvh - 100px); }
-  .wp-doc-viewer-iframe { height:calc(100dvh - 100px); }
+  .wp-doc-viewer-docx-container,.wp-doc-viewer-text { width:100%; max-width:100%; min-height:calc(100dvh - 100px); }
   .wp-doc-viewer-docx-container,.wp-doc-viewer-text { padding:12px; }
 }
 

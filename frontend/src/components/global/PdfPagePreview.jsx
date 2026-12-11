@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { loadPdfJs } from '../../pages/myhr/features/documentRequests/i983/pdfRendering';
-import './AndroidPdfPreview.css';
+import './PdfPagePreview.css';
 
-export default function AndroidPdfPreview({ blob, url, onDownload }) {
+export default function PdfPagePreview({ blob, url, onDownload }) {
   const [pdf, setPdf] = useState(null);
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('loading');
@@ -56,7 +56,7 @@ export default function AndroidPdfPreview({ blob, url, onDownload }) {
     };
   }, [pdf, page]);
 
-  return <div className="android-pdf-preview">
+  return <div className="wp-pdf-page-preview">
     {pdf?.numPages > 1 && <nav aria-label="PDF pages">
       <button type="button" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous page</button>
       <span aria-live="polite">{page} / {pdf.numPages}</span>

@@ -31,6 +31,12 @@ vi.mock('../../../api/documentApi', () => ({
   },
 }));
 
+vi.mock('../../../components/global/PdfPagePreview', () => ({
+  default: ({ blob }) => blob?.type === 'application/pdf'
+    ? <canvas role="img" aria-label="PDF page 1 of 1" />
+    : null,
+}));
+
 vi.mock('../../../api/myHrEmployeeApi', () => ({
   default: {
     getMine: vi.fn(),
@@ -451,10 +457,15 @@ describe('TimesheetsPage', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText('Attached timesheet: original.pdf')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'View document' }));
-    expect(await within(dialog).findByTitle('Timesheet document preview')).toHaveAttribute('src', 'blob:preview');
+    expect(await within(dialog).findByRole('img', { name: 'PDF page 1 of 1' })).toBeVisible();
     expect(documentApi.download).toHaveBeenCalledWith('proof-1');
+    await user.click(within(dialog).getByRole('checkbox', { name: /I reviewed the supporting document/ }));
+    await user.type(within(dialog).getByLabelText(/Review note/), 'Checked the employee name and reported hours.');
     await user.click(within(dialog).getByRole('button', { name: 'Approve' }));
-    expect(timesheetApi.review).toHaveBeenCalledWith('timesheet-1', expect.objectContaining({ status: 'APPROVED' }));
+    expect(timesheetApi.review).toHaveBeenCalledWith('timesheet-1', expect.objectContaining({
+      status: 'APPROVED',
+      documentReviewConfirmed: true,
+    }));
   });
 
   it('downloads the original attached document and handles blob error extraction cleanly', async () => {
@@ -475,7 +486,7 @@ describe('TimesheetsPage', () => {
 
     // Also verify View document renders preview and open in new tab
     await user.click(within(dialog).getByRole('button', { name: 'View document' }));
-    expect(await within(dialog).findByTitle('Timesheet document preview')).toBeInTheDocument();
+    expect(await within(dialog).findByRole('img', { name: 'PDF page 1 of 1' })).toBeVisible();
     expect(within(dialog).getByRole('link', { name: /Open in new tab/i })).toHaveAttribute('href', 'blob:download-url');
   });
 

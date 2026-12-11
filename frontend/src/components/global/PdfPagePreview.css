@@ -1,0 +1,6 @@
+.wp-pdf-page-preview { width: min(100%, 860px); min-width: 0; margin-inline: auto; }
+.wp-pdf-page-preview canvas { width: 100%; height: auto; background: white; }
+.wp-pdf-page-preview nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin-bottom: 8px; }
+.wp-pdf-page-preview nav button { min-height: 44px; padding: 6px 10px; border: 1px solid var(--wp-color-border); border-radius: 8px; color: var(--wp-color-text); background: var(--wp-color-surface); }
+.wp-pdf-page-preview nav button:disabled { opacity: .5; }
+.wp-pdf-page-preview p { padding: 12px; }

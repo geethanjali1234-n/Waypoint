@@ -2431,21 +2431,6 @@ button.timesheets__history-cell:focus-visible {
   gap: 10px;
 }
 
-.timesheets__preview-iframe {
-  width: 100%;
-  height: clamp(520px, 64vh, 740px);
-  border: 1px solid var(--wp-color-border);
-  border-radius: 8px;
-  background: var(--wp-color-surface);
-  display: block;
-  box-shadow: none;
-}
-
-[data-theme="dark"] .timesheets__preview-iframe {
-  border-color: var(--wp-color-border);
-  box-shadow: none;
-}
-
 .timesheets__preview-image {
   max-width: 100%;
   width: 100%;
