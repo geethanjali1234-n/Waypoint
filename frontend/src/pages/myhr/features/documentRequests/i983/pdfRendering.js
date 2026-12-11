@@ -1,5 +1,4 @@
-// pdf.js is only needed on the signing page, so it (and its worker) is
-// loaded on first use instead of being bundled into every My HR page.
+// Load pdf.js and its worker on first use so other My HR pages stay lightweight.
 let pdfJsPromise = null;
 
 export function loadPdfJs() {

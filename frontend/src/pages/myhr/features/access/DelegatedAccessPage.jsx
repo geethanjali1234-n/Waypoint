@@ -106,7 +106,7 @@ export default function DelegatedAccessPage() {
           return;
         }
         const text = data.type === 'text/plain' ? await data.text() : null;
-        setPreview({ fileName: fileName || 'Document preview', contentType: data.type,
+        setPreview({ fileName: fileName || 'Document preview', contentType: data.type, blob: data,
           text, url: text === null ? URL.createObjectURL(data) : null });
       }
     } catch (failure) {

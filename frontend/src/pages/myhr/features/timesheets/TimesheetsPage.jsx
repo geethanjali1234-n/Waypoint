@@ -30,6 +30,8 @@ import './dateRangePicker.css';
 import '../timeAndPaySpacing.css';
 import TimesheetChronometer from './components/TimesheetChronometer';
 import DocumentTablePreview from './components/DocumentTablePreview';
+import AndroidPdfPreview from '../../../../components/global/AndroidPdfPreview';
+import { getMobileOS } from '../../../../utils/deviceDetection';
 import ApplePayBloom from '../../components/ApplePayBloom';
 import {
   addDays,
@@ -5226,6 +5228,7 @@ function RejectTimesheetModal({ record, isSubmitting, onConfirm, onClose }) {
 
 
 export function DocumentViewerModal({ doc, onClose, onError }) {
+  const useCanvasPdf = getMobileOS() === 'android';
   const [blob, setBlob] = useState(null);
   const [originalFileName, setOriginalFileName] = useState('');
   const [preview, setPreview] = useState(null);
@@ -5358,7 +5361,7 @@ export function DocumentViewerModal({ doc, onClose, onError }) {
           </div>
         )}
 
-        {!loading && !error && preview?.type === 'pdf' && (
+        {!loading && !error && preview?.type === 'pdf' && !useCanvasPdf && (
           <div className="timesheets__doc-view-toolbar" role="toolbar" aria-label="PDF display adjustments">
             <div className="timesheets__doc-view-group">
               <span className="timesheets__doc-view-label">Fit / Zoom:</span>
@@ -5462,7 +5465,9 @@ export function DocumentViewerModal({ doc, onClose, onError }) {
 
         {!loading && !error && (
           <div className="timesheets__doc-preview-area">
-            {preview?.type === 'pdf' && (
+            {preview?.type === 'pdf' && (useCanvasPdf ? (
+              <AndroidPdfPreview blob={blob} url={preview.url} onDownload={handleDownloadOriginal} />
+            ) : (
               <div className="timesheets__doc-pdf-wrap">
                 <div
                   className="timesheets__doc-zoom-stage"
@@ -5487,7 +5492,7 @@ export function DocumentViewerModal({ doc, onClose, onError }) {
                   />
                 </div>
               </div>
-            )}
+            ))}
 
             {preview?.type === 'image' && (
               <div className="timesheets__doc-img-wrap">
@@ -5598,7 +5603,7 @@ function SupportingDocument({ document }) {
 
       if (detected.kind === 'pdf') {
         const pdfBlob = blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
-        setPreview({ url: URL.createObjectURL(pdfBlob), type: 'pdf' });
+        setPreview({ url: URL.createObjectURL(pdfBlob), type: 'pdf', blob: pdfBlob });
       } else if (detected.kind === 'image') {
         const imageBlob = blob.type && blob.type.startsWith('image/') ? blob : new Blob([blob], { type: detected.type || 'image/png' });
         setPreview({ url: URL.createObjectURL(imageBlob), type: 'image' });
@@ -5693,13 +5698,16 @@ function SupportingDocument({ document }) {
             width: '100%'
           }}
         >
-          {preview.type === 'pdf' && (
+          {preview.type === 'pdf' && (getMobileOS() === 'android' ? (
+            <AndroidPdfPreview blob={preview.blob} url={preview.url}
+              onDownload={() => downloadSupportingDocument(document.id, document.fileName, setError)} />
+          ) : (
             <iframe
               title="Timesheet document preview"
               src={preview.url}
               className="timesheets__preview-iframe"
             />
-          )}
+          ))}
           {preview.type === 'image' && (
             <img
               alt="Attached timesheet"

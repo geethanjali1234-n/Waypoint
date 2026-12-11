@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { renderAsync } from 'docx-preview';
+import { getMobileOS } from '../../utils/deviceDetection';
+import AndroidPdfPreview from './AndroidPdfPreview';
 import './DocumentViewerModal.css';
 
 /**
@@ -94,6 +96,7 @@ export default function DocumentViewerModal({ isOpen, onClose, file, onDownload 
   const isPdf = file.type === 'pdf' ||
     file.contentType === 'application/pdf' ||
     /\.pdf$/i.test(file.fileName || '');
+  const useCanvasPdf = isPdf && getMobileOS() === 'android';
 
   return (
     <div
@@ -194,7 +197,7 @@ export default function DocumentViewerModal({ isOpen, onClose, file, onDownload 
           style={{
             transform: `scale(${zoom})`,
             transformOrigin: 'top center',
-            width: fitWidth ? '100%' : 'auto'
+            width: fitWidth || useCanvasPdf ? '100%' : 'auto'
           }}
         >
           {isImage && (
@@ -206,13 +209,15 @@ export default function DocumentViewerModal({ isOpen, onClose, file, onDownload 
             />
           )}
 
-          {isPdf && (
+          {isPdf && (useCanvasPdf ? (
+            <AndroidPdfPreview blob={file.blob} url={file.url} onDownload={onDownload} />
+          ) : (
             <iframe
               src={file.url}
               title={file.fileName || 'PDF preview'}
               className="wp-doc-viewer-iframe"
             />
-          )}
+          ))}
 
           {isDocx && (
             <div
