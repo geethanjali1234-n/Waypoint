@@ -4973,7 +4973,7 @@ export function TimesheetDetails({ record, canReview, reviewingId, onReview, onR
     title={record ? `Timesheet details - ${formatPeriod(record.periodStartDate, record.periodEndDate)}` : ''}
     onClose={onClose}
     className="timesheets__details-modal"
-    footer={<div className="timesheets__entry-actions">
+    footer={<div className="timesheets__details-actions">
       {isReviewable && <>
         <Button type="button" variant="secondary" disabled={isReviewing} onClick={() => onReject(record)}>Reject</Button>
         <Button type="button" variant="primary" disabled={isReviewing || missingDocument || mismatchedDocument || (needsManualReview && (!documentReviewConfirmed || !comment.trim()))} onClick={() => onReview('APPROVED', comment, documentReviewConfirmed)}>{isReviewing ? 'Saving...' : 'Approve'}</Button>
@@ -5028,18 +5028,19 @@ export function TimesheetDetails({ record, canReview, reviewingId, onReview, onR
       {record.reviewedAt && <div><dt>Reviewed</dt><dd>{formatDateTime(record.reviewedAt)}</dd></div>}
       {record.reviewComment && <div><dt>Review note</dt><dd>{record.reviewComment}</dd></div>}
     </dl>
-    {isReviewable && <div className="timesheets__review-note"><TextInput name="review-comment" label={needsManualReview ? 'Review note (required for manual document review)' : 'Review note (optional)'} required={needsManualReview} maxLength={500} value={comment} onChange={(event) => setComment(event.target.value)} /></div>}
     <EntryList entries={record.entries || []} periodDetails />
     <SupportingDocumentList documents={record.supportingDocuments} />
     {isReviewable && <section className="timesheets__document-review" aria-label="Document review">
       <h3>Check supporting documents</h3>
-      <p>A matching name does not prove authenticity. Check the document's employee name, dates, hours, and client or manager approval.</p>
+      <p>Check the employee name, dates, hours, and client or manager approval against the supporting document.</p>
       {missingDocument && <p role="alert">Approval is blocked: no supporting document is attached. Ask the employee to attach one and resubmit.</p>}
       {mismatchedDocument && <p role="alert">Approval is blocked: a document name does not match. Ask the employee to correct the document or contact HR to correct the profile.</p>}
-      {!missingDocument && !mismatchedDocument && needsManualReview && <>
-        <p>The employee name could not be verified automatically. Open the document and record how you checked it in the review note.</p>
+      {!missingDocument && !mismatchedDocument && needsManualReview && (
         <label><input type="checkbox" checked={documentReviewConfirmed} onChange={event => setDocumentReviewConfirmed(event.target.checked)} /> I reviewed the supporting document and confirmed it belongs to this employee.</label>
-      </>}
+      )}
+      <div className="timesheets__review-note">
+        <TextInput name="review-comment" label={needsManualReview ? 'Review note (required for manual document review)' : 'Review note (optional)'} required={needsManualReview} maxLength={500} value={comment} onChange={(event) => setComment(event.target.value)} />
+      </div>
     </section>}
   </div>}</Modal>;
 }
@@ -5559,13 +5560,7 @@ export function SupportingDocumentList({ documents, onRemove }) {
     <div className="timesheets__supporting-documents">
       {list.map((doc) => (
         <div className="timesheets__supporting-document-row" key={doc.id}>
-          <div className="timesheets__supporting-document-info">
-            <SupportingDocument document={doc} />
-            <p className="timesheets__document-identity" data-status={doc.identityValidationStatus || 'UNVERIFIED'}>
-              {doc.identityValidationStatus === 'MATCHED' ? 'Employee name matches' : doc.identityValidationStatus === 'MISMATCH' ? 'Employee name does not match' : 'Employee name not verified — HR review needed'}
-              {doc.identityValidationMessage && <span>{doc.identityValidationMessage}</span>}
-            </p>
-          </div>
+          <SupportingDocument document={doc} />
           {onRemove && (
             <button type="button" className="timesheets__supporting-document-remove" aria-label={`Remove ${doc.fileName || 'document'}`} onClick={() => onRemove(doc)}>
               Remove
@@ -5640,6 +5635,9 @@ function SupportingDocument({ document }) {
       <span className="timesheets__attachment-icon" aria-hidden="true">📎</span>
       <strong>Attached timesheet: {document.fileName || 'Supporting document'}</strong>
     </div>
+    <p className="timesheets__document-identity" data-status={document.identityValidationStatus || 'UNVERIFIED'}>
+      {document.identityValidationStatus === 'MATCHED' ? 'Employee name matches' : document.identityValidationStatus === 'MISMATCH' ? 'Employee name does not match' : 'Employee name not verified — HR review needed'}
+    </p>
     <div className="timesheets__attachment-actions">
       <Button type="button" variant="secondary" disabled={loading} onClick={view}>{loading ? 'Loading document...' : 'View document'}</Button>
       <Button type="button" variant="secondary" onClick={() => downloadSupportingDocument(document.id, document.fileName, setError)}>Download original</Button>
@@ -5650,7 +5648,7 @@ function SupportingDocument({ document }) {
     {error && <p role="alert">{error}</p>}
     {preview && (
       <div className="timesheets__attachment-preview">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+        <div className="timesheets__preview-controls">
           <div className="wp-inline-zoom-toolbar" role="toolbar" aria-label="Preview zoom">
             <button
               type="button"
@@ -5682,44 +5680,33 @@ function SupportingDocument({ document }) {
               +
             </button>
           </div>
-          <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-            Tip: Double-tap or use buttons to zoom
-          </span>
         </div>
 
-        <div
-          className="timesheets__preview-viewport"
-          style={{
-            transform: `scale(${zoom})`,
-            transformOrigin: 'top center',
-            transition: 'transform 0.15s ease',
-            overflow: 'auto',
-            maxHeight: '75vh',
-            width: '100%'
-          }}
-        >
-          {preview.type === 'pdf' && (
-            <PdfPagePreview
-              blob={preview.blob}
-              onDownload={() => downloadSupportingDocument(document.id, document.fileName, setError)}
-            />
-          )}
-          {preview.type === 'image' && (
-            <img
-              alt="Attached timesheet"
-              src={preview.url}
-              className="timesheets__preview-image"
-              onDoubleClick={() => setZoom((z) => (z > 1 ? 1 : 1.75))}
-              onError={() => {
-                setError('Unable to display this file as an image. Download the original file or try Download as PDF.');
-                setPreview(null);
-              }}
-            />
-          )}
-          {preview.type === 'text' && (
-            <pre className="timesheets__preview-text">{preview.text}</pre>
-          )}
-          {preview.type === 'html' && <DocumentTablePreview html={preview.text} />}
+        <div className="timesheets__preview-viewport">
+          <div className="timesheets__preview-content" style={{ zoom }}>
+            {preview.type === 'pdf' && (
+              <PdfPagePreview
+                blob={preview.blob}
+                onDownload={() => downloadSupportingDocument(document.id, document.fileName, setError)}
+              />
+            )}
+            {preview.type === 'image' && (
+              <img
+                alt="Attached timesheet"
+                src={preview.url}
+                className="timesheets__preview-image"
+                onDoubleClick={() => setZoom((z) => (z > 1 ? 1 : 1.75))}
+                onError={() => {
+                  setError('Unable to display this file as an image. Download the original file or try Download as PDF.');
+                  setPreview(null);
+                }}
+              />
+            )}
+            {preview.type === 'text' && (
+              <pre className="timesheets__preview-text">{preview.text}</pre>
+            )}
+            {preview.type === 'html' && <DocumentTablePreview html={preview.text} />}
+          </div>
         </div>
 
         <div className="timesheets__preview-toolbar">
@@ -5728,9 +5715,9 @@ function SupportingDocument({ document }) {
               href={preview.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="btn btn--secondary timesheets__preview-link"
+              className="wp-button wp-button--secondary timesheets__preview-link"
             >
-              Open in new tab ↗
+              Open in new tab <span aria-hidden="true">↗</span>
             </a>
           )}
           <Button type="button" variant="secondary" onClick={() => setPreview(null)}>

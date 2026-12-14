@@ -1264,8 +1264,15 @@
   color: var(--wp-color-error) !important;
   background: var(--wp-color-surface) !important;
 }
-.timesheets__review-note { margin: 0 0 10px; }
+.timesheets__review-note { margin-top: 12px; }
 .timesheets__review-note .wp-field { margin-bottom: 0; }
+.timesheets__details-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .timesheets__record-details {
   display: flex;
   flex-direction: column;
@@ -2431,6 +2438,22 @@ button.timesheets__history-cell:focus-visible {
   gap: 10px;
 }
 
+.timesheets__preview-controls {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.timesheets__preview-viewport {
+  container-type: inline-size;
+  width: 100%;
+  max-height: 75vh;
+  overflow: auto;
+}
+
+.timesheets__preview-content {
+  width: 100cqw;
+}
+
 .timesheets__preview-image {
   max-width: 100%;
   width: 100%;
@@ -2461,8 +2484,9 @@ button.timesheets__history-cell:focus-visible {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding-top: 4px;
-  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wp-color-border);
+  gap: 8px;
 }
 
 .timesheets__preview-link {
@@ -7800,8 +7824,7 @@ button.timesheets__history-cell:focus-visible {
   .timesheets--admin-review .timesheets__submission-toolbar > .wp-field { flex:1 1 160px; }
 }
 
-/* The review introduction owns a row; status cards must never squeeze it. */
-.timesheets__supporting-document-info { flex:1; min-width:0; }
+.timesheets__supporting-document-row > .timesheets__attachment { min-width:0; }
 .timesheets__quick-fill-help { margin:8px 0 12px; color:var(--wp-color-text-muted); font-size:.8125rem; line-height:1.5; }
 .timesheets__approved-days-notice { padding:12px 16px; border:1px solid var(--wp-color-border); border-radius:var(--wp-radius-control); background:var(--wp-color-primary-soft); color:var(--wp-color-text); font-size:.8125rem; line-height:1.5; }
 .timesheets__document-review { padding:16px; border:1px solid var(--wp-color-border); border-radius:var(--wp-radius-card); background:var(--wp-color-primary-soft); }
@@ -7819,8 +7842,7 @@ button.timesheets__history-cell:focus-visible {
 .timesheets__saved-draft-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .timesheets__draft-save p { margin:4px 0 0; color:var(--wp-color-text-muted); font-size:.8125rem; line-height:1.5; }
 @media(max-width:600px) { .timesheets__saved-drafts { padding:16px; } .timesheets__draft-save .wp-button { flex:1 1 140px; } }
-.timesheets__document-identity { margin:6px 0 0; font-size:.75rem; line-height:1.5; color:var(--wp-color-text-muted); }
-.timesheets__document-identity span { display:block; }
+.timesheets__document-identity { flex:0 0 100%; margin:0; font-size:.75rem; line-height:1.5; color:var(--wp-color-text-muted); }
 .timesheets__document-identity[data-status='MISMATCH'] { color:var(--wp-color-danger); }
 .myhr-feature.timesheets-mobile .timesheets__team-heading { display:grid!important; grid-template-columns:minmax(0,1fr); align-items:start; gap:16px; }
 .myhr-feature.timesheets-mobile .timesheets__team-heading > div:first-child { width:100%; min-width:0; }
