@@ -27,3 +27,9 @@
 /* Edit Authorization: keep the label readable on hover/focus in both themes (theme tokens only, scoped to this button). */
 :root .organization-settings-page .authorized-signature__edit.wp-button--secondary:is(:hover,:focus-visible):not(:disabled) { background:var(--wp-color-primary-soft); color:var(--wp-color-text); border-color:var(--wp-color-primary); }
 :root .organization-settings-page .authorized-signature__edit.wp-button--secondary:focus-visible { outline:2px solid var(--wp-color-primary); outline-offset:2px; }
+
+.organization-settings__retention { display:grid; gap:16px; line-height:1.55; }
+.organization-settings__retention :is(p,h3) { margin:0; }
+.organization-settings__retention label { display:flex; align-items:flex-start; gap:10px; }
+.organization-settings__retention input { flex:none; margin-top:5px; }
+.organization-settings__retention .wp-button { justify-self:start; white-space:normal; height:auto; min-height:44px; }

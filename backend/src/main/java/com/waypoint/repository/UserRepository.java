@@ -18,6 +18,10 @@ public interface UserRepository extends MongoRepository<User, String> {
     @Update("{ '$set': { 'role': 'HR', 'updatedAt': ?2 } }")
     long promoteActiveEmployeeToHr(String userId, String organizationId, LocalDateTime updatedAt);
 
+    @Query("{ '_id': ?0, 'organizationId': ?1, 'role': 'COMPANY_ADMIN', 'accountStatus': 'ACTIVE', 'loginId': ?2 }")
+    @Update("{ '$set': { 'loginId': ?3, 'updatedAt': ?4 } }")
+    long updateAdminLoginId(String userId, String organizationId, String previous, String loginId, LocalDateTime updatedAt);
+
     boolean existsByEmail(String email);
 
     boolean existsByLoginId(String loginId);

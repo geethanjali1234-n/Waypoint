@@ -6,6 +6,7 @@ import { getMyHrHomePath } from '../../../../auth/myHrSession';
 import { formatDateOnly } from '../../../../utils/dateFormat';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import ProfileSignatureCard from './ProfileSignatureCard';
+import AdminProfileEditor from './AdminProfileEditor';
 import AccountEmailCard from './AccountEmailCard';
 import './myHrProfile.css';
 
@@ -36,6 +37,8 @@ function Fields({ items }) {
 }
 
 export default function MyHrProfilePage({ role }) {
+  const [editing, setEditing] = useState(null);
+  const [notice, setNotice] = useState('');
   const [profile, setProfile] = useState(null);
   const [state, setState] = useState('loading');
 
@@ -57,7 +60,7 @@ export default function MyHrProfilePage({ role }) {
   if (!profile) return page(<EmptyState title="Profile unavailable" />);
 
   const isAdmin = role === 'COMPANY_ADMIN';
-  const primaryIdentity = profile.name?.trim() || profile.organizationAdminName?.trim() || [profile.firstName, profile.lastName].filter(Boolean).join(' ') || profile.loginId;
+  const primaryIdentity = (isAdmin && profile.organizationAdminName?.trim()) || profile.name?.trim() || profile.organizationAdminName?.trim() || [profile.firstName, profile.lastName].filter(Boolean).join(' ') || profile.loginId;
   const identityId = isAdmin ? profile.loginId : profile.employeeId;
 
   return page(<>
@@ -70,11 +73,22 @@ export default function MyHrProfilePage({ role }) {
       <div className="myhr-profile__identity-tags">
         <span className="myhr-profile__badge myhr-profile__badge--role">{formatEnum(profile.role)}</span>
         <StatusBadge status={profile.accountStatus} />
+        {isAdmin && !editing && <Button type="button" variant="secondary" onClick={() => setEditing('profile')}>Edit profile</Button>}
       </div>
     </section>
 
+    {isAdmin && editing && <AdminProfileEditor profile={profile} loginOnly={editing === 'login'}
+      onCancel={() => setEditing(null)}
+      onSaved={(changes) => {
+        setProfile((current) => ({ ...current, ...changes }));
+        setEditing(null);
+        setNotice(changes.loginId ? `Login ID updated. Sign in with ${changes.loginId} next time.` : 'Profile updated.');
+      }} />}
+    {!editing && notice && <p role="status" className="myhr-profile__signature-status">{notice}</p>}
+
     <div className="myhr-profile__primary-grid">
-      <Card title="Account Information"><Fields items={isAdmin ? [
+      <Card title="Account Information" actions={isAdmin && !editing &&
+        <Button type="button" variant="secondary" onClick={() => setEditing('login')}>Change login ID</Button>}><Fields items={isAdmin ? [
         ['Admin / Login ID', profile.loginId],
         ['Role', formatEnum(profile.role)],
         ['Account Status', formatEnum(profile.accountStatus)],
@@ -85,7 +99,8 @@ export default function MyHrProfilePage({ role }) {
         ['Role', formatEnum(profile.role)],
         ['Account Status', formatEnum(profile.accountStatus)],
       ]} /></Card>
-      <Card title="Contact Information"><Fields items={isAdmin ? [
+      <Card title="Contact Information" actions={isAdmin &&
+        <a href="#admin-account-email">Change admin email</a>}><Fields items={isAdmin ? [
         ['Organization Email', profile.organizationEmail],
         ['Admin Email', profile.organizationAdminEmail],
       ] : [
@@ -110,10 +125,10 @@ export default function MyHrProfilePage({ role }) {
       ['Organization', profile.organizationName], ['Organization Code', profile.organizationCode],
     ]} /></Card>
 
-    {isAdmin && <AccountEmailCard accountEmail={profile.accountEmail} onSaved={(email) => setProfile((current) => ({
+    {isAdmin && <div id="admin-account-email"><AccountEmailCard accountEmail={profile.accountEmail} onSaved={(email) => setProfile((current) => ({
       ...current, accountEmail: email, organizationAdminEmail: email,
-    }))} />}
+    }))} /></div>}
 
-    <ProfileSignatureCard signatureUrl={profile.signatureUrl} profileName={profile.name || profile.organizationAdminName || profile.loginId || ''} onSaved={(updated) => { if (updated) setProfile(updated); }} />
+    <ProfileSignatureCard signatureUrl={profile.signatureUrl} profileName={isAdmin ? primaryIdentity : profile.name || profile.organizationAdminName || profile.loginId || ''} onSaved={(updated) => { if (updated) setProfile(updated); }} />
   </>);
 }

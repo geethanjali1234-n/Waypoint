@@ -5,6 +5,7 @@ import resolveFileUrl from '../../../../api/resolveFileUrl';
 import { EMAIL_PATTERN } from '../../../auth/validation/patterns';
 import { formatUsPhone } from '../../../../utils/phoneFormat';
 import MyHrFeaturePage from '../MyHrFeaturePage';
+import RetentionCard from './RetentionCard';
 import AuthorizedSignatureCard from './AuthorizedSignatureCard';
 import GoogleEmailConnectionCard from './GoogleEmailConnectionCard';
 import './organizationSettings.css';
@@ -261,5 +262,6 @@ export default function OrganizationSettingsPage() {
     {/* Saved on its own (not part of the settings form above). */}
     {!loading && !loadError && <GoogleEmailConnectionCard organizationEmail={persisted?.organizationEmail} />}
     {!loading && !loadError && <AuthorizedSignatureCard />}
+    {!loading && !loadError && !editing && <RetentionCard />}
   </MyHrFeaturePage>;
 }

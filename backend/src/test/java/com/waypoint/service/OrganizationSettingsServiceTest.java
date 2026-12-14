@@ -1,6 +1,7 @@
 package com.waypoint.service;
 
 import com.waypoint.dto.myhr.OrganizationSettingsResponse;
+import com.waypoint.dto.myhr.UpdateAdminProfileRequest;
 import com.waypoint.dto.myhr.UpdateOrganizationSettingsRequest;
 import com.waypoint.entity.Organization;
 import com.waypoint.entity.OrganizationSettings;
@@ -12,6 +13,7 @@ import com.waypoint.exception.BusinessException;
 import com.waypoint.exception.ForbiddenException;
 import com.waypoint.exception.ResourceNotFoundException;
 import com.waypoint.repository.OrganizationRepository;
+import com.waypoint.repository.UserRepository;
 import com.waypoint.repository.OrganizationSettingsRepository;
 import com.waypoint.security.MyHrAuthenticatedUserService;
 import org.junit.jupiter.api.Test;
@@ -27,6 +29,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -39,12 +42,13 @@ class OrganizationSettingsServiceTest {
     @Mock MyHrAuthenticatedUserService authenticatedUserService;
     @Mock FileStorageService fileStorageService;
     @Mock AuditService auditService;
+    @Mock UserRepository userRepository;
 
     private static final Set<UserRole> MANAGE_ROLES = Set.of(UserRole.COMPANY_ADMIN);
 
     private OrganizationSettingsService service() {
         return new OrganizationSettingsService(
-                organizationRepository, organizationSettingsRepository, authenticatedUserService, fileStorageService, auditService);
+                organizationRepository, organizationSettingsRepository, authenticatedUserService, fileStorageService, auditService, userRepository);
     }
 
     private MyHrAuthenticatedUserService.AuthenticatedMyHrUser adminActor(String organizationId) {
@@ -81,6 +85,45 @@ class OrganizationSettingsServiceTest {
                 "Tardus International", "myhr.dev.tardus@waypoint.local", "+15559998888", "200 New Street",
                 "Austin", "TX", "78701", CompanySize.LARGE, "Software", "https://new.example.com",
                 "843596475", "1533740", "Jane Admin", "jane.admin@tardus.example.com", "+19726936993", "We build things.", PayrollPeriod.MONTHLY, false, false);
+    }
+
+    @Test
+    void loginChangeIsScopedToAdminAndRejectsDuplicates() {
+        when(authenticatedUserService.require("admin-1", MANAGE_ROLES, false)).thenReturn(adminActor("organization-1"));
+        when(userRepository.existsByLoginId("TAKEN")).thenReturn(true);
+        assertThatThrownBy(() -> service().updateLoginId("admin-1", "taken")).isInstanceOf(BusinessException.class);
+        when(userRepository.updateAdminLoginId(eq("admin-1"), eq("organization-1"), eq("TDADMIN"), eq("NEWID"), any())).thenReturn(1L);
+        assertThat(service().updateLoginId("admin-1", "newid")).isEqualTo("NEWID");
+    }
+
+    @Test
+    void profileEditPreservesUnrelatedSettings() {
+        var org = existingOrganization("organization-1");
+        org.setAdminEmail("verified@example.com");
+        when(authenticatedUserService.require("admin-1", MANAGE_ROLES, false)).thenReturn(adminActor("organization-1"));
+        var saved = existingOrganization("organization-1");
+        saved.setOrganizationCode("NEW");
+        saved.setAdminName("Jane Doe");
+        saved.setOrganizationName("New company");
+        saved.setOrganizationEmail("office@example.com");
+        saved.setAdminEmail(org.getAdminEmail());
+        when(organizationRepository.findById("organization-1")).thenReturn(Optional.of(org), Optional.of(saved));
+        when(organizationRepository.updateAdminProfile(any(), any(), any(), any(), any(), any(), any())).thenReturn(1L);
+
+        var result = service().updateProfile("admin-1",
+                new UpdateAdminProfileRequest(" Jane Doe ", "New company", "new", "office@example.com"));
+
+        assertThat(result.adminName()).isEqualTo("Jane Doe");
+        assertThat(result.organizationName()).isEqualTo("New company");
+        assertThat(result.organizationEmail()).isEqualTo("office@example.com");
+        assertThat(result.adminEmail()).isEqualTo("verified@example.com");
+        assertThat(result.organizationCode()).isEqualTo("NEW");
+        verify(organizationRepository).updateAdminProfile(eq("organization-1"),
+                eq("TD"), eq("NEW"),
+                eq("New company"), eq("office@example.com"),
+                eq("Jane Doe"), any());
+        assertThat(result.phoneNumber()).isEqualTo("+15550000000");
+        assertThat(result.payrollPeriod()).isNull();
     }
 
     @Test

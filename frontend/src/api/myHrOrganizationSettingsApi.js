@@ -8,6 +8,11 @@ import compressFileForUpload from '../utils/compressFileForUpload';
 const myHrOrganizationSettingsApi = {
   get: () => apiClient.get('/myhr/organization-settings'),
   update: (settings) => apiClient.put('/myhr/organization-settings', settings),
+  updateProfile: (profile) => apiClient.put('/myhr/organization-settings/profile', profile),
+  updateLoginId: (loginId) => apiClient.put('/myhr/organization-settings/profile/login-id', { loginId }),
+  previewRetention: () => apiClient.get('/myhr/organization-settings/retention/preview'),
+  enableRetention: (token) => apiClient.post('/myhr/organization-settings/retention/enable', { token }),
+  pauseRetention: () => apiClient.post('/myhr/organization-settings/retention/pause'),
   uploadLogo: async (file) => {
     const formData = new FormData();
     formData.append('file', await compressFileForUpload(file));

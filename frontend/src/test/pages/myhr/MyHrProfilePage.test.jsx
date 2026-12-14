@@ -4,11 +4,13 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import MyHrProfilePage from '../../../pages/myhr/features/profile/MyHrProfilePage';
 import myHrEmployeeApi from '../../../api/myHrEmployeeApi';
+import settingsApi from '../../../api/myHrOrganizationSettingsApi';
 import authApi from '../../../api/authApi';
 import { extractSignatureFromImage, measureSignatureNaturalSize } from '../../../pages/myhr/features/signatureImageProcessing';
 
 vi.mock('../../../api/myHrEmployeeApi');
 vi.mock('../../../api/authApi');
+vi.mock('../../../api/myHrOrganizationSettingsApi');
 vi.mock('../../../pages/myhr/features/signatureImageProcessing');
 
 const employeeProfile = {
@@ -43,6 +45,8 @@ describe('MyHrProfilePage', () => {
     expect(screen.getAllByText('Organization').length).toBeGreaterThan(0);
     expect(screen.getAllByText(role === 'HR' ? 'Hr' : 'Employee').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Active').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Edit profile' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Change login ID' })).not.toBeInTheDocument();
     expect(screen.queryByText('Request Profile Change')).not.toBeInTheDocument();
     expect(screen.queryByText('Change password')).not.toBeInTheDocument();
   });
@@ -71,6 +75,42 @@ describe('MyHrProfilePage', () => {
     expect(screen.getByText('notify.admin@example.com')).toBeInTheDocument();
     expect(screen.queryByText('Request Profile Change')).not.toBeInTheDocument();
     expect(screen.queryByText('Change password')).not.toBeInTheDocument();
+  });
+
+  it('saves only the admin and organization fields and refreshes the profile', async () => {
+    renderPage('COMPANY_ADMIN', {
+      loginId: 'ACMEADMIN', organizationAdminName: 'Alex', organizationName: 'Acme',
+      organizationCode: 'ACME', organizationEmail: 'office@example.com',
+    });
+    const updated = { adminName: 'Avery', organizationName: 'New Co', organizationCode: 'NEW', organizationEmail: 'new@example.com' };
+    settingsApi.updateProfile.mockResolvedValue({ data: { data: updated } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit profile' }));
+    for (const [name, value] of Object.entries(updated)) {
+      fireEvent.change(document.querySelector(`input[name="${name}"]`), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Profile updated.')).toBeInTheDocument();
+    expect(settingsApi.updateProfile).toHaveBeenCalledWith(updated);
+    expect(screen.getByRole('heading', { name: 'Avery' })).toBeInTheDocument();
+    expect(screen.getByText('NEW')).toBeInTheDocument();
+    expect(screen.getByText('new@example.com')).toBeInTheDocument();
+  });
+
+  it('keeps the old login ID on conflict and shows the new ID after a successful retry', async () => {
+    renderPage('COMPANY_ADMIN', { loginId: 'ACMEADMIN', organizationAdminName: 'Alex' });
+    settingsApi.updateLoginId.mockRejectedValueOnce({ response: { data: { message: 'Login ID is already in use' } } })
+      .mockResolvedValueOnce({ data: { data: 'ALEX' } });
+    await screen.findByText('Admin / Login ID: ACMEADMIN');
+    fireEvent.click(screen.getByRole('button', { name: 'Change login ID' }));
+    const input = screen.getByRole('textbox', { name: /Admin \/ Login ID/ });
+    fireEvent.change(input, { target: { value: 'taken' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Login ID is already in use')).toBeInTheDocument();
+    expect(screen.getByText('Admin / Login ID: ACMEADMIN')).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'alex' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Admin / Login ID: ALEX')).toBeInTheDocument();
+    expect(settingsApi.updateLoginId).toHaveBeenLastCalledWith('ALEX');
   });
 
   it('uses a safe Company Admin profile heading fallback while retaining the login ID', async () => {
@@ -122,7 +162,7 @@ describe('MyHrProfilePage', () => {
       loginId: 'TDADMIN', accountEmail: 'admin@example.com', accountStatus: 'ACTIVE',
       organizationName: 'Tardus', organizationCode: 'TD',
     } : employeeProfile);
-    await screen.findByText('My Profile');
+    await screen.findByText('Account Information');
     expect(screen.queryByText('Request Profile Change')).not.toBeInTheDocument();
     expect(screen.queryByText('Change password')).not.toBeInTheDocument();
   });
@@ -162,7 +202,7 @@ describe('MyHrProfilePage', () => {
 
   it.each(['HR', 'EMPLOYEE'])('does not render account-email controls for %s', async (role) => {
     renderPage(role);
-    await screen.findByText('My Profile');
+    await screen.findByText('Account Information');
     expect(screen.queryByRole('button', { name: 'Change account email' })).not.toBeInTheDocument();
   });
 

@@ -1,6 +1,7 @@
 package com.waypoint.service;
 
 import com.waypoint.dto.myhr.OrganizationSettingsResponse;
+import com.waypoint.dto.myhr.UpdateAdminProfileRequest;
 import com.waypoint.dto.myhr.UpdateOrganizationSettingsRequest;
 import com.waypoint.entity.Organization;
 import com.waypoint.entity.OrganizationSettings;
@@ -9,6 +10,7 @@ import com.waypoint.enums.UserRole;
 import com.waypoint.exception.BusinessException;
 import com.waypoint.exception.ResourceNotFoundException;
 import com.waypoint.repository.OrganizationRepository;
+import com.waypoint.repository.UserRepository;
 import com.waypoint.repository.OrganizationSettingsRepository;
 import com.waypoint.security.MyHrAuthenticatedUserService;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +20,8 @@ import org.springframework.web.multipart.MultipartFile;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Locale;
+import org.springframework.dao.DuplicateKeyException;
 import java.util.Objects;
 import java.util.Set;
 
@@ -61,6 +65,7 @@ public class OrganizationSettingsService {
     private final MyHrAuthenticatedUserService authenticatedUserService;
     private final FileStorageService fileStorageService;
     private final AuditService auditService;
+    private final UserRepository userRepository;
 
     public OrganizationSettingsResponse getForActor(String actorUserId) {
         MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor =
@@ -74,6 +79,58 @@ public class OrganizationSettingsService {
         return toResponse(organization, settings);
     }
 
+    public String updateLoginId(String actorUserId, String requestedId) {
+        var actor = authenticatedUserService.require(actorUserId, MANAGE_ROLES, false);
+        String loginId = requestedId.toUpperCase(Locale.ROOT);
+        if (loginId.equals(actor.loginId())) return loginId;
+        if (userRepository.existsByLoginId(loginId)) throw new BusinessException("Login ID is already in use");
+        try {
+            if (userRepository.updateAdminLoginId(actor.userId(), actor.organizationId(), actor.loginId(),
+                    loginId, LocalDateTime.now()) != 1) {
+                throw new BusinessException("Account changed. Refresh your profile and try again.");
+            }
+        } catch (DuplicateKeyException conflict) {
+            throw new BusinessException("Login ID is already in use");
+        }
+        auditService.record(actor, AuditActionType.ORGANIZATION_SETTINGS_UPDATED, "USER", actor.userId(),
+                loginId, "Updated admin login ID", Map.of("Login ID", actor.loginId()), Map.of("Login ID", loginId));
+        return loginId;
+    }
+
+    public OrganizationSettingsResponse updateProfile(String actorUserId, UpdateAdminProfileRequest request) {
+        var actor = authenticatedUserService.require(actorUserId, MANAGE_ROLES, false);
+        Organization organization = loadOrganization(actor.organizationId());
+        String email = request.organizationEmail().trim();
+        validateOrganizationEmail(organization, email);
+        var before = auditSnapshot(organization);
+        String code = request.organizationCode().toUpperCase(Locale.ROOT);
+        if (!code.equals(organization.getOrganizationCode()) && organizationRepository.findByOrganizationCode(code).isPresent()) {
+            throw new BusinessException("Organization code is already in use");
+        }
+        // Limit the write to the profile so concurrent employee ID allocations keep their sequence.
+        try {
+            if (organizationRepository.updateAdminProfile(actor.organizationId(), organization.getOrganizationCode(),
+                    code, request.organizationName().trim(), email, request.adminName().trim(), LocalDateTime.now()) != 1) {
+                throw new BusinessException("Organization changed. Refresh your profile and try again.");
+            }
+        } catch (DuplicateKeyException conflict) {
+            throw new BusinessException("Organization code or email is already in use");
+        }
+        Organization saved = loadOrganization(actor.organizationId());
+        recordOrganizationAudit(actor, saved, before);
+        return toResponse(saved, organizationSettingsRepository.findByOrganizationId(actor.organizationId()).orElse(null));
+    }
+
+    private void validateOrganizationEmail(Organization organization, String nextEmail) {
+        if (!nextEmail.equalsIgnoreCase(organization.getOrganizationEmail())) {
+            organizationRepository.findByOrganizationEmail(nextEmail)
+                    .filter(other -> !other.getId().equals(organization.getId()))
+                    .ifPresent(other -> {
+                        throw new BusinessException("Organization email is already in use");
+                    });
+        }
+    }
+
     public OrganizationSettingsResponse updateForActor(String actorUserId, UpdateOrganizationSettingsRequest request) {
         MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor =
                 authenticatedUserService.require(actorUserId, MANAGE_ROLES, false);
@@ -82,13 +139,7 @@ public class OrganizationSettingsService {
         OrganizationSettings settings = loadOrCreateSettings(actor.organizationId());
 
         String nextEmail = request.organizationEmail().trim();
-        if (!nextEmail.equalsIgnoreCase(organization.getOrganizationEmail())) {
-            organizationRepository.findByOrganizationEmail(nextEmail)
-                    .filter(other -> !other.getId().equals(organization.getId()))
-                    .ifPresent(other -> {
-                        throw new BusinessException("Organization email is already in use");
-                    });
-        }
+        validateOrganizationEmail(organization, nextEmail);
 
         LocalDateTime now = LocalDateTime.now();
         Map<String, String> before = auditSnapshot(organization);
@@ -130,9 +181,8 @@ public class OrganizationSettingsService {
         return toResponse(savedOrganization, savedSettings);
     }
 
-    /** Audit History entries for a save; AuditService contains its own failures so a save is never undone by auditing. */
-    private void recordSettingsAudit(MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor, Organization organization,
-                                     Map<String, String> before, Object previousPayrollPeriod, OrganizationSettings settings) {
+    private void recordOrganizationAudit(MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor,
+                                         Organization organization, Map<String, String> before) {
         Map<String, String> after = auditSnapshot(organization);
         Map<String, String> previousChanged = new LinkedHashMap<>();
         Map<String, String> updatedChanged = new LinkedHashMap<>();
@@ -149,6 +199,12 @@ public class OrganizationSettingsService {
                     "Updated organization settings: " + String.join(", ", updatedChanged.keySet()),
                     previousChanged, updatedChanged);
         }
+    }
+
+    /** Audit History entries for a save; AuditService contains its own failures so a save is never undone by auditing. */
+    private void recordSettingsAudit(MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor, Organization organization,
+                                     Map<String, String> before, Object previousPayrollPeriod, OrganizationSettings settings) {
+        recordOrganizationAudit(actor, organization, before);
         if (!Objects.equals(previousPayrollPeriod, settings.getPayrollPeriod())) {
             auditService.record(actor, AuditActionType.PAYROLL_PERIOD_CHANGED,
                     "ORGANIZATION", organization.getId(), organization.getOrganizationName(),
@@ -160,6 +216,7 @@ public class OrganizationSettingsService {
 
     private Map<String, String> auditSnapshot(Organization organization) {
         Map<String, String> snapshot = new LinkedHashMap<>();
+        snapshot.put("Organization Code", organization.getOrganizationCode());
         snapshot.put("Organization Name", organization.getOrganizationName());
         snapshot.put("Organization Email", organization.getOrganizationEmail());
         snapshot.put("Phone Number", organization.getPhoneNumber());

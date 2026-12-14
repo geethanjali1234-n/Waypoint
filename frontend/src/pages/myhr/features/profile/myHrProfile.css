@@ -4,7 +4,12 @@
 .myhr-profile__identity-copy { min-width:0; }
 .myhr-profile__identity h2 { margin:0 0 8px; font:500 1.75rem var(--wp-font-display); color:var(--wp-color-text); overflow-wrap:anywhere; }
 .myhr-profile__identity p { margin:0; color:var(--wp-color-text-muted); }
-.myhr-profile__identity-tags { display:flex; flex-wrap:wrap; gap:8px; }
+.myhr-profile__primary-grid .wp-card__header { flex-wrap:wrap; gap:12px; }
+.myhr-profile__primary-grid .wp-card__actions a { color:var(--wp-color-primary); font-weight:600; }
+.myhr-profile__editor { display:grid; gap:16px; min-width:0; }
+.myhr-profile__editor p { margin:0; color:var(--wp-color-text-muted); line-height:1.5; }
+#admin-account-email { scroll-margin-top:100px; }
+.myhr-profile__identity-tags { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .myhr-profile__badge { padding:8px 16px; border:1px solid var(--wp-color-border); border-radius:var(--wp-radius-pill); color:var(--wp-color-text); background:var(--wp-color-bg); font-size:.875rem; font-weight:500; }
 .myhr-profile__primary-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:24px; }
 .myhr-profile__fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; margin:0; }
@@ -21,7 +26,8 @@
 .myhr-profile__signature-upload:hover { background:var(--wp-color-hover); }
 .myhr-profile__signature-upload:focus-within { outline:2px solid var(--wp-color-primary); outline-offset:2px; }
 .myhr-profile__signature-input { position:absolute; width:1px; height:1px; margin:-1px; padding:0; border:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-@media(max-width:820px) { .myhr-profile__primary-grid { grid-template-columns:minmax(0,1fr); } .myhr-profile__identity { grid-template-columns:auto minmax(0,1fr); } .myhr-profile__identity-tags { grid-column:1 / -1; } }
+@media(max-width:1050px) { .myhr-profile__identity { grid-template-columns:auto minmax(0,1fr); } .myhr-profile__identity-tags { grid-column:1 / -1; } }
+@media(max-width:820px) { .myhr-profile__primary-grid { grid-template-columns:minmax(0,1fr); } }
 @media(max-width:600px) { .myhr-profile__identity { grid-template-columns:minmax(0,1fr); padding:16px; } .myhr-profile__fields { grid-template-columns:minmax(0,1fr); } }
 
 /* Release polish: hover/active/disabled feedback for buttons on this page. The route-line foundation pins the primary
