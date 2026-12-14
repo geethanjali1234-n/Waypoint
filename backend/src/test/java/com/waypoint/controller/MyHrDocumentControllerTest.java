@@ -6,6 +6,7 @@ import com.waypoint.security.CurrentUserResolver;
 import com.waypoint.service.DocumentService;
 import com.waypoint.service.MyHrDocumentService;
 import com.waypoint.service.TimesheetDocumentParserService;
+import com.waypoint.service.SpreadsheetPreviewService;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -19,7 +20,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class MyHrDocumentControllerTest {
     private final CurrentUserResolver resolver = mock(CurrentUserResolver.class);
     private final MyHrDocumentService documents = mock(MyHrDocumentService.class);
-    private final MyHrDocumentController controller = new MyHrDocumentController(resolver, documents, new TimesheetDocumentParserService());
+    private final MyHrDocumentController controller = new MyHrDocumentController(resolver, documents, new TimesheetDocumentParserService(), new SpreadsheetPreviewService());
 
     @Test
     void parsesTheAuthenticatedStoredDocumentThroughHttp() throws Exception {

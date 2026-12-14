@@ -304,6 +304,14 @@ async function sniffBlobType(blob, response, fileName = '') {
   if (headerType.includes('text/html') || /^\s*(?:<!doctype\s+html|<html\b|<table\b)/i.test(ascii.replace(/^\u00ef\u00bb\u00bf/, ''))) return { kind: 'html', type: 'text/html' };
   if (headerType.includes('pdf') || /\.pdf$/i.test(extensionName)) return { kind: 'pdf', type: 'application/pdf' };
 
+  // Real Excel workbooks: binary .xls (OLE2) or zipped .xlsx. The browser cannot render them, so the
+  // server converts their visible sheets to cell text (see SpreadsheetPreviewService).
+  const isOle2 = sample.length >= 8 && sample[0] === 0xD0 && sample[1] === 0xCF && sample[2] === 0x11 && sample[3] === 0xE0;
+  const isZip = ascii.startsWith('PK\u0003\u0004');
+  const excelName = /\.(xlsx|xlsm|xls)$/i.test(extensionName);
+  const excelType = headerType.includes('spreadsheetml') || headerType.includes('ms-excel');
+  if (isOle2 || (isZip && (excelName || excelType))) return { kind: 'spreadsheet', type: headerType || 'application/octet-stream' };
+
   const looksText = sample.length > 0 && Array.from(sample).every((value) => (
     value === 0x09 || value === 0x0A || value === 0x0D || value >= 0x20
   ));
@@ -5278,6 +5286,14 @@ export function DocumentViewerModal({ doc, onClose, onError }) {
         } else if (detected.kind === 'text' || detected.kind === 'html') {
           const text = typeof b.text === 'function' ? await b.text() : String(b || '');
           setPreview({ type: detected.kind, text });
+        } else if (detected.kind === 'spreadsheet') {
+          try {
+            const sheetResponse = await documentApi.spreadsheetPreview(doc.id);
+            if (!active) return;
+            setPreview({ type: 'sheets', sheets: sheetResponse.data?.data?.sheets || [] });
+          } catch {
+            if (active) setPreview({ type: 'generic' });
+          }
         } else {
           setPreview({ type: 'generic' });
         }
@@ -5515,6 +5531,7 @@ export function DocumentViewerModal({ doc, onClose, onError }) {
               </div>
             )}
             {preview?.type === 'html' && <DocumentTablePreview html={preview.text} />}
+            {preview?.type === 'sheets' && <DocumentTablePreview sheets={preview.sheets} />}
 
             {preview?.type === 'generic' && (
               <div className="timesheets__doc-generic-wrap">
@@ -5605,6 +5622,9 @@ function SupportingDocument({ document }) {
       } else if (detected.kind === 'text' || detected.kind === 'html') {
         const text = typeof blob.text === 'function' ? await blob.text() : String(blob || '');
         setPreview({ text, type: detected.kind });
+      } else if (detected.kind === 'spreadsheet') {
+        const sheetResponse = await documentApi.spreadsheetPreview(document.id);
+        setPreview({ type: 'sheets', sheets: sheetResponse.data?.data?.sheets || [] });
       } else {
         setPreview(null);
         setError('A browser preview is not available for this format. Use Download original to open it in a compatible application.');
@@ -5706,6 +5726,7 @@ function SupportingDocument({ document }) {
               <pre className="timesheets__preview-text">{preview.text}</pre>
             )}
             {preview.type === 'html' && <DocumentTablePreview html={preview.text} />}
+            {preview.type === 'sheets' && <DocumentTablePreview sheets={preview.sheets} />}
           </div>
         </div>
 

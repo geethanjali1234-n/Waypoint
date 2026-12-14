@@ -14,6 +14,7 @@ const documentApi = {
     return apiClient.post('/myhr/documents', formData);
   },
   download: (documentId) => apiClient.get(`/myhr/documents/${documentId}`, { responseType: 'blob' }),
+  spreadsheetPreview: (documentId) => apiClient.get(`/myhr/documents/${documentId}/spreadsheet-preview`),
 };
 
 export default documentApi;

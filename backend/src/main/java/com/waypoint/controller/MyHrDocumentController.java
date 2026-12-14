@@ -3,11 +3,14 @@ package com.waypoint.controller;
 import com.waypoint.common.ApiResponse;
 import com.waypoint.dto.myhr.DocumentUploadResponse;
 import com.waypoint.dto.myhr.ParsedTimesheetResponse;
+import com.waypoint.dto.myhr.SpreadsheetPreviewResponse;
 import com.waypoint.enums.DocumentType;
+import com.waypoint.exception.BusinessException;
 import com.waypoint.exception.ForbiddenException;
 import com.waypoint.security.CurrentUserResolver;
 import com.waypoint.service.DocumentService;
 import com.waypoint.service.MyHrDocumentService;
+import com.waypoint.service.SpreadsheetPreviewService;
 import com.waypoint.service.TimesheetDocumentParserService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -34,6 +37,7 @@ public class MyHrDocumentController {
     private final CurrentUserResolver currentUserResolver;
     private final MyHrDocumentService myHrDocumentService;
     private final TimesheetDocumentParserService timesheetDocumentParserService;
+    private final SpreadsheetPreviewService spreadsheetPreviewService;
 
     @PostMapping("/{documentId}/parse-timesheet")
     public ApiResponse<ParsedTimesheetResponse> parseTimesheet(
@@ -65,6 +69,19 @@ public class MyHrDocumentController {
         DocumentUploadResponse response = myHrDocumentService.upload(actorUserId, file, documentType);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(new ApiResponse<>(true, "Document uploaded", response));
+    }
+
+    /** Cell text of an Excel document's visible sheets, for viewing it in the browser. Same access rules as download. */
+    @GetMapping("/{documentId}/spreadsheet-preview")
+    public ApiResponse<SpreadsheetPreviewResponse> spreadsheetPreview(
+            HttpServletRequest request,
+            @PathVariable String documentId) {
+        String actorUserId = currentUserResolver.resolveUserId(request);
+        DocumentService.DocumentContent content = myHrDocumentService.download(actorUserId, documentId);
+        if (!SpreadsheetPreviewService.isSpreadsheet(content.metadata().getFileName(), content.content())) {
+            throw new BusinessException("This document is not an Excel spreadsheet.");
+        }
+        return new ApiResponse<>(true, "Spreadsheet preview", spreadsheetPreviewService.preview(content.content()));
     }
 
     @GetMapping("/{documentId}")
