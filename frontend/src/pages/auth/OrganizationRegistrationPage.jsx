@@ -116,7 +116,7 @@ export default function OrganizationRegistrationPage() {
     setError(''); setVerifying(true);
     try {
       await authApi.completeOrganizationRegistration({ registrationId: pending.registrationId, otp });
-      navigate('/myhr/login', { replace: true });
+      navigate('/waypoint-admin/organizations', { replace: true });
     } catch (requestError) {
       setError(fieldError(requestError)); setVerifying(false);
     }
@@ -135,11 +135,11 @@ export default function OrganizationRegistrationPage() {
 
   return (
     <AuthLayout className="wp-organization-registration" sidePanel={
-      <AuthSidePanel workspaceLabel="MY HR" heading="Create your organization workspace."
-        description="Verify your Admin email, then use the existing My HR login to manage your company." showLogo />
+      <AuthSidePanel workspaceLabel="WAYPOINT ADMIN" heading="Create an organization workspace."
+        description="The company administrator will receive login details by email after verification." showLogo />
     }>
       <PageHeader title={pending ? 'Verify Admin email' : 'Create Organization Account'}
-        subtitle={pending ? `Enter the code sent to ${pending.adminEmail}` : 'Set up your company and initial Company Admin.'} />
+        subtitle={pending ? `Enter the code sent to ${pending.adminEmail}` : 'Set up the organization and its first Company Admin.'} />
       {error && <ValidationMessage message={error} variant="error" />}
       {pending ? (
         <form className="wp-organization-registration__form" onSubmit={verify} noValidate>
@@ -187,7 +187,7 @@ export default function OrganizationRegistrationPage() {
           <Button type="submit" variant="primary" fullWidth loading={isSubmitting}>Send verification code</Button>
         </form>
       )}
-      <p className="wp-organization-registration__login"><Link to="/myhr/login">Back to My HR login</Link></p>
+      <p className="wp-organization-registration__login"><Link to="/waypoint-admin/organizations">Back to organizations</Link></p>
     </AuthLayout>
   );
 }

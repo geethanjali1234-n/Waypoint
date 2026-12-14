@@ -47,7 +47,7 @@ describe('OrganizationRegistrationPage', () => {
     expect(authApi.completeOrganizationRegistration).toHaveBeenCalledWith({
       registrationId: 'registration-1', otp: '123456',
     });
-    expect(navigate).toHaveBeenCalledWith('/myhr/login', { replace: true });
+    expect(navigate).toHaveBeenCalledWith('/waypoint-admin/organizations', { replace: true });
   });
 
   it('validates required fields before calling the backend', async () => {

@@ -54,16 +54,16 @@ describe('AppRouter', () => {
     expect(await screen.findByText('404 - Page Not Found')).toBeInTheDocument();
   });
 
-  it('opens the Experience page first for the root path, with sign-in and organization signup', async () => {
+  it('opens the Experience page first for the root path, with sign-in and organization contact', async () => {
     navigateTo('/');
 
     render(<AppRouter />);
 
-    expect(await screen.findByText('ENTERPRISE WORKFORCE ORCHESTRATION & COMPLIANCE')).toBeInTheDocument();
-    const createLinks = screen.getAllByRole('link', { name: /Create Organization Account/ });
-    expect(createLinks.length).toBeGreaterThan(0);
-    createLinks.forEach((link) => expect(link).toHaveAttribute('href', '/register/organization'));
-    expect(screen.getAllByRole('link', { name: /Sign In/ }).every((link) => link.getAttribute('href') === '/login')).toBe(true);
+    expect(await screen.findByText('WORKFORCE & DOCUMENT TRACKING')).toBeInTheDocument();
+    const contactLinks = screen.getAllByRole('link', { name: /Contact Waypoint/ });
+    expect(contactLinks.length).toBeGreaterThan(0);
+    contactLinks.forEach((link) => expect(link).toHaveAttribute('href', '/register/organization'));
+    expect(screen.getAllByRole('link', { name: /Sign In/i }).every((link) => link.getAttribute('href') === '/login')).toBe(true);
   });
 
   it('renders the LoginPage for /login', async () => {
@@ -74,10 +74,12 @@ describe('AppRouter', () => {
     expect(await screen.findByText('Welcome back')).toBeInTheDocument();
   });
 
-  it('renders public organization registration without authentication', async () => {
+  it('shows contact instructions instead of public registration', async () => {
     navigateTo('/register/organization');
     render(<AppRouter />);
-    expect(await screen.findByRole('heading', { name: 'Create Organization Account' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'waypointmyhr@gmail.com' }))
+      .toHaveAttribute('href', 'mailto:waypointmyhr@gmail.com?subject=Organization%20account%20request');
+    expect(screen.queryByRole('button', { name: 'Send verification code' })).not.toBeInTheDocument();
   });
 
   it('renders the live LoginPage for /live-login', async () => {
@@ -308,7 +310,7 @@ describe('AppRouter', () => {
 
       render(<AppRouter />);
 
-      await screen.findByText('ENTERPRISE WORKFORCE ORCHESTRATION & COMPLIANCE');
+      await screen.findByText('WORKFORCE & DOCUMENT TRACKING');
       expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
       expect(screen.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms');
     });

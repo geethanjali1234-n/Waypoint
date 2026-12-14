@@ -36,6 +36,8 @@ describe('WaypointAdminOrganizationsPage', () => {
     const user = userEvent.setup();
 
     render(<MemoryRouter><WaypointAdminOrganizationsPage /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'Create organization account' }))
+      .toHaveAttribute('href', '/waypoint-admin/organizations/new');
     expect(screen.getByRole('status')).toHaveTextContent('Loading organizations');
     resolveList(listResponse([{
       id: 'org-1', organizationName: 'Acme Health', organizationCode: 'ACME',

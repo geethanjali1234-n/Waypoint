@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import waypointAdminApi from '../../api/waypointAdminApi';
 import DataTable from '../../components/global/DataTable';
 import StatusBadge from '../../components/global/StatusBadge';
@@ -69,7 +70,8 @@ export default function WaypointAdminOrganizationsPage() {
   return (
     <WaypointAdminShell>
       <section className="waypoint-admin-organizations">
-        <PageHeader eyebrow="Platform administration" title="Organizations" summary="View approved business information for companies using Waypoint." />
+        <PageHeader eyebrow="Platform administration" title="Organizations" summary="View approved business information for companies using Waypoint."
+          action={<Link className="wp-button wp-button--primary" to="/waypoint-admin/organizations/new">Create organization account</Link>} />
 
         <form className="waypoint-admin-organizations__search" role="search" onSubmit={submitSearch}>
           <label htmlFor="organization-search">Search organizations</label>

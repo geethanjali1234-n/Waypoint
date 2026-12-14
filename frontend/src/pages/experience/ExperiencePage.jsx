@@ -319,7 +319,7 @@ export default function ExperiencePage() {
             </button>
 
             <Link to="/register/organization" className="wp-exp-login-btn wp-exp-login-btn--outline">
-              Create Organization Account
+              Contact Waypoint
             </Link>
             <Link to="/login" className="wp-exp-login-btn wp-exp-portal-link">
               Sign in
@@ -332,7 +332,7 @@ export default function ExperiencePage() {
           <a href="#section-radar" onClick={() => setMobileMenuOpen(false)}>Workforce</a>
           <a href="#section-documents" onClick={() => setMobileMenuOpen(false)}>Documents</a>
           <a href="#section-architecture" onClick={() => setMobileMenuOpen(false)}>Architecture</a>
-          <Link to="/register/organization" onClick={() => setMobileMenuOpen(false)}>Create Organization Account</Link>
+          <Link to="/register/organization" onClick={() => setMobileMenuOpen(false)}>Contact Waypoint</Link>
           <Link to="/login" onClick={() => setMobileMenuOpen(false)}>Sign In</Link>
           <button type="button" onClick={toggleTheme}>{theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}</button>
         </div>
@@ -350,7 +350,7 @@ export default function ExperiencePage() {
           <p className="wp-exp-lead">Waypoint brings timesheets, approvals, and document requests into one clear route, so nothing gets lost between request and delivery.</p>
 
           <div className="wp-exp-hero-ctas">
-            <Link to="/register/organization" className="wp-exp-btn wp-exp-btn--primary">Create organization account</Link>
+            <Link to="/register/organization" className="wp-exp-btn wp-exp-btn--primary">Contact Waypoint</Link>
             <a href="#section-timesheets" className="wp-exp-btn wp-exp-btn--secondary">See how timesheets work <StrokeIcon name="arrow-right" size={18} /></a>
           </div>
           <div className="wp-home-workflow" aria-label="Example document workflow">
@@ -710,7 +710,7 @@ export default function ExperiencePage() {
               Access Waypoint Portal →
             </Link>
             <Link to="/register/organization" className="wp-exp-btn wp-exp-btn--secondary">
-              Create Organization Account
+              Contact Waypoint
             </Link>
           </div>
         </div>

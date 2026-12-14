@@ -27,7 +27,7 @@ export default function LoginPage() {
         <div className="wp-login-theme"><ThemeToggle id="login-theme-toggle" /></div>
         <PageHeader title="Welcome back" subtitle="Sign in to continue." />
         <LoginForm workspace="MY_HR" />
-        <p className="wp-login-register">New to Waypoint? <Link to="/register/organization">Create an organization</Link></p>
+        <p className="wp-login-register">New to Waypoint? <Link to="/register/organization">Contact Waypoint about an account</Link></p>
         <nav className="wp-login-destinations" aria-label="More from Waypoint">
           {[
             ['/download', 'download', 'Get Mobile App (APK & iOS)', 'login-download-mobile-link'],
@@ -54,7 +54,7 @@ function LoginStory() {
       <p className="wp-login-story__description">Timesheets, approvals, and document requests in one clear route, from the first request to the final delivery.</p>
     </div>
     <div className="wp-login-story__actions">
-      <Link to="/register/organization" id="login-create-organization-link">Create Organization Account <StrokeIcon name="arrow-right" size={18} /></Link>
+      <Link to="/register/organization" id="login-create-organization-link">Contact Waypoint <StrokeIcon name="arrow-right" size={18} /></Link>
       <Link to="/experience">See how Waypoint works <StrokeIcon name="arrow-right" size={18} /></Link>
     </div>
     <div className="wp-login-story__example" aria-label="Example document workflow">

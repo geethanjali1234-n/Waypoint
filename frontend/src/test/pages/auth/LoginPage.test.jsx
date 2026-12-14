@@ -31,7 +31,7 @@ describe('LoginPage', () => {
     expect(screen.getByLabelText(byLabel('Password'))).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Forgot password?' })).toBeInTheDocument();
     // Offered once in the secondary destination links below sign-in.
-    expect(screen.getByRole('link', { name: /Create Organization Account/ }))
+    expect(screen.getByRole('link', { name: /^Contact Waypoint$/ }))
       .toHaveAttribute('href', '/register/organization');
     expect(screen.queryByText('Job Seeker')).not.toBeInTheDocument();
     expect(screen.queryByText('MY HR')).not.toBeInTheDocument();

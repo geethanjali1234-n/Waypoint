@@ -37,7 +37,7 @@ describe('Waypoint Next-Gen Experience Page', () => {
     expect(screen.getByRole('heading', { name: /Track your people.*Deliver every document/i })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Launch portal/i })).not.toBeInTheDocument();
     const hero = document.querySelector('.wp-exp-hero');
-    expect(within(hero).getByRole('link', { name: /Create organization account/i })).toHaveAttribute('href', '/register/organization');
+    expect(within(hero).getByRole('link', { name: /Contact Waypoint/i })).toHaveAttribute('href', '/register/organization');
     expect(within(hero).getByRole('link', { name: /See how timesheets work/i })).toHaveAttribute('href', '#section-timesheets');
     expect(screen.getByLabelText('Example document workflow')).toBeInTheDocument();
 
@@ -119,7 +119,7 @@ describe('Waypoint Next-Gen Experience Page', () => {
 
     expect(menuButton).toHaveAttribute('aria-expanded', 'true');
     expect(menu).toHaveClass('is-open');
-    expect(within(menu).getByRole('link', { name: /Create Organization Account/i })).toBeInTheDocument();
+    expect(within(menu).getByRole('link', { name: /Contact Waypoint/i })).toBeInTheDocument();
     expect(within(menu).getByRole('link', { name: /^Sign In$/i })).toBeInTheDocument();
   });
 

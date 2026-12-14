@@ -6,7 +6,6 @@ import com.waypoint.security.AuthRateLimitingFilter;
 import com.waypoint.security.CurrentUserResolver;
 import com.waypoint.service.AccountEmailChangeService;
 import com.waypoint.service.AuthService;
-import com.waypoint.service.OrganizationRegistrationService;
 import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,7 +40,7 @@ class AuthControllerAccountEmailTest {
 
     @BeforeEach
     void setUp() {
-        AuthController controller = new AuthController(authService, mock(OrganizationRegistrationService.class), resolver, accountEmailChangeService);
+        AuthController controller = new AuthController(authService, resolver, accountEmailChangeService);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
         when(resolver.resolveUserId(any())).thenReturn("tardus-admin");
     }

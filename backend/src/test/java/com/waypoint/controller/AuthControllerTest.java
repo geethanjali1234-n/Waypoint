@@ -18,6 +18,8 @@ import com.waypoint.enums.UserRole;
 import com.waypoint.exception.BusinessException;
 import com.waypoint.exception.UnauthorizedException;
 import com.waypoint.security.CurrentUserResolver;
+import com.waypoint.security.WaypointAdminAuthenticatedUserService;
+import com.waypoint.security.WaypointAdminAuthenticatedUserService.AuthenticatedWaypointAdmin;
 import com.waypoint.security.JwtService;
 import com.waypoint.service.AccountEmailChangeService;
 import com.waypoint.service.AuthService;
@@ -42,7 +44,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@WebMvcTest(AuthController.class)
+@WebMvcTest({AuthController.class, WaypointAdminRegistrationController.class})
 class AuthControllerTest {
 
     @Autowired
@@ -136,13 +138,41 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.data.companyName").value("Waypoint Technologies"));
     }
 
+    @MockitoBean
+    private WaypointAdminAuthenticatedUserService admins;
+
+    private void authorizeRegistration() {
+        when(jwtService.extractUserId("token")).thenReturn("admin");
+        when(jwtService.extractRole("token")).thenReturn("WAYPOINT_ADMIN");
+        when(currentUserResolver.resolveUserId(any())).thenReturn("admin");
+        when(admins.require("admin")).thenReturn(new AuthenticatedWaypointAdmin("admin", "WPADMIN", "admin@example.com",
+                        com.waypoint.enums.UserRole.WAYPOINT_ADMIN, false));
+    }
+
     @Test
-    void publicOrganizationRegistrationStartsWithoutAuthenticationAndNeverReturnsOtp() throws Exception {
+    void registrationRequiresWaypointAdminAtEveryStep() throws Exception {
+        when(jwtService.extractUserId("other")).thenReturn("company");
+        when(jwtService.extractRole("other")).thenReturn("COMPANY_ADMIN");
+        for (String suffix : java.util.List.of("", "/resend/registration-1", "/verify")) {
+            String path = "/api/waypoint-admin/organization-registration" + suffix;
+            mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isUnauthorized());
+            mockMvc.perform(post(path).header("Authorization", "Bearer other")
+                            .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isForbidden());
+        }
+        org.mockito.Mockito.verifyNoInteractions(organizationRegistrationService);
+    }
+
+    @Test
+    void adminOrganizationRegistrationStartsAndNeverReturnsOtp() throws Exception {
+        authorizeRegistration();
         when(organizationRegistrationService.start(any())).thenReturn(
                 new OrganizationRegistrationStartResponse(
                         "registration-1", "admin@acme.example", LocalDateTime.now().plusMinutes(30)));
 
-        mockMvc.perform(post("/api/auth/organization-registration")
+        mockMvc.perform(post("/api/waypoint-admin/organization-registration")
+                        .header("Authorization", "Bearer token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"organizationName":"Acme Health","organizationEmail":"contact@acme.example",
@@ -161,11 +191,13 @@ class AuthControllerTest {
 
     @Test
     void organizationRegistrationBindsTheFullProfileIncludingEVerifyNumber() throws Exception {
+        authorizeRegistration();
         when(organizationRegistrationService.start(any())).thenReturn(
                 new OrganizationRegistrationStartResponse(
                         "registration-1", "admin@acme.example", LocalDateTime.now().plusMinutes(30)));
 
-        mockMvc.perform(post("/api/auth/organization-registration")
+        mockMvc.perform(post("/api/waypoint-admin/organization-registration")
+                        .header("Authorization", "Bearer token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"organizationName":"Acme Health","organizationEmail":"contact@acme.example",
@@ -187,6 +219,7 @@ class AuthControllerTest {
 
     @Test
     void organizationRegistrationAcceptsMultipartWithAnOptionalLogo() throws Exception {
+        authorizeRegistration();
         when(organizationRegistrationService.start(any(), any())).thenReturn(
                 new OrganizationRegistrationStartResponse(
                         "registration-1", "admin@acme.example", LocalDateTime.now().plusMinutes(30)));
@@ -201,7 +234,7 @@ class AuthControllerTest {
                 "logo", "logo.png", "image/png", new byte[]{(byte) 0x89, 'P', 'N', 'G'});
 
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
-                        .multipart("/api/auth/organization-registration").file(request).file(logo))
+                        .multipart("/api/waypoint-admin/organization-registration").file(request).file(logo).header("Authorization", "Bearer token"))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.data.registrationId").value("registration-1"));
 
@@ -213,7 +246,9 @@ class AuthControllerTest {
 
     @Test
     void organizationRegistrationRequiresTheSettingsProfileFields() throws Exception {
-        mockMvc.perform(post("/api/auth/organization-registration")
+        authorizeRegistration();
+        mockMvc.perform(post("/api/waypoint-admin/organization-registration")
+                        .header("Authorization", "Bearer token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"organizationName":"Acme Health","organizationEmail":"contact@acme.example",
@@ -234,10 +269,12 @@ class AuthControllerTest {
 
     @Test
     void verifiedOrganizationRegistrationReturnsCreatedWithoutAuthenticationToken() throws Exception {
+        authorizeRegistration();
         when(organizationRegistrationService.complete(any())).thenReturn(
                 new OrganizationRegistrationResponse("org-1", "ACME-123456", "ACMEADMIN"));
 
-        mockMvc.perform(post("/api/auth/organization-registration/verify")
+        mockMvc.perform(post("/api/waypoint-admin/organization-registration/verify")
+                        .header("Authorization", "Bearer token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"registrationId\":\"registration-1\",\"otp\":\"123456\"}"))
                 .andExpect(status().isCreated())

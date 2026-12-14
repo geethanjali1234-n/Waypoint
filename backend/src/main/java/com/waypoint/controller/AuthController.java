@@ -12,10 +12,6 @@ import com.waypoint.dto.auth.EmployerRegistrationResponse;
 import com.waypoint.dto.auth.ForgotPasswordRequest;
 import com.waypoint.dto.auth.LoginRequest;
 import com.waypoint.dto.auth.LoginResponse;
-import com.waypoint.dto.auth.OrganizationRegistrationRequest;
-import com.waypoint.dto.auth.OrganizationRegistrationResponse;
-import com.waypoint.dto.auth.OrganizationRegistrationStartResponse;
-import com.waypoint.dto.auth.OrganizationRegistrationVerificationRequest;
 import com.waypoint.dto.auth.ResetPasswordRequest;
 import com.waypoint.dto.auth.VerifyOtpRequest;
 import com.waypoint.dto.auth.VerifyOtpResponse;
@@ -23,20 +19,16 @@ import com.waypoint.dto.auth.VerifyResetOtpRequest;
 import com.waypoint.security.CurrentUserResolver;
 import com.waypoint.service.AccountEmailChangeService;
 import com.waypoint.service.AuthService;
-import com.waypoint.service.OrganizationRegistrationService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -44,7 +36,6 @@ import org.springframework.web.multipart.MultipartFile;
 public class AuthController {
 
     private final AuthService authService;
-    private final OrganizationRegistrationService organizationRegistrationService;
     private final CurrentUserResolver currentUserResolver;
     private final AccountEmailChangeService accountEmailChangeService;
 
@@ -66,39 +57,6 @@ public class AuthController {
 
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(new ApiResponse<>(true, "Job Seeker registered successfully", response));
-    }
-
-    @PostMapping(value = "/organization-registration", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<OrganizationRegistrationStartResponse>> startOrganizationRegistration(
-            @Valid @RequestBody OrganizationRegistrationRequest request) {
-        var response = organizationRegistrationService.start(request);
-        return ResponseEntity.status(HttpStatus.ACCEPTED)
-                .body(new ApiResponse<>(true, "Verification code sent", response));
-    }
-
-    /** Same registration with an optional organization logo ("request" JSON part + "logo" file). */
-    @PostMapping(value = "/organization-registration", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<ApiResponse<OrganizationRegistrationStartResponse>> startOrganizationRegistrationWithLogo(
-            @Valid @RequestPart("request") OrganizationRegistrationRequest request,
-            @RequestPart(value = "logo", required = false) MultipartFile logo) {
-        var response = organizationRegistrationService.start(request, logo);
-        return ResponseEntity.status(HttpStatus.ACCEPTED)
-                .body(new ApiResponse<>(true, "Verification code sent", response));
-    }
-
-    @PostMapping("/organization-registration/resend/{registrationId}")
-    public ResponseEntity<ApiResponse<OrganizationRegistrationStartResponse>> resendOrganizationRegistrationOtp(
-            @org.springframework.web.bind.annotation.PathVariable String registrationId) {
-        var response = organizationRegistrationService.resend(registrationId);
-        return ResponseEntity.ok(new ApiResponse<>(true, "Verification code sent", response));
-    }
-
-    @PostMapping("/organization-registration/verify")
-    public ResponseEntity<ApiResponse<OrganizationRegistrationResponse>> completeOrganizationRegistration(
-            @Valid @RequestBody OrganizationRegistrationVerificationRequest request) {
-        var response = organizationRegistrationService.complete(request);
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(new ApiResponse<>(true, "Organization account created", response));
     }
 
     @PostMapping("/verify-otp")

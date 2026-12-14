@@ -6,16 +6,16 @@ const authApi = {
     verifyOtp: (payload) => apiClient.post("/auth/verify-otp", payload),
     // With a logo the backend takes multipart: the JSON "request" part plus the "logo" file.
     startOrganizationRegistration: (payload, logo) => {
-        if (!logo) return apiClient.post("/auth/organization-registration", payload);
+        if (!logo) return apiClient.post("/waypoint-admin/organization-registration", payload);
         const body = new FormData();
         body.append("request", new Blob([JSON.stringify(payload)], { type: "application/json" }));
         body.append("logo", logo);
-        return apiClient.post("/auth/organization-registration", body);
+        return apiClient.post("/waypoint-admin/organization-registration", body);
     },
     resendOrganizationRegistrationOtp: (registrationId) =>
-        apiClient.post(`/auth/organization-registration/resend/${encodeURIComponent(registrationId)}`),
+        apiClient.post(`/waypoint-admin/organization-registration/resend/${encodeURIComponent(registrationId)}`),
     completeOrganizationRegistration: (payload) =>
-        apiClient.post("/auth/organization-registration/verify", payload),
+        apiClient.post("/waypoint-admin/organization-registration/verify", payload),
     login: (payload) => apiClient.post("/auth/login", payload),
     changePassword: (payload) => apiClient.patch("/auth/change-password", payload),
     requestEmailChange: (payload) => apiClient.post("/auth/change-email/request", payload),

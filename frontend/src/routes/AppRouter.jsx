@@ -62,6 +62,7 @@ import RoleProtectedRoute from "./RoleProtectedRoute";
 import WaypointAdminProtectedRoute from "./WaypointAdminProtectedRoute";
 import WaypointAdminDashboardPage from "../pages/waypointAdmin/WaypointAdminDashboardPage";
 import WaypointAdminOrganizationsPage from "../pages/waypointAdmin/WaypointAdminOrganizationsPage";
+import OrganizationContactPage from "../pages/auth/OrganizationContactPage";
 import OrganizationRegistrationPage from "../pages/auth/OrganizationRegistrationPage";
 
 function LegacyLoginRedirect() {
@@ -132,7 +133,15 @@ const router = createBrowserRouter([
   },
   {
     path: "/register/organization",
-    element: <OrganizationRegistrationPage />,
+    element: <OrganizationContactPage />,
+  },
+  {
+    path: "/waypoint-admin/organizations/new",
+    element: (
+      <WaypointAdminProtectedRoute>
+        <OrganizationRegistrationPage />
+      </WaypointAdminProtectedRoute>
+    ),
   },
   {
     path: "/register/job-seeker",
