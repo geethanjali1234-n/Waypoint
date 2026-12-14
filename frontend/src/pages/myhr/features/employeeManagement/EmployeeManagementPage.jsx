@@ -687,7 +687,6 @@ export default function EmployeeManagementPage({ role }) {
             <section>
               <h3>Profile Summary</h3>
               <dl>{[
-                ['Work Email', detail.workEmail],
                 ['Personal Email', detail.personalEmail],
                 ['Phone Number', detail.phoneNumber],
                 ['Employment Type', detail.employmentType],
