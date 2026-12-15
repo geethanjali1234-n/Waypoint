@@ -1,3 +1,4 @@
+import { CST, toDate } from '../../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { PageHeader, Card, Loader, EmptyState, ValidationMessage, Button, Chip } from '../../components';
@@ -9,11 +10,11 @@ import './JobDetailPage.css';
 function formatDate(value) {
   if (!value) return null;
 
-  const date = new Date(value);
+  const date = toDate(value);
 
   if (Number.isNaN(date.getTime())) return null;
 
-  return date.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  return date.toLocaleDateString('en-US', { timeZone: CST, year: 'numeric', month: 'long', day: 'numeric' });
 }
 
 export default function JobDetailPage() {

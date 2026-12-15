@@ -68,6 +68,66 @@ public class MyHrAccountService {
                 actor, request.getProfile(), UserRole.EMPLOYEE, request.getReportingManagerUserId());
     }
 
+    static boolean canResend(MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor, User user, EmployeeProfile profile) {
+        return profile != null && actor.organizationId().equals(user.getOrganizationId())
+                && actor.organizationId().equals(profile.getOrganizationId())
+                && user.getAccountStatus() == AccountStatus.ACTIVE && Boolean.TRUE.equals(user.getMustChangePassword())
+                && (user.getRole() == UserRole.EMPLOYEE || user.getRole() == UserRole.HR)
+                && (actor.role() == UserRole.COMPANY_ADMIN || (actor.role() == UserRole.HR
+                    && user.getRole() == UserRole.EMPLOYEE && actor.userId().equals(profile.getCreatedByUserId())));
+    }
+
+    public CreatedAccountResult resendWelcome(String actorId, String userId, String previousEmail, String newEmail) {
+        var actor = authenticatedUserService.require(actorId, Set.of(UserRole.COMPANY_ADMIN, UserRole.HR), false);
+        User user = userRepository.findById(userId)
+                .filter(u -> actor.organizationId().equals(u.getOrganizationId()))
+                .orElseThrow(() -> new BusinessException("Account not found"));
+        EmployeeProfile profile = employeeProfileRepository.findByUserId(userId).orElse(null);
+        if (!canResend(actor, user, profile)) {
+            throw new BusinessException("This account is not eligible for a new welcome email.");
+        }
+        if (!user.getEmail().equals(previousEmail)) {
+            throw new BusinessException("The account email changed. Reopen the employee record and try again.");
+        }
+        String email = newEmail.trim().toLowerCase(Locale.ROOT);
+        if (!email.equals(previousEmail) && userRepository.existsByEmail(email)) {
+            throw new BusinessException("Email already registered");
+        }
+        Organization org = organizationRepository.findById(actor.organizationId())
+                .orElseThrow(() -> new BusinessException("Organization not found"));
+        String password = temporaryPasswordGenerator.generate();
+        LocalDateTime now = LocalDateTime.now();
+        String version = java.util.UUID.randomUUID().toString();
+        // A stale dialog must never replace a password after first-login setup.
+        try {
+            if (userRepository.replaceWelcomeCredentials(userId, actor.organizationId(), user.getRole(),
+                    previousEmail, user.getPasswordHash(), email, passwordEncoder.encode(password), version, now) != 1) {
+                throw new BusinessException("Account changed. Reopen the employee record and try again.");
+            }
+        } catch (org.springframework.dao.DuplicateKeyException conflict) {
+            throw new BusinessException("Email already registered");
+        }
+        auditService.record(actor, AuditActionType.ACCOUNT_UPDATED, "USER", userId, profile.getName(),
+                email.equals(previousEmail) ? "Replaced temporary sign-in details" : "Corrected welcome email and replaced temporary sign-in details",
+                null, null);
+
+        // The account is authoritative. A retry also repairs an interrupted profile update.
+        if (!email.equals(profile.getPersonalEmail())) {
+            try {
+                if (employeeProfileRepository.correctPersonalEmail(userId, actor.organizationId(),
+                        profile.getPersonalEmail(), email, now) != 1) {
+                    throw new BusinessException("Profile changed. Reopen the employee record and retry sending.");
+                }
+            } catch (org.springframework.dao.DataAccessException failure) {
+                throw new BusinessException("Account email saved. Reopen the employee record and retry to sync the profile and send.");
+            }
+        }
+        boolean delivered = credentialDelivery.deliver(email, user.getRole(), org.getOrganizationName(),
+                user.getLoginId(), password, actor.organizationId());
+        return new CreatedAccountResult(userId, profile.getId(), user.getLoginId(), profile.getEmployeeId(),
+                email, user.getRole(), actor.organizationId(), true, delivered);
+    }
+
     public List<ReportingManagerOption> getEligibleReportingManagers(String actorUserId) {
         MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor = authenticatedUserService.require(
                 actorUserId, Set.of(UserRole.COMPANY_ADMIN, UserRole.HR), false);

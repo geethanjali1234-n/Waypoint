@@ -1,3 +1,4 @@
+import { CST, toDate } from '../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button, EmptyState, Loader, DataTable, StatusBadge } from '../components';
@@ -13,11 +14,11 @@ function formatEnum(value) {
 function formatDate(value) {
   if (!value) return 'Not available';
 
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('en-US', { timeZone: CST,
     month: 'short',
     day: 'numeric',
     year: 'numeric',
-  }).format(new Date(value));
+  }).format(toDate(value));
 }
 
 function getErrorMessage(error, fallback) {

@@ -296,6 +296,19 @@ describe('EmployeeManagementPage list and detail (non account-creation flows)', 
     expect(myHrEmployeeApi.list).toHaveBeenCalledTimes(2);
   });
 
+  it('offers a resend from employee details for a pending welcome email', async () => {
+    const user = userEvent.setup();
+    const detail = detailFor('emp-1', { pendingWelcomeEmail: 'john@home.test' });
+    myHrEmployeeApi.get.mockResolvedValue({ data: { data: detail } });
+    myHrAccountApi.resendWelcome.mockResolvedValue({ data: { data: { email: detail.personalEmail, emailDelivered: true } } });
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'John Doe' }));
+    await user.click(await screen.findByRole('button', { name: /Edit email & resend/ }));
+    await user.click(screen.getByRole('button', { name: 'Resend email' }));
+    expect(myHrAccountApi.resendWelcome).toHaveBeenCalledWith('emp-1', detail.personalEmail, detail.personalEmail);
+    expect(await screen.findByText(/New sign-in details were emailed/)).toBeInTheDocument();
+  });
+
   it('constrains the reporting-manager effective date to the day after the employee starts', async () => {
     myHrEmployeeApi.get.mockResolvedValue({ data: { data: detailFor('emp-1', { startDate: '2099-01-01' }) } });
     myHrEmployeeApi.reportingManagers.mockResolvedValue({ data: { data: [

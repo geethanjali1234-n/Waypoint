@@ -75,7 +75,7 @@ waypoint:
       employee-reminder-days: ${PAYROLL_READINESS_EMPLOYEE_REMINDER_DAYS:5,7,9,10}
       management-summary-days: ${PAYROLL_READINESS_MANAGEMENT_SUMMARY_DAYS:7,9,10}
       batch-size: ${PAYROLL_READINESS_BATCH_SIZE:250}
-      zone-id: ${PAYROLL_READINESS_ZONE_ID:America/Chicago}
+      zone-id: ${PAYROLL_READINESS_ZONE_ID:Etc/GMT+6}
       scheduler-cron: ${PAYROLL_READINESS_SCHEDULER_CRON:0 15 2 * * *}
       standard-workday-hours: ${PAYROLL_READINESS_STANDARD_WORKDAY_HOURS:8}
       require-weekend-coverage: ${PAYROLL_READINESS_REQUIRE_WEEKEND_COVERAGE:false}
@@ -164,7 +164,7 @@ waypoint:
     document-request-reminders:
       # Off by default. Turn on explicitly with DOCUMENT_REQUEST_REMINDERS_ENABLED=true.
       enabled: ${DOCUMENT_REQUEST_REMINDERS_ENABLED:false}
-      zone-id: ${DOCUMENT_REQUEST_REMINDERS_ZONE_ID:America/Chicago}
+      zone-id: ${DOCUMENT_REQUEST_REMINDERS_ZONE_ID:Etc/GMT+6}
       # Daily run time (Spring cron, in zone-id). Default 8:00 AM.
       scheduler-cron: ${DOCUMENT_REQUEST_REMINDERS_SCHEDULER_CRON:0 0 8 * * *}
     timesheet-document-ai:

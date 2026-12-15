@@ -63,8 +63,8 @@ class DocumentRequestReminderServiceTest {
     private final EmployeeProfileRepository profiles = mock(EmployeeProfileRepository.class);
     private final NotificationOrchestrator orchestrator = mock(NotificationOrchestrator.class);
     private final MongoTemplate mongo = mock(MongoTemplate.class);
-    private final Clock clock = Clock.fixed(ZonedDateTime.of(2026, 10, 21, 2, 0, 0, 0, ZoneId.of("America/Chicago")).toInstant(),
-            ZoneId.of("America/Chicago"));
+    private final Clock clock = Clock.fixed(ZonedDateTime.of(2026, 10, 21, 2, 0, 0, 0, ZoneId.of("Etc/GMT+6")).toInstant(),
+            ZoneId.of("Etc/GMT+6"));
 
     /** Requests "stored in MongoDB", answered by the mocked find/findById. */
     private final Map<String, DocumentRequest> stored = new HashMap<>();
@@ -112,8 +112,8 @@ class DocumentRequestReminderServiceTest {
     }
 
     @Test
-    void dailyRunDelegatesWithTheChicagoDate() {
-        // 03:00 UTC on Oct 21 is still Oct 20 in Chicago.
+    void dailyRunDelegatesWithTheCSTDate() {
+        // 03:00 UTC on Oct 21 is still Oct 20 in CST.
         Clock utcClock = Clock.fixed(java.time.Instant.parse("2026-10-21T03:00:00Z"), ZoneId.of("UTC"));
         var dailyService = spy(new DocumentRequestReminderService(properties, reminders, users, profiles, orchestrator, mongo, utcClock));
 
@@ -129,7 +129,7 @@ class DocumentRequestReminderServiceTest {
         Scheduled scheduled = DocumentRequestReminderService.class.getMethod("runDaily").getAnnotation(Scheduled.class);
 
         assertThat(scheduled.cron()).isEqualTo("${waypoint.myhr.document-request-reminders.scheduler-cron:0 0 8 * * *}");
-        assertThat(scheduled.zone()).isEqualTo("${waypoint.myhr.document-request-reminders.zone-id:America/Chicago}");
+        assertThat(scheduled.zone()).isEqualTo("${waypoint.myhr.document-request-reminders.zone-id:Etc/GMT+6}");
         assertThat(scheduled.fixedRate()).isNegative();
         assertThat(scheduled.fixedDelay()).isNegative();
         assertThat(scheduled.initialDelay()).isNegative();
@@ -137,9 +137,9 @@ class DocumentRequestReminderServiceTest {
         assertThat(CommandLineRunner.class.isAssignableFrom(DocumentRequestReminderService.class)).isFalse();
         assertThat(DocumentRequestReminderService.class.getDeclaredMethods())
                 .noneMatch(method -> method.isAnnotationPresent(EventListener.class));
-        // The default fires once a day at 8:00 AM Chicago time.
-        assertThat(CronExpression.parse("0 0 8 * * *").next(ZonedDateTime.of(2026, 10, 21, 8, 0, 0, 0, ZoneId.of("America/Chicago"))))
-                .isEqualTo(ZonedDateTime.of(2026, 10, 22, 8, 0, 0, 0, ZoneId.of("America/Chicago")));
+        // The default fires once a day at 8:00 AM CST time.
+        assertThat(CronExpression.parse("0 0 8 * * *").next(ZonedDateTime.of(2026, 10, 21, 8, 0, 0, 0, ZoneId.of("Etc/GMT+6"))))
+                .isEqualTo(ZonedDateTime.of(2026, 10, 22, 8, 0, 0, 0, ZoneId.of("Etc/GMT+6")));
     }
 
     @Test

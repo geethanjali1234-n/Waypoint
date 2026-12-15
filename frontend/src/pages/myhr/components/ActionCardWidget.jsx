@@ -33,8 +33,8 @@ export function ActionCardWidget({ type, variant = 'v1', size = 'default' }) {
 
   if (type === 'timesheets') {
     const seconds = time.getSeconds();
-    const minutes = time.getMinutes();
-    const hours = time.getHours() % 12;
+    const minutes = time.getUTCMinutes();
+    const hours = ((time.getUTCHours() - 6 + 24) % 24) % 12;
 
     const secondDeg = seconds * 6;
     const minuteDeg = minutes * 6 + seconds * 0.1;

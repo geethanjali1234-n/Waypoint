@@ -22,6 +22,16 @@ public interface UserRepository extends MongoRepository<User, String> {
     @Update("{ '$set': { 'loginId': ?3, 'updatedAt': ?4 } }")
     long updateAdminLoginId(String userId, String organizationId, String previous, String loginId, LocalDateTime updatedAt);
 
+    @Query("{ '_id': ?0, 'organizationId': ?1, 'role': ?2, 'accountStatus': 'ACTIVE', "
+            + "'mustChangePassword': true, 'email': ?3, 'passwordHash': ?4 }")
+    @Update("{ '$set': { 'email': ?5, 'passwordHash': ?6, 'welcomeVersion': ?7, 'updatedAt': ?8 } }")
+    long replaceWelcomeCredentials(String id, String organizationId, UserRole role, String previousEmail,
+            String previousHash, String email, String hash, String version, LocalDateTime now);
+
+    @Query("{ '_id': ?0, 'passwordHash': ?1, 'mustChangePassword': true, 'accountStatus': 'ACTIVE' }")
+    @Update("{ '$set': { 'passwordHash': ?2, 'mustChangePassword': ?3, 'updatedAt': ?4 } }")
+    long changePendingPassword(String id, String oldHash, String newHash, boolean stillPending, LocalDateTime now);
+
     boolean existsByEmail(String email);
 
     boolean existsByLoginId(String loginId);

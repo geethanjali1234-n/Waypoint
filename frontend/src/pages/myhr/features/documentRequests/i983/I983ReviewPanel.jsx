@@ -1,3 +1,4 @@
+import { CST, toDate } from '../../../../../utils/dateFormat';
 import { RouteLine } from '../../../../../components';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -12,7 +13,7 @@ import './i983.css';
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 const isPdf = (file) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-const dateTime = (value) => (value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—');
+const dateTime = (value) => (value ? toDate(value).toLocaleString('en-US', { timeZone: CST, dateStyle: 'medium', timeStyle: 'short' }) : '—');
 const errorMessage = (failure, fallback) => failure?.response?.data?.message || fallback;
 const statusLabel = (status) => I983_STATUS_LABELS[status] || status;
 

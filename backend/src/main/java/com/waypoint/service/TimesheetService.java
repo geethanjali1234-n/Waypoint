@@ -68,6 +68,7 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class TimesheetService {
+    private static final java.time.format.DateTimeFormatter PERIOD_DATE = java.time.format.DateTimeFormatter.ofPattern("MM-dd-yyyy");
 
     private static final Set<UserRole> MY_HR_ROLES =
             Set.of(UserRole.COMPANY_ADMIN, UserRole.HR, UserRole.EMPLOYEE);
@@ -1023,7 +1024,7 @@ public class TimesheetService {
                 .entityId(timesheet.getId())
                 .module("MY_HR")
                 .eventCategory("TIMESHEETS")
-                .entityDisplayName(timesheet.getPeriodStartDate() + " to " + timesheet.getPeriodEndDate())
+                .entityDisplayName(timesheet.getPeriodStartDate().format(PERIOD_DATE) + " to " + timesheet.getPeriodEndDate().format(PERIOD_DATE))
                 .previousValue(previousValue.isEmpty() ? null : previousValue)
                 .updatedValue(updatedValue)
                 .description(description)
@@ -1053,7 +1054,7 @@ public class TimesheetService {
                 .entityId(timesheet.getId())
                 .module("MY_HR")
                 .eventCategory("TIMESHEETS")
-                .entityDisplayName(timesheet.getPeriodStartDate() + " to " + timesheet.getPeriodEndDate())
+                .entityDisplayName(timesheet.getPeriodStartDate().format(PERIOD_DATE) + " to " + timesheet.getPeriodEndDate().format(PERIOD_DATE))
                 .description("Timesheet " + newStatus + (comment != null && !comment.isBlank() ? " with note: " + comment.trim() : ""))
                 .outcome("SUCCESS")
                 .source("MY_HR_TIMESHEETS")
@@ -1070,7 +1071,7 @@ public class TimesheetService {
             String reportingManagerUserId,
             boolean isResubmission) {
 
-        String periodLabel = timesheet.getPeriodStartDate() + " to " + timesheet.getPeriodEndDate();
+        String periodLabel = timesheet.getPeriodStartDate().format(PERIOD_DATE) + " to " + timesheet.getPeriodEndDate().format(PERIOD_DATE);
         String actorLabel = actorLabel(actor);
 
         if (StringUtils.hasText(reportingManagerUserId)) {
@@ -1137,7 +1138,7 @@ public class TimesheetService {
             TimesheetStatus status,
             String comment) {
 
-        String periodLabel = timesheet.getPeriodStartDate() + " to " + timesheet.getPeriodEndDate();
+        String periodLabel = timesheet.getPeriodStartDate().format(PERIOD_DATE) + " to " + timesheet.getPeriodEndDate().format(PERIOD_DATE);
         String actorLabel = actorLabel(actor);
         if (status == TimesheetStatus.APPROVED) {
             notifyQuietly("employee", () -> inAppNotificationService.createNotification(

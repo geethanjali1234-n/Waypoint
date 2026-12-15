@@ -104,7 +104,9 @@ class MyHrAuthServiceTest {
         when(passwordEncoder.matches("Temporary9!", "bcrypt-hash")).thenReturn(true);
         when(passwordEncoder.matches("Permanent9!", "bcrypt-hash")).thenReturn(false);
         when(passwordEncoder.encode("Permanent9!")).thenReturn("new-bcrypt-hash");
-        when(userRepository.save(any(User.class))).thenAnswer(i -> i.getArgument(0));
+        when(userRepository.changePendingPassword(org.mockito.ArgumentMatchers.eq("user-1"),
+                org.mockito.ArgumentMatchers.eq("bcrypt-hash"), org.mockito.ArgumentMatchers.eq("new-bcrypt-hash"),
+                org.mockito.ArgumentMatchers.eq(false), any())).thenReturn(1L);
 
         ChangePasswordRequest request = new ChangePasswordRequest();
         request.setCurrentPassword("Temporary9!");

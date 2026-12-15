@@ -1,3 +1,4 @@
+import { CST, toDate } from '../../utils/dateFormat';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -41,11 +42,11 @@ function formatSalaryValue(value) {
 function formatShortDate(value) {
   if (!value) return null;
 
-  const date = new Date(value);
+  const date = toDate(value);
 
   if (Number.isNaN(date.getTime())) return null;
 
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return date.toLocaleDateString('en-US', { timeZone: CST, month: 'short', day: 'numeric' });
 }
 
 export default function CareersPage() {

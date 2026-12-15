@@ -1,3 +1,4 @@
+import { CST, toDate, businessCalendarDate } from '../../../../utils/dateFormat';
 import { getMyHrSession } from '../../../../auth/myHrSession';
 import { useSearchParams } from 'react-router-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -51,7 +52,7 @@ const STATUS_STATES = {
 };
 
 function currentPayrollMonth() {
-  const now = new Date();
+  const now = businessCalendarDate();
   return { year: now.getFullYear(), month: now.getMonth() + 1 };
 }
 
@@ -60,7 +61,7 @@ function currentPayrollMonth() {
 // range). Generous on both sides since this report is meant for long-term,
 // ongoing use - not just the last few years.
 function yearsAroundCurrent() {
-  const year = new Date().getFullYear();
+  const year = businessCalendarDate().getFullYear();
   return Array.from({ length: 36 }, (_, index) => year - 20 + index);
 }
 
@@ -97,9 +98,9 @@ function payrollMonthParam(year, month) {
 
 function formatDateTime(value) {
   if (!value) return '';
-  const date = new Date(value);
+  const date = toDate(value);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return date.toLocaleString('en-US', { timeZone: CST, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 function submissionStatus(row) {

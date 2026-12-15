@@ -1,3 +1,4 @@
+import { CST, toDate } from '../../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
@@ -31,7 +32,7 @@ const EVENT_TYPE_LABEL = {
 
 function formatDateTime(value) {
   if (!value) return '—';
-  return new Date(value).toLocaleString('en-US', {
+  return toDate(value).toLocaleString('en-US', { timeZone: CST,
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -42,9 +43,9 @@ function formatDateTime(value) {
 
 function formatDate(value) {
   if (!value) return null;
-  const date = new Date(value);
+  const date = toDate(value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return date.toLocaleDateString('en-US', { timeZone: CST, month: 'short', day: 'numeric' });
 }
 
 function CapacityMeter({ registrationCount, capacity }) {
@@ -207,7 +208,7 @@ export default function EventRegisterPage() {
   };
 
   const isFull = event?.capacity != null && event.registrationCount >= event.capacity && !isRegistered;
-  const isPastDeadline = event?.registrationDeadline && new Date(event.registrationDeadline) < new Date();
+  const isPastDeadline = event?.registrationDeadline && toDate(event.registrationDeadline) < new Date();
 
   const submitLabel = isRegistered
     ? 'Registered'

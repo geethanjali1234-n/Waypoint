@@ -20,6 +20,6 @@ public record DocumentRequestResponse(
         LocalDateTime requestedAt, LocalDateTime fulfilledAt, LocalDateTime rejectedAt,
         // Signed I-983 workflow: set once the employee has uploaded their I-983 (see I983WorkflowService).
         String originalDocumentId,
-        // Computed, never stored: an open request past its due date in America/Chicago (see DocumentRequestReminderRules).
+        // Computed, never stored: an open request past its due date in Etc/GMT+6 (see DocumentRequestReminderRules).
         boolean overdue) {
 }

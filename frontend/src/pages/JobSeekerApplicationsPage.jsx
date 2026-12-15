@@ -1,3 +1,4 @@
+import { CST, toDate } from '../utils/dateFormat';
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PageHeader, Card, Loader, EmptyState, ValidationMessage, StatusBadge } from "../components";
@@ -21,9 +22,9 @@ function formatStatus(status) {
 
 function formatAppliedDate(value) {
   if (!value) return null;
-  const date = new Date(value);
+  const date = toDate(value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  return date.toLocaleDateString('en-US', { timeZone: CST, year: "numeric", month: "short", day: "numeric" });
 }
 
 export default function JobSeekerApplicationsPage() {

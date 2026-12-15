@@ -56,7 +56,7 @@ export default function TimesheetSimulator() {
   const handleSimulateApproval = () => {
     audioEngine.playSuccess();
     setIsApproved(true);
-    setApprovalStampTime(new Date().toLocaleTimeString());
+    setApprovalStampTime(new Date().toLocaleTimeString('en-US', { timeZone: 'Etc/GMT+6' }));
   };
 
   const handleDismissApproval = () => {

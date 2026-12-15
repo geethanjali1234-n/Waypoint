@@ -1,3 +1,4 @@
+import { CST, toDate } from '../../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -26,11 +27,11 @@ import './JobApplyPage.css';
 function formatDate(value) {
   if (!value) return null;
 
-  const date = new Date(value);
+  const date = toDate(value);
 
   if (Number.isNaN(date.getTime())) return null;
 
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return date.toLocaleDateString('en-US', { timeZone: CST, month: 'short', day: 'numeric' });
 }
 
 export default function JobApplyPage() {
@@ -143,7 +144,7 @@ export default function JobApplyPage() {
 
   const resumeHelperText =
     profile?.resumeUploadedAt && profile?.resumeSizeBytes != null
-      ? `From your profile · Uploaded ${new Date(profile.resumeUploadedAt).toLocaleDateString()} · ${Math.round(profile.resumeSizeBytes / 1024)} KB`
+      ? `From your profile · Uploaded ${toDate(profile.resumeUploadedAt).toLocaleDateString('en-US', { timeZone: CST, })} · ${Math.round(profile.resumeSizeBytes / 1024)} KB`
       : 'From your profile';
 
   const matchedSkills = job?.requiredSkills?.length

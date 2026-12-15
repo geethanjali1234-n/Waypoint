@@ -1,3 +1,4 @@
+import { MonthFirstInput } from './MonthFirstInput';
 import { useEffect, useRef } from 'react';
 import FormLabel from './FormLabel';
 import ValidationMessage from './ValidationMessage';
@@ -44,6 +45,7 @@ export default function TextInput({
   hint,
   className = '',
 }) {
+  const Control = type === 'date' ? MonthFirstInput : 'input';
   const classes = ['wp-field', className].filter(Boolean).join(' ');
   const controlClasses = ['wp-field__control', error ? 'wp-field__control--error' : '']
     .filter(Boolean)
@@ -105,7 +107,7 @@ export default function TextInput({
           {label}
         </FormLabel>
       )}
-      <input
+      <Control
         ref={inputRef}
         id={name}
         name={name}

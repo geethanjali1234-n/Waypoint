@@ -1,3 +1,4 @@
+import { MonthFirstInput } from './MonthFirstInput';
 import FormLabel from './FormLabel';
 import ValidationMessage from './ValidationMessage';
 import './fieldShared.css';
@@ -44,13 +45,12 @@ export default function DatePicker({
           {label}
         </FormLabel>
       )}
-      <input
+      <MonthFirstInput
         id={name}
         name={name}
         type="date"
         value={value}
         onChange={onChange}
-        onClick={(event) => event.currentTarget.showPicker?.()}
         required={required}
         min={min}
         max={max}

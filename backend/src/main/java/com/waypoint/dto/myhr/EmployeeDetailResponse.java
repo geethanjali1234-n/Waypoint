@@ -28,5 +28,6 @@ public record EmployeeDetailResponse(
         LocalDateTime createdAt,
         ReportingManagerRef reportingManager,
         List<ReportingAssignmentHistoryItem> reportingHistory,
-        List<EmployeeDirectReportItem> directReports) {
+        List<EmployeeDirectReportItem> directReports,
+        String pendingWelcomeEmail) {
 }

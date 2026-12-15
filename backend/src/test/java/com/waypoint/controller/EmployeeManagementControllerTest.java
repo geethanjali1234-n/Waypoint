@@ -63,7 +63,7 @@ class EmployeeManagementControllerTest {
                         "emp-1", "TD003", "John Doe", "John", "Doe", "EMPLOYEE",
                         "john@work.test", "john@home.test", "555-0100", "Software Engineer",
                         EmploymentType.FULL_TIME, null, "1 Main St", "Austin", "Texas", "78701",
-                        AccountStatus.INACTIVE, null, null, List.of(), List.of()));
+                        AccountStatus.INACTIVE, null, null, List.of(), List.of(), null));
 
         mockMvc.perform(patch("/api/myhr/employees/emp-1/status")
                         .header("Authorization", "Bearer token")
@@ -82,7 +82,7 @@ class EmployeeManagementControllerTest {
                         "hr-1", "TD002", "Sarah Jones", "Sarah", "Jones", "HR",
                         "sarah@work.test", "sarah@home.test", "555-0100", "HR Manager",
                         EmploymentType.FULL_TIME, null, "1 Main St", "Austin", "Texas", "78701",
-                        AccountStatus.INACTIVE, null, null, List.of(), List.of()));
+                        AccountStatus.INACTIVE, null, null, List.of(), List.of(), null));
 
         mockMvc.perform(patch("/api/myhr/employees/hr-1/status")
                         .header("Authorization", "Bearer token")
@@ -99,7 +99,7 @@ class EmployeeManagementControllerTest {
                 "emp-1", "TD003", "John Doe", "John", "Doe", "EMPLOYEE",
                 "john@work.test", "john@home.test", "555-0100", "Software Engineer",
                 EmploymentType.FULL_TIME, null, "1 Main St", "Austin", "Texas", "78701",
-                AccountStatus.ACTIVE, null, null, List.of(), List.of()));
+                AccountStatus.ACTIVE, null, null, List.of(), List.of(), null));
 
         mockMvc.perform(get("/api/myhr/employees/emp-1").header("Authorization", "Bearer token"))
                 .andExpect(status().isOk())
@@ -163,7 +163,7 @@ class EmployeeManagementControllerTest {
                         "emp-1", "TD003", "John Doe", "John", "Doe", "EMPLOYEE",
                         "john@work.test", "john@home.test", "555-0100", "Software Engineer",
                         EmploymentType.FULL_TIME, null, "1 Main St", "Austin", "Texas", "78701",
-                        AccountStatus.ACTIVE, null, null, List.of(), List.of()));
+                        AccountStatus.ACTIVE, null, null, List.of(), List.of(), null));
 
         mockMvc.perform(patch("/api/myhr/employees/emp-1/reporting-manager")
                         .header("Authorization", "Bearer token")

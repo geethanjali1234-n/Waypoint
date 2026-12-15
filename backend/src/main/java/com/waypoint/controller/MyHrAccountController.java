@@ -9,6 +9,10 @@ import com.waypoint.security.CurrentUserResolver;
 import com.waypoint.service.MyHrAccountService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import org.springframework.web.bind.annotation.PathVariable;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -34,6 +38,19 @@ public class MyHrAccountController {
         String actorUserId = currentUserResolver.resolveUserId(servletRequest);
         return new ApiResponse<>(true, "Eligible reporting managers",
                 myHrAccountService.getEligibleReportingManagers(actorUserId));
+    }
+
+    public record ResendWelcomeRequest(
+            @NotBlank @Email @Size(max = 254) String email,
+            @NotBlank String previousEmail) {}
+
+    @PostMapping("/{userId}/welcome-email")
+    public ApiResponse<CreatedAccountResult> resendWelcome(
+            HttpServletRequest servletRequest, @PathVariable String userId,
+            @Valid @RequestBody ResendWelcomeRequest request) {
+        var result = myHrAccountService.resendWelcome(currentUserResolver.resolveUserId(servletRequest),
+                userId, request.previousEmail(), request.email());
+        return new ApiResponse<>(true, result.emailDelivered() ? "Sign-in details sent" : "Email saved, delivery failed", result);
     }
 
     @PostMapping("/hr")

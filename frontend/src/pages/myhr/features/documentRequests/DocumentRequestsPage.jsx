@@ -36,7 +36,7 @@ function detailRequest(data, role, userId) {
 const documentTitle = (title) => title === 'Separation acknowledgement' ? 'Separation' : title;
 
 // Adds the red Overdue badge next to a request's status. Only the backend decides overdue
-// (HR-to-employee, still pending, past its due date in America/Chicago); it is never derived here.
+// (HR-to-employee, still pending, past its due date in Etc/GMT+6); it is never derived here.
 const withOverdue = (item, statusBadge) => item?.overdue === true
   ? <span className="document-requests__status-tags">{statusBadge}<StatusTag status="overdue" label="Overdue" /></span>
   : statusBadge;

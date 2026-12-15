@@ -1,3 +1,4 @@
+import { businessDay, formatDateOnly } from '../../../../utils/dateFormat';
 import { formatReportingManager } from '../../../../utils/reportingManagerLabel';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, DataTable, DetailPanel, FilterPills, RouteLine, StatusBadge, DatePicker, Dropdown, EmailInput, EmptyState, Loader, Modal, PhoneInput, SearchInput, TextArea, TextInput, ValidationMessage } from '../../../../components';
@@ -6,7 +7,6 @@ import useDialogFocus from '../../../../hooks/useDialogFocus';
 import { searchAddressSuggestions } from '../../../../api/addressAutocompleteApi';
 import myHrAccountApi from '../../../../api/myHrAccountApi';
 import myHrEmployeeApi from '../../../../api/myHrEmployeeApi';
-import { formatDateOnly } from '../../../../utils/dateFormat';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import MyHrPagination from '../MyHrPagination';
 import AccessSettingsCard from '../access/AccessSettingsCard';
@@ -38,11 +38,9 @@ function errorMessage(error, fallback) {
 }
 
 // Same local-date convention as JobPostingPage/EmployerEventFormPage's date fields,
-// so "today" lines up with the browser's local calendar, not UTC.
+// so "today" lines up with the CST business calendar.
 function getLocalDateString() {
-  const now = new Date();
-  const localDate = new Date(now.getTime() - now.getTimezoneOffset() * 60 * 1000);
-  return localDate.toISOString().slice(0, 10);
+  return businessDay();
 }
 
 function dayAfter(isoDate) {
@@ -186,6 +184,7 @@ export default function EmployeeManagementPage({ role }) {
   const [managers, setManagers] = useState([]);
   const [loadingManagers, setLoadingManagers] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [welcome, setWelcome] = useState(null);
   const [createdAccount, setCreatedAccount] = useState(null);
   const [createdName, setCreatedName] = useState('');
   const [addressSuggestions, setAddressSuggestions] = useState([]);
@@ -231,11 +230,59 @@ export default function EmployeeManagementPage({ role }) {
     setAddressSuggestions([]); setAddressSearching(false); setAddressMessage('');
   };
   const closeDialog = () => {
+    if (dialog === 'welcome') {
+      if (actionBusy) return;
+      setDialog(createdAccount ? 'add' : null);
+      setWelcome(null);
+      setActionError(null);
+      return;
+    }
     if (dialog === 'role' && actionBusy) return;
     setDialog(null); setActionError(null); setActionBusy(false);
     setReassignOptions({ loading: false, error: null, options: [] }); setReassignManagerUserId('');
     resetAccountFlow();
   };
+  const openWelcome = (userId, name, email) => {
+    setWelcome({ userId, name, previousEmail: email, email, confirmation: '' });
+    setActionError(null);
+    setDialog('welcome');
+  };
+
+  const resendWelcome = async () => {
+    if (actionBusy || !welcome) return;
+    const { userId, previousEmail } = welcome;
+    const email = welcome.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      setActionError('Enter a valid email address.');
+      return;
+    }
+    if (email !== previousEmail && welcome.confirmation.trim().toLowerCase() !== email) {
+      setActionError('The email addresses must match.');
+      return;
+    }
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const response = await myHrAccountApi.resendWelcome(userId, previousEmail, email);
+      const account = accountSummary(response.data.data);
+      if (createdAccount) setCreatedAccount(account);
+      else loadDetail(userId);
+      loadList();
+      if (!account.emailDelivered) {
+        setWelcome({ ...welcome, previousEmail: email, email, confirmation: '' });
+        setActionError('Email saved. The old password is invalid, but delivery failed. Try sending again.');
+        return;
+      }
+      if (!createdAccount) setNotice('New sign-in details were emailed to ' + email + '.');
+      setDialog(createdAccount ? 'add' : null);
+      setWelcome(null);
+    } catch (error) {
+      setActionError(errorMessage(error, 'Could not send sign-in details. Check the email and try again.'));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const openAccountDialog = () => { resetAccountFlow(); setDialog('add'); };
   useDialogFocus(dialog, closeDialog);
 
@@ -505,6 +552,32 @@ export default function EmployeeManagementPage({ role }) {
   };
   const hasEligibleManager = ['HR', 'Company Admin'].includes(detail?.reportingManager?.roleLabel);
 
+  const welcomeDialog = welcome && <Modal isOpen={dialog === 'welcome'} title="Resend sign-in details" onClose={closeDialog} footer={<>
+      <Button type="button" variant="secondary" disabled={actionBusy} onClick={closeDialog}>Cancel</Button>
+      <Button type="button" variant="primary" disabled={actionBusy} loading={actionBusy} onClick={resendWelcome}>
+        {welcome.email.trim().toLowerCase() === welcome.previousEmail ? 'Resend email' : 'Save and resend'}
+      </Button>
+    </>}>
+      <div className="myhr-feature__form">
+        <p>Send a new temporary password to <strong>{welcome.name}</strong>. The login ID stays the same.
+          The old password and earlier sessions will stop working.</p>
+        <EmailInput name="welcomeEmail" label="Personal Email" required disabled={actionBusy}
+          value={welcome.email} onChange={event => {
+            setActionError(null);
+            setWelcome({ ...welcome, email: event.target.value, confirmation: '' });
+          }} />
+        {welcome.email.trim().toLowerCase() !== welcome.previousEmail && <>
+          <p>This will replace {welcome.previousEmail} on the account and employee profile.</p>
+          <EmailInput name="confirmWelcomeEmail" label="Confirm new email" required disabled={actionBusy}
+            value={welcome.confirmation} onChange={event => {
+              setActionError(null);
+              setWelcome({ ...welcome, confirmation: event.target.value });
+            }} />
+        </>}
+        {actionError && <p role="alert" className="myhr-feature__error">{actionError}</p>}
+      </div>
+    </Modal>;
+
   return <MyHrFeaturePage
     hideBack
     className="employee-management"
@@ -672,6 +745,10 @@ export default function EmployeeManagementPage({ role }) {
             <div><p>{personLabel(detail.personType).toUpperCase()}</p><h2>{detail.name}</h2><small>{[detail.employeeId, detail.designation].filter(Boolean).join(' · ') || '—'}</small></div>
             <StatusBadge status={detail.accountStatus === 'ACTIVE' ? 'Active' : 'Inactive'} tone={detail.accountStatus === 'ACTIVE' ? 'success' : 'neutral'} />
             <div className="employee-management__identity-actions">
+              {detail.pendingWelcomeEmail && <Button type="button" variant="secondary"
+                onClick={() => openWelcome(detail.userId, detail.name, detail.pendingWelcomeEmail)}>
+                Edit email &amp; resend
+              </Button>}
               <Button type="button" variant="secondary" onClick={() => openManagerDialog()}>Change Reporting Manager</Button>
               {role === 'COMPANY_ADMIN' && detail.personType === 'EMPLOYEE' && detail.accountStatus === 'ACTIVE' &&
                 <Button type="button" variant="secondary" onClick={() => {
@@ -737,6 +814,7 @@ export default function EmployeeManagementPage({ role }) {
         </> : null}
     </div>
 
+    {welcomeDialog}
     <Modal isOpen={dialog === 'manager'} title="Change Reporting Manager" onClose={closeDialog} footer={<>
       <Button type="button" variant="secondary" onClick={closeDialog}>Cancel</Button>
       <Button type="button" variant="primary" disabled={actionBusy || !managerForm.newReportingManagerUserId} onClick={submitManagerChange}>{actionBusy ? 'Saving…' : 'Confirm Change'}</Button>
@@ -779,9 +857,15 @@ export default function EmployeeManagementPage({ role }) {
     </Modal>
 
     </DetailPanel>
+    {!selectedId && welcomeDialog}
     <Modal className="employee-management__account-modal" isOpen={dialog === 'add'} title={createdAccount ? 'Account Created Successfully' : step === 1 ? 'Create Account' : 'Account Setup / Review'} onClose={closeDialog} footer={createdAccount ? <><Button type="button" variant="secondary" onClick={closeDialog}>Done</Button><Button type="button" variant="primary" onClick={resetAccountFlow}>Create Another Account</Button></> : <><Button type="button" variant="secondary" onClick={closeDialog}>Cancel</Button>{step === 1 ? <Button type="button" variant="primary" onClick={continueToReview}>Continue</Button> : <><Button type="button" variant="secondary" onClick={() => setStep(1)}>Back</Button><Button type="button" variant="primary" loading={submitting} onClick={createAccount}>Create Account</Button></>}</>}>
       {formError && <ValidationMessage message={formError} variant="error" />}
-      {createdAccount ? <div className="employee-management__account-success"><dl><div><dt>Name</dt><dd>{createdName}</dd></div><div><dt>Role</dt><dd>{createdAccount.role === 'HR' ? 'HR' : 'Employee'}</dd></div><div><dt>User ID</dt><dd>{createdAccount.loginId}</dd></div><div><dt>Employee ID</dt><dd>{createdAccount.employeeId}</dd></div></dl>{createdAccount.emailDelivered ? <p role="status">Account created. Sign-in details were emailed to {createdAccount.email}. They will be asked to change the temporary password at first sign-in.</p> : <p role="alert" className="myhr-feature__error">Account created, but the welcome email could not be delivered. Sign-in details were not sent. Ask {createdName} to use "Forgot password" with Login ID {createdAccount.loginId} once email is working, or contact support.</p>}</div> : <><div className="employee-management__steps"><span className={step === 1 ? 'active' : ''}>1 Profile Information</span><span className={step === 2 ? 'active' : ''}>2 Account Setup / Review</span></div>{step === 1 ? <form className="myhr-feature__form" onSubmit={(event) => event.preventDefault()} noValidate>
+      {createdAccount ? <div className="employee-management__account-success"><dl><div><dt>Name</dt><dd>{createdName}</dd></div><div><dt>Role</dt><dd>{createdAccount.role === 'HR' ? 'HR' : 'Employee'}</dd></div><div><dt>User ID</dt><dd>{createdAccount.loginId}</dd></div><div><dt>Employee ID</dt><dd>{createdAccount.employeeId}</dd></div></dl>{createdAccount.emailDelivered ? <p role="status">Account created. Sign-in details were emailed to {createdAccount.email}. They will be asked to change the temporary password at first sign-in.</p> : <p role="alert" className="myhr-feature__error">Account created, but the welcome email could not be delivered. Sign-in details were not sent. Check {createdAccount.email} and resend the email.</p>}
+        {createdAccount.userId && <Button type="button" variant="secondary"
+          onClick={() => openWelcome(createdAccount.userId, createdName, createdAccount.email)}>
+          Edit email &amp; resend
+        </Button>}
+      </div> : <><div className="employee-management__steps"><span className={step === 1 ? 'active' : ''}>1 Profile Information</span><span className={step === 2 ? 'active' : ''}>2 Account Setup / Review</span></div>{step === 1 ? <form className="myhr-feature__form" onSubmit={(event) => event.preventDefault()} noValidate>
         {role === 'COMPANY_ADMIN' ? <Dropdown name="accountRole" label="Role" value={form.accountRole} onChange={setField('accountRole')} options={ROLE_OPTIONS} placeholder="Select Role" error={errors.accountRole} required /> : <TextInput name="accountRole" label="Role" value="Employee" disabled />}
         <div className="myhr-feature__form-grid"><TextInput name="firstName" label="First Name" value={form.firstName} onChange={setField('firstName')} error={errors.firstName} maxLength={100} required /><TextInput name="lastName" label="Last Name" value={form.lastName} onChange={setField('lastName')} error={errors.lastName} maxLength={100} required /></div>
         <EmailInput name="personalEmail" label="Personal Email" value={form.personalEmail} onChange={setField('personalEmail')} error={errors.personalEmail} required />

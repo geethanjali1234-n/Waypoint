@@ -916,7 +916,7 @@ notificationOrchestrator.notify(NotificationEvent.builder().organizationId(actor
         return DocumentRequestReminderRules.isOverdue(item, today);
     }
 
-    /** Today in the reminder time zone (America/Chicago by default), independent of whether reminders are enabled. */
+    /** Today in the reminder time zone (Etc/GMT+6 by default), independent of whether reminders are enabled. */
     private LocalDate today() {
         return LocalDate.now(clock.withZone(reminderProperties.zone()));
     }

@@ -1,9 +1,9 @@
+import { businessDay, formatDateOnly } from '../../../../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Dropdown, TextArea, TextInput } from '../../../../components';
 import { getMyHrSession } from '../../../../auth/myHrSession';
 import myHrDocumentRequestApi from '../../../../api/myHrDocumentRequestApi';
-import { formatDateOnly } from '../../../../utils/dateFormat';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import { DOCUMENT_CATEGORIES } from './documentCategories';
 import './documentRequests.css';
@@ -13,7 +13,7 @@ import './documentRequests.css';
 export { DOCUMENT_CATEGORIES };
 
 const initialForm = { category: '', requestedForUserId: '', priority: 'NORMAL', requiredBy: '', instructions: '', documents: [] };
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => businessDay();
 const OTHER_DOCUMENT = 'Other document';
 
 export default function RequestDocumentsForm({ role }) {

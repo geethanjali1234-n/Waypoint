@@ -146,7 +146,7 @@ public class EmployeeManagementService {
     public EmployeeDetailResponse getDetail(String actorUserId, String employeeUserId) {
         AuthenticatedMyHrUser actor = requireManager(actorUserId);
         User target = assertCanManage(actor, employeeUserId);
-        return buildDetail(target);
+        return buildDetail(actor, target);
     }
 
     /**
@@ -387,7 +387,7 @@ public class EmployeeManagementService {
             notifyReportingManagerChange(actor, target, previousManagerUserId, newManagerUserId);
         }
 
-        return buildDetail(target);
+        return buildDetail(actor, target);
     }
 
     private void recordReportingManagerChange(
@@ -505,7 +505,7 @@ public class EmployeeManagementService {
     public EmployeeDetailResponse promoteToHr(String actorUserId, String employeeUserId) {
         var actor = authenticatedUserService.require(actorUserId, Set.of(UserRole.COMPANY_ADMIN), false);
         var target = assertCanManage(actor, employeeUserId);
-        if (target.getRole() == UserRole.HR) return buildDetail(target);
+        if (target.getRole() == UserRole.HR) return buildDetail(actor, target);
         if (target.getAccountStatus() != AccountStatus.ACTIVE) {
             throw new BusinessException("Activate this employee's account before promoting them to HR.");
         }
@@ -524,7 +524,7 @@ public class EmployeeManagementService {
         var updatedAt = LocalDateTime.now();
         if (userRepository.promoteActiveEmployeeToHr(employeeUserId, actor.organizationId(), updatedAt) == 0) {
             var current = assertCanManage(actor, employeeUserId);
-            if (current.getRole() == UserRole.HR) return buildDetail(current);
+            if (current.getRole() == UserRole.HR) return buildDetail(actor, current);
             throw new BusinessException("The employee account changed. Reopen the employee details and retry.");
         }
         target.setRole(UserRole.HR);
@@ -532,7 +532,7 @@ public class EmployeeManagementService {
         auditService.record(actor, AuditActionType.ACCOUNT_UPDATED, "USER", employeeUserId,
                 displayName(target, employeeProfileRepository.findByUserId(employeeUserId).orElse(null)),
                 "Promoted employee to HR", Map.of("role", "EMPLOYEE"), Map.of("role", "HR"));
-        return buildDetail(target);
+        return buildDetail(actor, target);
     }
 
     public EmployeeDetailResponse updateAccountStatus(
@@ -570,7 +570,7 @@ public class EmployeeManagementService {
                             + (status == AccountStatus.ACTIVE ? "activated" : "deactivated") + ".",
                     target.getId(), "/myhr/" + personaSegment(target.getRole()) + "/profile"));
         }
-        return buildDetail(target);
+        return buildDetail(actor, target);
     }
 
     /**
@@ -672,7 +672,7 @@ public class EmployeeManagementService {
         return profile == null || profile.getStartDate() == null || !profile.getStartDate().isAfter(LocalDate.now());
     }
 
-    private EmployeeDetailResponse buildDetail(User target) {
+    private EmployeeDetailResponse buildDetail(AuthenticatedMyHrUser actor, User target) {
         EmployeeProfile profile = employeeProfileRepository.findByUserId(target.getId()).orElse(null);
 
         List<ReportingAssignment> history = reportingAssignmentRepository
@@ -736,7 +736,8 @@ public class EmployeeManagementService {
                 target.getCreatedAt(),
                 managerRef,
                 historyItems,
-                directReports);
+                directReports,
+                MyHrAccountService.canResend(actor, target, profile) ? target.getEmail() : null);
     }
 
     private List<EmployeeDirectReportItem> directReportsOf(User manager) {

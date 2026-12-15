@@ -1,10 +1,10 @@
+import { businessDay, businessCalendarDate, formatDateOnly, formatDateTime } from '../../../../utils/dateFormat';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, DetailPanel, Dropdown, FilterPills, StatusBadge as StatusTag } from '../../../../components';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import myHrReportApi from '../../../../api/myHrReportApi';
 import timesheetApi from '../../../../api/timesheetApi';
-import { formatDateOnly, formatDateTime } from '../../../../utils/dateFormat';
 import { downloadReportCsv, downloadReportExcel, downloadReportPdf } from './reportExport';
 import './reports.css';
 import '../timeAndPaySpacing.css';
@@ -23,7 +23,7 @@ function toDateKey(date) { return `${date.getFullYear()}-${String(date.getMonth(
 function parseDateKey(value) { return new Date(`${value}T00:00:00`); }
 function addDays(dateKey, amount) { const date = parseDateKey(dateKey); date.setDate(date.getDate() + amount); return toDateKey(date); }
 function monthRange(year, month) { return { start: toDateKey(new Date(year, month, 1)), end: toDateKey(new Date(year, month + 1, 0)) }; }
-function currentWeek() { const today = new Date(); const offset = today.getDay() === 0 ? -6 : 1 - today.getDay(); today.setDate(today.getDate() + offset); return { start: toDateKey(today), end: addDays(toDateKey(today), 6) }; }
+function currentWeek() { const today = businessCalendarDate(); const offset = today.getDay() === 0 ? -6 : 1 - today.getDay(); today.setDate(today.getDate() + offset); return { start: toDateKey(today), end: addDays(toDateKey(today), 6) }; }
 function formatPeriod(start, end) {
   if (!start || !end) return 'Select period';
   const s = parseDateKey(start); const e = parseDateKey(end);
@@ -240,14 +240,14 @@ function SearchWithRecommendations({
 }
 
 function PeriodSelector({ value, onChange }) {
-  const today = toDateKey(new Date());
+  const today = toDateKey(businessCalendarDate());
   const base = parseDateKey(value.start || today);
   const [year, setYear] = useState(base.getFullYear());
   const [month, setMonth] = useState(base.getMonth());
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const [activePreset, setActivePreset] = useState('THIS_MONTH');
 
-  const years = Array.from({ length: 8 }, (_, index) => new Date().getFullYear() - 5 + index);
+  const years = Array.from({ length: 8 }, (_, index) => businessCalendarDate().getFullYear() - 5 + index);
   const days = [];
   let day = monthRange(year, month).start;
   const end = monthRange(year, month).end;
@@ -258,7 +258,7 @@ function PeriodSelector({ value, onChange }) {
 
   function preset(name) {
     setActivePreset(name);
-    const now = new Date();
+    const now = businessCalendarDate();
     if (name === 'THIS_WEEK') onChange(currentWeek());
     if (name === 'LAST_WEEK') {
       const w = currentWeek();
@@ -373,7 +373,7 @@ export default function ReportsPage({ role }) {
   const downloadMenuRef = useRef(null);
   const [scope, setScope] = useState(role === 'COMPANY_ADMIN' ? 'ORGANIZATION' : 'ACCESSIBLE');
   const [scopePerson, setScopePerson] = useState(null);
-  const [period, setPeriod] = useState(() => monthRange(new Date().getFullYear(), new Date().getMonth()));
+  const [period, setPeriod] = useState(() => monthRange(businessCalendarDate().getFullYear(), businessCalendarDate().getMonth()));
   const [status, setStatus] = useState('ALL');
   const [issue, setIssue] = useState('ALL');
   const [search, setSearch] = useState('');
@@ -434,7 +434,7 @@ export default function ReportsPage({ role }) {
     const item = activeItem;
     if (!item) return;
     const options = {
-      filename: `myhr-${item.id}-report-${new Date().toISOString().slice(0, 10)}.${format}`,
+      filename: `myhr-${item.id}-report-${businessDay()}.${format}`,
       title: `${item.title} - ${role === 'COMPANY_ADMIN' ? 'Organization' : 'Direct Reports'}`,
       subtitle: `Generated ${formatDateTime(new Date())}`,
       columns: tableColumns,
@@ -482,7 +482,7 @@ export default function ReportsPage({ role }) {
   function clearTimesheetFilters() {
     setScope(role === 'COMPANY_ADMIN' ? 'ORGANIZATION' : 'ACCESSIBLE');
     setScopePerson(null);
-    setPeriod(monthRange(new Date().getFullYear(), new Date().getMonth()));
+    setPeriod(monthRange(businessCalendarDate().getFullYear(), businessCalendarDate().getMonth()));
     setStatus('ALL');
     setIssue('ALL');
     setSearch('');

@@ -1,3 +1,4 @@
+import { CST, toDate } from '../../../utils/dateFormat';
 import { Badge } from '../../../components';
 import formatLocationWithoutZip from '../../../utils/formatLocation';
 import './EventListItem.css';
@@ -7,7 +8,7 @@ const MODE_BADGE_VARIANT = { ONLINE: 'info', OFFLINE: 'success', HYBRID: 'warnin
 
 function formatShortDate(dateStr) {
   if (!dateStr) return '—';
-  return new Date(dateStr).toLocaleDateString('en-US', {
+  return toDate(dateStr).toLocaleDateString('en-US', { timeZone: CST,
     month: 'short',
     day: 'numeric',
   });

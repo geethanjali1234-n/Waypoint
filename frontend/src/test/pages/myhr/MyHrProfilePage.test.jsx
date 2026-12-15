@@ -96,21 +96,12 @@ describe('MyHrProfilePage', () => {
     expect(screen.getByText('new@example.com')).toBeInTheDocument();
   });
 
-  it('keeps the old login ID on conflict and shows the new ID after a successful retry', async () => {
+  it('keeps the company admin login ID read-only', async () => {
     renderPage('COMPANY_ADMIN', { loginId: 'ACMEADMIN', organizationAdminName: 'Alex' });
-    settingsApi.updateLoginId.mockRejectedValueOnce({ response: { data: { message: 'Login ID is already in use' } } })
-      .mockResolvedValueOnce({ data: { data: 'ALEX' } });
     await screen.findByText('Admin / Login ID: ACMEADMIN');
-    fireEvent.click(screen.getByRole('button', { name: 'Change login ID' }));
-    const input = screen.getByRole('textbox', { name: /Admin \/ Login ID/ });
-    fireEvent.change(input, { target: { value: 'taken' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(await screen.findByText('Login ID is already in use')).toBeInTheDocument();
-    expect(screen.getByText('Admin / Login ID: ACMEADMIN')).toBeInTheDocument();
-    fireEvent.change(input, { target: { value: 'alex' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(await screen.findByText('Admin / Login ID: ALEX')).toBeInTheDocument();
-    expect(settingsApi.updateLoginId).toHaveBeenLastCalledWith('ALEX');
+    expect(screen.queryByRole('button', { name: /change login ID/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit profile' }));
+    expect(document.querySelector('input[name="loginId"]')).toBeNull();
   });
 
   it('uses a safe Company Admin profile heading fallback while retaining the login ID', async () => {

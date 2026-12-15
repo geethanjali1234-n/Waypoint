@@ -7,7 +7,7 @@ import StrokeIcon from '../../components/global/StrokeIcon';
 import { clearMyHrAuthentication, getMyHrSession } from '../../auth/myHrSession';
 import myHrNotificationApi from '../../api/myHrNotificationApi';
 import myHrEmployeeApi from '../../api/myHrEmployeeApi';
-import { formatDateTime } from '../../utils/dateFormat';
+import { formatEmbeddedDates, formatDateTime } from '../../utils/dateFormat';
 import WaypointChatbot from '../../components/chatbot/WaypointChatbot';
 import './MyHrShell.css';
 import MyHrNavigation from './components/MyHrNavigation';
@@ -116,8 +116,8 @@ export default function MyHrShell({ children, fullWidth = false }) {
       try {
         setNotifications(notificationItems(listResult.value).map((item) => ({
           ...item,
-          title: item.title,
-          subtitle: item.message || item.subtitle,
+          title: formatEmbeddedDates(item.title),
+          subtitle: formatEmbeddedDates(item.message || item.subtitle),
           timestamp: formatDateTime(item.createdAt) || 'Just now',
           read: item.read ?? false,
         })));
