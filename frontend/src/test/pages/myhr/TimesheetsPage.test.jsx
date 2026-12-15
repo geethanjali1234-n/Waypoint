@@ -374,7 +374,7 @@ describe('TimesheetsPage', () => {
     expect(await screen.findByRole('heading', { name: 'Add daily hours' })).toBeInTheDocument();
     // Combined range spans both documents, not just the first or last.
     expect(screen.getByText('Sep 1 - 15, 2026')).toBeInTheDocument();
-    expect(screen.getByText('Hours pre-filled from 2 documents')).toBeInTheDocument();
+    expect(screen.getByText('Extracted 2 days. Extracted 2 days.')).toBeInTheDocument();
     expect(screen.getByText('Attached timesheet: week1.csv')).toBeInTheDocument();
     expect(screen.getByText('Attached timesheet: week2.csv')).toBeInTheDocument();
 
@@ -419,7 +419,7 @@ describe('TimesheetsPage', () => {
     // Lands on the date-range step (not silently on hours with a misleading default range)
     // with a clear, per-file explanation of what went wrong.
     expect(await screen.findByRole('heading', { name: 'Choose your date range' })).toBeInTheDocument();
-    expect(screen.getByText(/Could not read scan1\.pdf:.*Could not read scan2\.pdf:/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Could not read scan1\.pdf:.*Could not read scan2\.pdf:/).length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
     // Both documents are still attached as evidence despite failing extraction.
@@ -534,7 +534,7 @@ describe('TimesheetsPage', () => {
       status: 'DRAFT',
       entries: [expect.objectContaining({ hoursWorked: 7.5 })],
     }));
-    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+    expect(await screen.findByText(/^Draft saved\./)).toBeInTheDocument();
   });
 
   it('records a described zero-hour day (e.g. sick leave) as a covered entry, but leaves an untouched zero-hour day out', async () => {
@@ -613,7 +613,7 @@ describe('TimesheetsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Review timesheet' }));
 
     const file = new File(['pdf-bytes'], 'evidence.pdf', { type: 'application/pdf' });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), file);
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), file);
 
     expect(documentApi.upload).toHaveBeenCalledWith(file);
     expect(await screen.findByText('Attached timesheet: evidence.pdf')).toBeInTheDocument();
@@ -679,7 +679,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-hist-1', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     expect(await screen.findByRole('heading', { name: 'Timesheet submitted' })).toBeInTheDocument();
@@ -774,7 +774,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-week-2', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     await screen.findByRole('heading', { name: 'Timesheet submitted' });
@@ -859,6 +859,7 @@ describe('TimesheetsPage', () => {
 
   it('shows recorded hours across the selected month and supports period navigation', async () => {
     timesheetApi.list.mockResolvedValue({ data: { data: [record({
+      status: 'SUBMITTED',
       entries: [
         { workDate: '2026-09-01', dayOfWeek: 'TUESDAY', hoursWorked: 8, description: 'Feature development' },
         { workDate: '2026-09-02', dayOfWeek: 'WEDNESDAY', hoursWorked: 7.5, description: 'Testing' },
@@ -870,7 +871,7 @@ describe('TimesheetsPage', () => {
 
     await userEvent.setup().click(await screen.findByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
-    expect(screen.getByText('15.50h')).toBeInTheDocument();
+    expect(screen.getByText('Total hours').closest('article')).toHaveTextContent('15.50h');
     expect(screen.getByRole('button', { name: 'Next period' })).toBeEnabled();
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'Previous period' }));
@@ -995,7 +996,7 @@ describe('TimesheetsPage', () => {
 
   it('lets Company Admin approve a submitted organization timesheet from its details', async () => {
     const user = userEvent.setup();
-    timesheetApi.list.mockResolvedValue({ data: { data: [record({ status: 'SUBMITTED' })] } });
+    timesheetApi.list.mockResolvedValue({ data: { data: [record({ supportingDocuments: [{ id: 'evidence', fileName: 'hours.pdf', identityValidationStatus: 'MATCHED' }], status: 'SUBMITTED' })] } });
     timesheetApi.review.mockResolvedValue({ data: { data: record({ status: 'APPROVED', reviewedByUserId: 'admin-1', reviewedAt: '2026-09-09T14:00:00' }) } });
 
     renderPage('COMPANY_ADMIN', 'admin-1');
@@ -1006,7 +1007,7 @@ describe('TimesheetsPage', () => {
     await user.click(within(table).getByRole('button', { name: /^(View details|Review)$/ }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Approve' }));
 
-    expect(timesheetApi.review).toHaveBeenCalledWith('timesheet-1', { status: 'APPROVED', comment: null });
+    expect(timesheetApi.review).toHaveBeenCalledWith('timesheet-1', { status: 'APPROVED', comment: null, documentReviewConfirmed: false });
     expect(await screen.findByText('Timesheet approved.')).toBeInTheDocument();
     expect(within(table).getByText('Approved')).toBeInTheDocument();
   });
@@ -1056,7 +1057,7 @@ describe('TimesheetsPage', () => {
       status: 'DRAFT',
       entries: [expect.objectContaining({ workDate: '2026-09-01', hoursWorked: 6 })],
     }));
-    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+    expect(await screen.findByText(/^Draft saved\./)).toBeInTheDocument();
   });
 
   it('View Hours excludes saved drafts instead of showing them as recorded hours', async () => {
@@ -1086,7 +1087,7 @@ describe('TimesheetsPage', () => {
 
     await user.click(await screen.findByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
-    expect(screen.getByText('0.00h')).toBeInTheDocument();
+    expect(screen.getByText('Total hours').closest('article')).toHaveTextContent('0.00h');
     expect(screen.queryByText('6.00h')).not.toBeInTheDocument();
     expect(screen.queryByText('14.00h')).not.toBeInTheDocument();
   });
@@ -1167,7 +1168,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-chg-1', fileName: 'amended.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (Approved changed timesheet mandatory)'), new File(['pdf'], 'amended.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit corrections)'), new File(['pdf'], 'amended.pdf', { type: 'application/pdf' }));
 
     // Submit
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
@@ -1530,7 +1531,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-view-sub', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     // Verify success view
@@ -1630,7 +1631,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-sub-nav', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     expect(await screen.findByRole('heading', { name: 'Timesheet submitted' })).toBeInTheDocument();
@@ -1896,6 +1897,7 @@ describe('TimesheetsPage', () => {
     expect(timesheetApi.review).toHaveBeenCalledWith('ts-to-reject', {
       status: 'REJECTED',
       comment: 'Missing documentation for Friday overtime.',
+      documentReviewConfirmed: false,
     });
     expect(await screen.findByText('Timesheet rejected.')).toBeInTheDocument();
   });
@@ -1997,7 +1999,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-mgr-1', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
 
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
@@ -2020,7 +2022,7 @@ describe('TimesheetsPage', () => {
       reportingManagerUserId: 'hr-1',
       reportingManagerLoginId: 'TD002',
       reportingManagerName: 'Bob Manager',
-      status: 'SUBMITTED',
+      supportingDocuments: [{ id: 'evidence', fileName: 'hours.pdf', identityValidationStatus: 'MATCHED' }], status: 'SUBMITTED',
       totalHours: 40,
     });
     timesheetApi.list.mockResolvedValue({ data: { data: [submittedRecord] } });
@@ -2038,7 +2040,7 @@ describe('TimesheetsPage', () => {
 
     // Admin should see Organization timesheets heading
     expect(await screen.findByRole('heading', { name: 'Timesheets' })).toBeInTheDocument();
-    expect(screen.queryByText('Review and approve or reject timesheets across your organization.')).not.toBeInTheDocument();
+    expect(screen.getByText('Review and approve or reject timesheets across your organization.')).toBeInTheDocument();
 
     // Table displays employee and reporting manager name
     const table = screen.getByRole('table');
@@ -2194,7 +2196,7 @@ describe('TimesheetsPage', () => {
     await user.upload(screen.getByLabelText('Timesheet document'), fakeImage);
 
     expect(await screen.findByRole('heading', { name: 'Add daily hours' })).toBeInTheDocument();
-    expect(screen.getByText('Hours pre-filled from timesheet_scan.png')).toBeInTheDocument();
+    expect(screen.getByText('Extracted 3 days totaling 23.50 hours.')).toBeInTheDocument();
     expect(screen.getByText('Attached timesheet: timesheet_scan.png')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Review timesheet' }));
@@ -2225,14 +2227,14 @@ describe('TimesheetsPage', () => {
     await user.type(hoursInput, '8');
     await user.click(screen.getByRole('button', { name: 'Review timesheet' }));
 
-    expect(screen.getByLabelText('Supporting document (mandatory)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Supporting document (required to submit)')).toBeInTheDocument();
 
     // Click submit without uploading a document
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     // Must be blocked with error messages
     expect(timesheetApi.create).not.toHaveBeenCalled();
-    expect(await screen.findByText('A supporting document is mandatory to submit your timesheet.')).toBeInTheDocument();
+    expect(await screen.findByText('A supporting document is mandatory before submitting your timesheet.')).toBeInTheDocument();
     expect(await screen.findByText('Please upload a supporting timesheet document before submitting.')).toBeInTheDocument();
 
     // Once a document is uploaded, clicking submit succeeds
@@ -2243,9 +2245,9 @@ describe('TimesheetsPage', () => {
       data: { data: record({ status: 'SUBMITTED', supportingDocumentId: 'doc-uploaded-1' }) },
     });
 
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'signed_card.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'signed_card.pdf', { type: 'application/pdf' }));
     expect(await screen.findByText('Attached timesheet: signed_card.pdf')).toBeInTheDocument();
-    expect(screen.queryByText('A supporting document is mandatory to submit your timesheet.')).not.toBeInTheDocument();
+    expect(screen.queryByText('A supporting document is mandatory before submitting your timesheet.')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
     expect(timesheetApi.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -2275,7 +2277,7 @@ describe('TimesheetsPage', () => {
       status: 'DRAFT',
       supportingDocumentIds: [],
     }));
-    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+    expect(await screen.findByText(/^Draft saved\./)).toBeInTheDocument();
   });
 
   it('extracts and populates calendar format timesheet with 168 hours and project description', async () => {
@@ -2397,7 +2399,7 @@ describe('TimesheetsPage', () => {
       employeeRole: 'EMPLOYEE',
       reportingManagerUserId: 'hr-1',
       reportingManagerName: 'Sarah Williams',
-      status: 'SUBMITTED',
+      supportingDocuments: [{ id: 'evidence', fileName: 'hours.pdf', identityValidationStatus: 'MATCHED' }], status: 'SUBMITTED',
       totalHours: 40,
       periodStartDate: '2026-09-01',
       periodEndDate: '2026-09-07',
