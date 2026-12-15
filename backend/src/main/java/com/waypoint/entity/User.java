@@ -43,6 +43,9 @@ public class User {
 
     private Boolean mustChangePassword;
 
+    // Rotated when a replacement welcome email invalidates earlier sessions.
+    private String welcomeVersion;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;

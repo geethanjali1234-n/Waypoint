@@ -37,7 +37,7 @@ function Fields({ items }) {
 }
 
 export default function MyHrProfilePage({ role }) {
-  const [editing, setEditing] = useState(null);
+  const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState('');
   const [profile, setProfile] = useState(null);
   const [state, setState] = useState('loading');
@@ -73,22 +73,21 @@ export default function MyHrProfilePage({ role }) {
       <div className="myhr-profile__identity-tags">
         <span className="myhr-profile__badge myhr-profile__badge--role">{formatEnum(profile.role)}</span>
         <StatusBadge status={profile.accountStatus} />
-        {isAdmin && !editing && <Button type="button" variant="secondary" onClick={() => setEditing('profile')}>Edit profile</Button>}
+        {isAdmin && !editing && <Button type="button" variant="secondary" onClick={() => setEditing(true)}>Edit profile</Button>}
       </div>
     </section>
 
-    {isAdmin && editing && <AdminProfileEditor profile={profile} loginOnly={editing === 'login'}
-      onCancel={() => setEditing(null)}
+    {isAdmin && editing && <AdminProfileEditor profile={profile}
+      onCancel={() => setEditing(false)}
       onSaved={(changes) => {
         setProfile((current) => ({ ...current, ...changes }));
-        setEditing(null);
-        setNotice(changes.loginId ? `Login ID updated. Sign in with ${changes.loginId} next time.` : 'Profile updated.');
+        setEditing(false);
+        setNotice('Profile updated.');
       }} />}
     {!editing && notice && <p role="status" className="myhr-profile__signature-status">{notice}</p>}
 
     <div className="myhr-profile__primary-grid">
-      <Card title="Account Information" actions={isAdmin && !editing &&
-        <Button type="button" variant="secondary" onClick={() => setEditing('login')}>Change login ID</Button>}><Fields items={isAdmin ? [
+      <Card title="Account Information"><Fields items={isAdmin ? [
         ['Admin / Login ID', profile.loginId],
         ['Role', formatEnum(profile.role)],
         ['Account Status', formatEnum(profile.accountStatus)],

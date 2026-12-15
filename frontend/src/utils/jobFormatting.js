@@ -1,3 +1,4 @@
+import { CST, toDate } from './dateFormat';
 import { JOB_SALARY_RANGE_OPTIONS } from '../constants/jobSalaryRangeOptions';
 
 export function formatJobSalary(salaryRange, salaryMin, salaryMax) {
@@ -15,10 +16,10 @@ export function formatJobSalary(salaryRange, salaryMin, salaryMax) {
 export function formatPostedAt(value) {
   if (!value) return null;
 
-  const date = new Date(value);
+  const date = toDate(value);
   if (Number.isNaN(date.getTime())) return null;
 
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString('en-US', { timeZone: CST,
     year: 'numeric',
     month: 'short',
     day: 'numeric',

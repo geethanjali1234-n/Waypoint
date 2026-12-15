@@ -18,7 +18,7 @@ const categories = ['ACCOUNT_MANAGEMENT', 'REPORTING_STRUCTURE'];
 function page(overrides = {}) {
   return {
     items: [{
-      id: 'log-1', performedAt: '2026-01-15T10:30:00', actionType: 'ACCOUNT_STATUS_CHANGED',
+      id: 'log-1', performedAt: '2026-01-16T03:30:00Z', actionType: 'ACCOUNT_STATUS_CHANGED',
       actionLabel: 'Account status changed', category: 'ACCOUNT_MANAGEMENT',
       description: 'John Doe account deactivated', actorUserId: 'hr-1', actorLoginId: 'TD001',
       actorName: 'Sarah Jones', actorRole: 'HR', entityType: 'USER', entityId: 'emp-1',
@@ -47,6 +47,7 @@ describe('AuditHistoryPage', () => {
 
     expect((await screen.findAllByText('John Doe')).length).toBeGreaterThan(0);
     expect(screen.getAllByText('Account status changed').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('01-15-2026, 9:30 PM CST').length).toBeGreaterThan(0);
     expect(screen.getByText('Showing 1 of 1 event')).toBeInTheDocument();
     expect(screen.getByRole('list', { name: 'Audit event timeline' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Category')).not.toBeInTheDocument();
@@ -104,8 +105,8 @@ describe('AuditHistoryPage', () => {
 
     await user.type(screen.getByPlaceholderText('Search by person, record, or description'), 'Sarah');
     await user.click(within(screen.getByRole('group', { name: 'Audit categories' })).getByRole('button', { name: 'Account Management' }));
-    await user.type(screen.getByLabelText('From'), '2026-01-01');
-    await user.type(screen.getByLabelText('To'), '2026-01-31');
+    await user.type(screen.getByLabelText('From'), '01-01-2026');
+    await user.type(screen.getByLabelText('To'), '01-31-2026');
 
     await waitFor(() => expect(myHrAuditApi.history).toHaveBeenCalledWith(expect.objectContaining({
       page: 0, search: 'Sarah', category: 'ACCOUNT_MANAGEMENT', from: '2026-01-01', to: '2026-01-31',

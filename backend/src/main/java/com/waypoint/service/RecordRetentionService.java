@@ -98,7 +98,7 @@ public class RecordRetentionService {
                 "Record retention", "Paused daily cleanup", null, null);
     }
 
-    @Scheduled(cron = "0 15 3 * * *", zone = "America/Chicago")
+    @Scheduled(cron = "0 15 3 * * *", zone = "Etc/GMT+6")
     public void runDaily() {
         for (Policy policy : mongo.findAll(Policy.class)) {
             try {

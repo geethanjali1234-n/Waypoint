@@ -72,7 +72,7 @@ public class DocumentRequestReminderService {
      * SchedulingConfig; a cron schedule never fires at startup. Does nothing unless reminders are enabled.
      */
     @Scheduled(cron = "${waypoint.myhr.document-request-reminders.scheduler-cron:0 0 8 * * *}",
-            zone = "${waypoint.myhr.document-request-reminders.zone-id:America/Chicago}")
+            zone = "${waypoint.myhr.document-request-reminders.zone-id:Etc/GMT+6}")
     public ReminderRunResult runDaily() {
         LocalDate today = LocalDate.now(clock.withZone(properties.zone()));
         if (!properties.isEnabled()) return ReminderRunResult.disabled(today);

@@ -1,3 +1,4 @@
+import { CST, toDate } from '../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button, EmptyState, Loader, DataTable, StatusBadge } from '../components';
@@ -12,16 +13,16 @@ function formatEnum(value) {
 
 function formatDate(value) {
   if (!value) return '—';
-  const date = new Date(value);
+  const date = toDate(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return date.toLocaleDateString('en-US', { timeZone: CST, month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function formatEventDate(value) {
   if (!value) return '—';
-  const date = new Date(value);
+  const date = toDate(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString('en-US', { timeZone: CST,
     month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
   });
 }

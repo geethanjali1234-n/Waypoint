@@ -1,3 +1,4 @@
+import { businessDay, formatDateOnly } from '../../../../../utils/dateFormat';
 import DocumentRoute from '../../../components/DocumentRoute';
 import ApprovalBanner from '../ApprovalBanner';
 import { useEffect, useState } from 'react';
@@ -7,7 +8,6 @@ import { Button, Checkbox, Dropdown, EmailInput, TextArea, TextInput, Toast } fr
 import myHrDocumentRequestApi from '../../../../../api/myHrDocumentRequestApi';
 import myHrEmployeeApi from '../../../../../api/myHrEmployeeApi';
 import resolveFileUrl from '../../../../../api/resolveFileUrl';
-import { formatDateOnly } from '../../../../../utils/dateFormat';
 import endWithPeriod from '../../../../../utils/endWithPeriod';
 import { formatDisplayLabel } from '../../../../../utils/myHrDisplayLabel';
 import { getMyHrSession } from '../../../../../auth/myHrSession';
@@ -25,7 +25,7 @@ import '../documentRequests.css';
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PERSON_NAME_PATTERN = /^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+)*$/u;
 const LETTERS_AND_SPACES = /[^\p{L}\p{M} ]/gu;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => businessDay();
 
 /**
  * Generic "request -> prepare -> template -> preview -> send" workflow used

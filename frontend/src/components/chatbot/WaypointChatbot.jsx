@@ -407,9 +407,9 @@ export default function WaypointChatbot({ displayName } = {}) {
                   </p>
                 )}
 
-                {msg.source && <span className="wp-chatbot-message__source">Checked {new Date(msg.timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} &middot; {msg.source}</span>}
+                {msg.source && <span className="wp-chatbot-message__source">Checked {new Date(msg.timestamp).toLocaleTimeString('en-US', { timeZone: 'Etc/GMT+6', hour: 'numeric', minute: '2-digit' })} &middot; {msg.source}</span>}
                 <time className="wp-chatbot-message__time" dateTime={msg.timestamp}>
-                  {new Date(msg.timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                  {new Date(msg.timestamp).toLocaleTimeString('en-US', { timeZone: 'Etc/GMT+6', hour: 'numeric', minute: '2-digit' })}
                 </time>
                 {/* Optional Action Deep Links */}
                 {msg.actions && msg.actions.length > 0 && (

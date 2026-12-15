@@ -1,3 +1,5 @@
+import { businessDay } from '../utils/dateFormat';
+import { MonthFirstInput } from '../components/form/MonthFirstInput';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, FormLabel, MultiSelect, Pagination, StatusBadge } from '../components';
@@ -62,9 +64,7 @@ function RegistrationField({ id, label, required = false, error, className = '',
 }
 
 function getLocalDateString() {
-  const now = new Date();
-  const localDate = new Date(now.getTime() - now.getTimezoneOffset() * 60 * 1000);
-  return localDate.toISOString().slice(0, 10);
+  return businessDay();
 }
 
 function formFromJob(job) {
@@ -483,7 +483,7 @@ export default function JobPostingPage() {
                 <textarea id="description" name="description" rows="4" value={form.description} onChange={updateField} className={fieldErrors.description ? 'is-error' : ''} />
               </RegistrationField>
               <RegistrationField id="applicationDeadline" label="Application deadline" required error={fieldErrors.applicationDeadline}>
-                <input
+                <MonthFirstInput
                   id="applicationDeadline"
                   name="applicationDeadline"
                   type="date"

@@ -1,3 +1,4 @@
+import { businessDay, formatDateLong, formatDateOnly } from '../../../../utils/dateFormat';
 import DocumentRoute from '../../components/DocumentRoute';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -6,7 +7,6 @@ import { Button, Checkbox, Dropdown, EmailInput, PhoneInput, TextArea, TextInput
 import myHrDocumentRequestApi from '../../../../api/myHrDocumentRequestApi';
 import myHrEmployeeApi from '../../../../api/myHrEmployeeApi';
 import resolveFileUrl from '../../../../api/resolveFileUrl';
-import { formatDateLong, formatDateOnly } from '../../../../utils/dateFormat';
 import endWithPeriod from '../../../../utils/endWithPeriod';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import { measureSignatureNaturalSize } from '../signatureImageProcessing';
@@ -34,7 +34,7 @@ const PHONE_PATTERN = /^\+1\d{10}$/;
 const PAY_RATE_PATTERN = /^\d+(\.\d+)?$/;
 const LETTERS_AND_SPACES = /[^\p{L}\p{M} ]/gu;
 const LETTERS_SPACES_HYPHENS = /[^\p{L}\p{M} -]/gu;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => businessDay();
 
 /** Keep digits and at most one decimal point (e.g. 45 or 15.50). */
 function sanitizePayRate(value) {

@@ -18,6 +18,18 @@ class JwtServiceTest {
 
     private JwtService jwtService;
 
+    @Test
+    void replacingWelcomeDetailsRevokesExistingSessions() {
+        var users = org.mockito.Mockito.mock(com.waypoint.repository.UserRepository.class);
+        var service = new JwtService(SECRET, 3600_000L, users);
+        var previous = service.generateToken("employee", "old@example.com", "EMPLOYEE");
+        org.mockito.Mockito.when(users.findById("employee")).thenReturn(java.util.Optional.of(
+                com.waypoint.entity.User.builder().welcomeVersion("replacement").build()));
+        assertThatThrownBy(() -> service.extractUserId(previous)).isInstanceOf(JwtException.class);
+        var replacement = service.generateToken("employee", "new@example.com", "EMPLOYEE", "replacement");
+        assertThat(service.extractUserId(replacement)).isEqualTo("employee");
+    }
+
     @BeforeEach
     void setUp() {
         jwtService = new JwtService(SECRET, 3600_000L);

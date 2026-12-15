@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Dropdown, EmptyState, Loader, DetailPanel, FilterPills, SearchInput, StatusBadge as StatusTag, TextInput } from '../../../../components';
 import myHrAuditApi from '../../../../api/myHrAuditApi';
-import { formatDateTime } from '../../../../utils/dateFormat';
+import { formatDateTime, formatEmbeddedDates } from '../../../../utils/dateFormat';
 import { formatDisplayLabel } from '../../../../utils/myHrDisplayLabel';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import MyHrPagination from '../MyHrPagination';
@@ -34,7 +34,7 @@ function errorMessage(error, fallback) {
 const humanizeCategory = formatDisplayLabel;
 
 function formatTimestamp(value) {
-  return value ? formatDateTime(value) : '—';
+  return value ? formatDateTime(value) + ' CST' : '—';
 }
 
 function roleLabel(role) {
@@ -58,6 +58,10 @@ function humanizeKey(key) {
 function formatScalar(value) {
   if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'string') {
+    if (/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(value)) return formatTimestamp(value);
+    return formatDisplayLabel(formatEmbeddedDates(value));
+  }
   return formatDisplayLabel(value);
 }
 
@@ -201,8 +205,8 @@ export default function AuditHistoryPage() {
       const context = participantContext(row);
       return (
         <span className="audit-history__cell-action">
-          {row.entityDisplayName || row.entityId || '—'}
-          <small>{[row.description, context].filter(Boolean).join(' · ')}</small>
+          {formatEmbeddedDates(row.entityDisplayName) || row.entityId || '—'}
+          <small>{[formatEmbeddedDates(row.description), context].filter(Boolean).join(' · ')}</small>
         </span>
       );
     }
@@ -215,7 +219,7 @@ export default function AuditHistoryPage() {
   return (
     <MyHrFeaturePage
       title="Audit History"
-      description="Every significant change across the organization, newest first."
+      description="Every significant change across the organization, newest first. All times and date filters use CST (UTC−6)."
       hideBack className="phase-six audit-history-page"
     >
       <div className="audit-history">
@@ -288,7 +292,7 @@ export default function AuditHistoryPage() {
                       </div>
                       <div className="audit-history__card-row audit-history__card-row--full">
                         <span className="audit-history__card-label">Details</span>
-                        <span><strong>{row.entityDisplayName || row.entityId || '—'}</strong> {[row.description, participantContext(row)].filter(Boolean).length > 0 ? ` · ${[row.description, participantContext(row)].filter(Boolean).join(' · ')}` : ''}</span>
+                        <span><strong>{formatEmbeddedDates(row.entityDisplayName) || row.entityId || '—'}</strong> {[formatEmbeddedDates(row.description), participantContext(row)].filter(Boolean).length > 0 ? ` · ${[formatEmbeddedDates(row.description), participantContext(row)].filter(Boolean).join(' · ')}` : ''}</span>
                       </div>
                     </div>
                     <div className="audit-history__card-footer">
@@ -327,9 +331,9 @@ export default function AuditHistoryPage() {
               <div><dt>Category</dt><dd>{selected.category ? humanizeCategory(selected.category) : '—'}</dd></div>
               <div><dt>Source</dt><dd>{formatDisplayLabel(selected.source) || '—'}</dd></div>
               <div><dt>Record type</dt><dd>{formatDisplayLabel(selected.entityType) || '—'}</dd></div>
-              <div><dt>Record</dt><dd>{selected.entityDisplayName || selected.entityId || '—'}</dd></div>
+              <div><dt>Record</dt><dd>{formatEmbeddedDates(selected.entityDisplayName) || selected.entityId || '—'}</dd></div>
             </dl>
-            <p style={{ marginTop: '14px' }}>{selected.description}</p>
+            <p style={{ marginTop: '14px' }}>{formatEmbeddedDates(selected.description)}</p>
             {participantContext(selected) && <p className="audit-history__participant-context">{participantContext(selected)}</p>}
             {selected.source === 'PROFILE_CHANGE_RECONCILER' && (
               <p className="audit-history__derived-note">

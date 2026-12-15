@@ -1,3 +1,5 @@
+import { businessCalendarDate, formatDateOnly, formatDateTime as formatDateTimeShared } from '../../../../utils/dateFormat';
+import { MonthFirstInput } from '../../../../components/form/MonthFirstInput';
 import { createPortal } from 'react-dom';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { UNSAFE_DataRouterContext, useBlocker, useNavigate, useSearchParams } from 'react-router-dom';
@@ -17,7 +19,6 @@ import timesheetApi from '../../../../api/timesheetApi';
 import documentApi from '../../../../api/documentApi';
 import myHrEmployeeApi from '../../../../api/myHrEmployeeApi';
 import { getMyHrHomePath, getMyHrSession } from '../../../../auth/myHrSession';
-import { formatDateOnly, formatDateTime as formatDateTimeShared } from '../../../../utils/dateFormat';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import MyHrPagination from '../MyHrPagination';
 import { requiresTimesheetChangeReason } from './timesheetChangeReason';
@@ -45,7 +46,7 @@ function isWithinPeriodPreset(startStr, endStr, preset, today) {
   if (!preset || preset === 'ALL') return true;
   if (!startStr) return true;
 
-  const now = today ? new Date(`${today}T00:00:00`) : new Date();
+  const now = today ? new Date(`${today}T00:00:00`) : businessCalendarDate();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth(); // 0-indexed
 
@@ -104,7 +105,7 @@ function endOfMonth(dateKey) {
 }
 
 function currentWeek() {
-  const today = new Date();
+  const today = businessCalendarDate();
   const mondayOffset = today.getDay() === 0 ? -6 : 1 - today.getDay();
   today.setDate(today.getDate() + mondayOffset);
   return { start: toDateKey(today), end: addDays(toDateKey(today), 6) };
@@ -160,7 +161,7 @@ function inferEntryTypeFromDescription(description) {
 // which intentionally keep their own compact "Mon, Sep 15" / "Sep 1 - 15,
 // 2026" shapes and are left untouched.
 function formatWorkDate(value) {
-  return formatDateOnly(parseDateKey(value));
+  return formatDateOnly(value);
 }
 
 function formatPeriod(start, end) {
@@ -733,7 +734,7 @@ function consolidatePeriodEntries(history, periodStart, periodEnd, includeDrafts
 export default function TimesheetsPage({ role }) {
   const session = getMyHrSession();
   const period = useMemo(() => currentWeek(), []);
-  const today = toDateKey(new Date());
+  const today = toDateKey(businessCalendarDate());
   const canEditOwn = role === 'EMPLOYEE' || role === 'HR';
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -2833,7 +2834,7 @@ export function EntryWorkspace({ quickFillRequested = false, onQuickFillChoice, 
 
 function HistoryWorkspace({ history, draftRecord, payrollPeriod, onView, onDownloadPeriodPdf, onResubmit }) {
   const cadence = (payrollPeriod || 'MONTHLY').toUpperCase();
-  const today = toDateKey(new Date());
+  const today = toDateKey(businessCalendarDate());
   const sortedHistory = useMemo(() => sortHistoryNewestFirst(history), [history]);
 
   const [dismissedRejectionIds, setDismissedRejectionIds] = useState(() => new Set());
@@ -3314,7 +3315,7 @@ const TimesheetFilterCalendar = createContext(null);
 export function DateRangePicker({ label, fromDate, toDate, onChange, disabled = false, maxDate = null }) {
   const filterCalendar = useContext(TimesheetFilterCalendar);
   const [open, setOpen] = useState(false);
-  const [viewMonth, setViewMonth] = useState((fromDate || toDate || toDateKey(new Date())).slice(0, 7));
+  const [viewMonth, setViewMonth] = useState((fromDate || toDate || toDateKey(businessCalendarDate())).slice(0, 7));
   const [pendingStart, setPendingStart] = useState(fromDate || null);
   const [pendingEnd, setPendingEnd] = useState(toDate || null);
   const [hoverDate, setHoverDate] = useState(null);
@@ -3334,7 +3335,7 @@ export function DateRangePicker({ label, fromDate, toDate, onChange, disabled = 
     setPendingStart(fromDate || null);
     setPendingEnd(toDate || null);
     setHoverDate(null);
-    setViewMonth((fromDate || toDate || toDateKey(new Date())).slice(0, 7));
+    setViewMonth((fromDate || toDate || toDateKey(businessCalendarDate())).slice(0, 7));
   }, [open, fromDate, toDate]);
 
   useEffect(() => {
@@ -4493,7 +4494,7 @@ function EmployeeProfileWorkspace({
         <div className="timesheets__date-range-fields">
           <div className="timesheets__date-range-field">
             <label htmlFor="profileStartDate">Start date</label>
-            <input
+            <MonthFirstInput
               id="profileStartDate"
               type="date"
               className="timesheets__date-input"
@@ -4506,7 +4507,7 @@ function EmployeeProfileWorkspace({
           </div>
           <div className="timesheets__date-range-field">
             <label htmlFor="profileEndDate">End date</label>
-            <input
+            <MonthFirstInput
               id="profileEndDate"
               type="date"
               className="timesheets__date-input"

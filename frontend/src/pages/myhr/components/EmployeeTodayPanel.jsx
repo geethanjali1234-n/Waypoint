@@ -1,3 +1,4 @@
+import { businessCalendarDate } from '../../../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import timesheetApi from '../../../api/timesheetApi';
@@ -18,7 +19,7 @@ const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).p
 export default function EmployeeTodayPanel({ name, basePath }) {
   const [data, setData] = useState({});
   const [refresh, setRefresh] = useState(0);
-  const today = new Date();
+  const today = businessCalendarDate();
   const monday = new Date(today);
   monday.setDate(today.getDate() - (today.getDay() + 6) % 7);
   const weekdays = Array.from({ length: 5 }, (_, index) => {

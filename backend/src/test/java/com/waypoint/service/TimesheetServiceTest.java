@@ -551,7 +551,7 @@ class TimesheetServiceTest {
                 eq("employee-1"),
                 eq(com.waypoint.enums.NotificationType.TIMESHEET_REJECTED),
                 eq("Timesheet rejected"),
-                eq("Your timesheet for 2026-08-31 to 2026-09-06 was rejected by Alex Admin (Company Admin). Reason: Invalid hours on Sep 1. Please revise and resubmit."),
+                eq("Your timesheet for 08-31-2026 to 09-06-2026 was rejected by Alex Admin (Company Admin). Reason: Invalid hours on Sep 1. Please revise and resubmit."),
                 eq("submitted"),
                 contains("/myhr/employee/timesheets"));
     }

@@ -28,7 +28,7 @@ public class PayrollReadinessAutomaticReminderService {
     private final UserRepository userRepository;
     private final Clock clock;
 
-    @Scheduled(cron = "${waypoint.myhr.payroll-readiness.scheduler-cron:0 15 2 * * *}", zone = "${waypoint.myhr.payroll-readiness.zone-id:America/Chicago}")
+    @Scheduled(cron = "${waypoint.myhr.payroll-readiness.scheduler-cron:0 15 2 * * *}", zone = "${waypoint.myhr.payroll-readiness.zone-id:Etc/GMT+6}")
     public void runDaily() {
         runForDate(LocalDate.now(clock));
     }

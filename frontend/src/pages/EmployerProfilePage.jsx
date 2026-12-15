@@ -1,3 +1,4 @@
+import { businessCalendarDate } from '../utils/dateFormat';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Dropdown, EmailInput, EmptyState, Loader, PhoneInput, TextArea, TextInput, Toast } from '../components';
@@ -16,7 +17,7 @@ const INDUSTRY_OPTIONS = [
   { value: 'Finance', label: 'Finance' }, { value: 'Education', label: 'Education' },
 ];
 
-const CURRENT_YEAR = new Date().getFullYear();
+const CURRENT_YEAR = businessCalendarDate().getFullYear();
 const FOUNDED_YEAR_OPTIONS = Array.from(
   { length: CURRENT_YEAR - 999 },
   (_, index) => {

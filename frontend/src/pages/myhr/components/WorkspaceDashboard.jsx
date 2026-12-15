@@ -1,7 +1,7 @@
+import { businessCalendarDate, businessDay, formatDateTime } from '../../../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import myHrAuditApi from '../../../api/myHrAuditApi';
-import { formatDateTime } from '../../../utils/dateFormat';
 import myHrProfileChangeApi from '../../../api/myHrProfileChangeApi';
 import timesheetApi from '../../../api/timesheetApi';
 import payrollReadinessApi from '../../../api/payrollReadinessApi';
@@ -15,7 +15,7 @@ export default function WorkspaceDashboard({ role, name, basePath }) {
   const isReviewableSubmission = (row) => row.status === 'SUBMITTED' && (role === 'COMPANY_ADMIN' || row.employeeUserId !== sessionUserId);
   const [data, setData] = useState({});
   const [month, setMonth] = useState(() => {
-    const date = new Date();
+    const date = businessCalendarDate();
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
   });
   const [refresh, setRefresh] = useState(0);
@@ -56,10 +56,7 @@ export default function WorkspaceDashboard({ role, name, basePath }) {
   const urgentPayroll = Number.isFinite(period?.daysUntilCutoff) && period.daysUntilCutoff >= 0 && period.daysUntilCutoff <= 3;
   const reviewCount = data.timesheets?.value?.filter(isReviewableSubmission).length;
   const profileCount = data.profiles?.value?.filter((row) => row.status === 'PENDING').length;
-  // Request timestamps and payroll dates are business dates in America/Chicago.
-  const todayParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
-  const part = (type) => todayParts.find((item) => item.type === type).value;
-  const todayKey = `${part('year')}-${part('month')}-${part('day')}`;
+  const todayKey = businessDay();
   const oldestKey = data.documents?.value?.oldestRequestedAt?.slice(0, 10);
   const oldestAge = oldestKey ? Math.floor((Date.parse(todayKey) - Date.parse(oldestKey)) / 86400000) : null;
   const documentContext = Number.isFinite(oldestAge) && oldestAge >= 0

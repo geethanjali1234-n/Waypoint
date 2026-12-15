@@ -244,7 +244,9 @@ public class AuthService {
             throw new BusinessException("Your account is not active. Please contact support.");
         }
 
-        String accessToken = jwtService.generateToken(user.getId(), user.getEmail(), user.getRole().name());
+        String accessToken = user.getWelcomeVersion() == null
+                ? jwtService.generateToken(user.getId(), user.getEmail(), user.getRole().name())
+                : jwtService.generateToken(user.getId(), user.getEmail(), user.getRole().name(), user.getWelcomeVersion());
 
         return LoginResponse.builder()
                 .userId(user.getId())
@@ -297,9 +299,7 @@ public class AuthService {
                 otpService.verifyOtp(normalizedEmail, OtpPurpose.PASSWORD_RESET, request.getOtp());
 
         try {
-            user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
-            user.setUpdatedAt(LocalDateTime.now());
-            userRepository.save(user);
+            savePassword(user, request.getNewPassword(), Boolean.TRUE.equals(user.getMustChangePassword()));
         } catch (RuntimeException exception) {
             otpService.revertVerification(otpVerification);
             throw exception;
@@ -336,12 +336,24 @@ public class AuthService {
         }
 
         boolean wasFirstLogin = Boolean.TRUE.equals(user.getMustChangePassword());
-        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
-        user.setMustChangePassword(false);
-        user.setUpdatedAt(LocalDateTime.now());
-        userRepository.save(user);
-
+        savePassword(user, request.getNewPassword(), false);
         recordPasswordChange(user, wasFirstLogin);
+    }
+
+    private void savePassword(User user, String password, boolean stillPending) {
+        String hash = passwordEncoder.encode(password);
+        LocalDateTime now = LocalDateTime.now();
+        boolean pendingWorkforce = Boolean.TRUE.equals(user.getMustChangePassword())
+                && (user.getRole() == UserRole.HR || user.getRole() == UserRole.EMPLOYEE);
+        // Only one of a simultaneous welcome resend and password change can succeed.
+        if (pendingWorkforce && userRepository.changePendingPassword(
+                user.getId(), user.getPasswordHash(), hash, stillPending, now) != 1) {
+            throw new BusinessException("Sign-in details changed. Please sign in again.");
+        }
+        user.setPasswordHash(hash);
+        user.setMustChangePassword(stillPending);
+        user.setUpdatedAt(now);
+        if (!pendingWorkforce) userRepository.save(user);
     }
 
     private void recordPasswordChange(User user, boolean firstLogin) {

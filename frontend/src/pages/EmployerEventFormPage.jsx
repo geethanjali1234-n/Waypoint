@@ -1,3 +1,4 @@
+import { CST, toDate, businessDay } from '../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button, Card, DatePicker, FormLabel, ValidationMessage } from '../components';
@@ -42,9 +43,7 @@ const INITIAL_FORM = {
 // Same local-date convention as JobPostingPage's applicationDeadline field,
 // so "today" lines up with the browser's local calendar, not UTC.
 function getLocalDateString() {
-  const now = new Date();
-  const localDate = new Date(now.getTime() - now.getTimezoneOffset() * 60 * 1000);
-  return localDate.toISOString().slice(0, 10);
+  return businessDay();
 }
 
 function formatTimeLabel(hour24, minute) {
@@ -121,9 +120,9 @@ function RequiredMark() {
 
 function formatForecastTime(value) {
   if (!value) return '';
-  const parsed = new Date(value.replace(' ', 'T'));
+  const parsed = toDate(value.replace(' ', 'T'));
   if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleString(undefined, {
+  return parsed.toLocaleString('en-US', { timeZone: CST,
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -387,13 +386,13 @@ export default function EmployerEventFormPage({ isModal = false, onCancel, onSav
     else if (!deadline.time) errors.registrationDeadline = 'Registration deadline time is required';
 
     if (!errors.startDateTime && !errors.endDateTime) {
-      if (new Date(form.endDateTime) <= new Date(form.startDateTime)) {
+      if (toDate(form.endDateTime) <= toDate(form.startDateTime)) {
         errors.endDateTime = 'End date and time must be after the start date and time';
       }
     }
 
     if (!errors.registrationDeadline && !errors.startDateTime) {
-      if (new Date(form.registrationDeadline) >= new Date(form.startDateTime)) {
+      if (toDate(form.registrationDeadline) >= toDate(form.startDateTime)) {
         errors.registrationDeadline = 'Registration deadline must be before the event starts';
       }
     }

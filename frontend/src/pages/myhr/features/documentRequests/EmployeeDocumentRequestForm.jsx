@@ -1,3 +1,4 @@
+import { MonthFirstInput } from '../../../../components/form/MonthFirstInput';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Dropdown, FileUpload, TextArea } from '../../../../components';
@@ -233,7 +234,7 @@ export default function EmployeeDocumentRequestForm({ role = 'EMPLOYEE' }) {
 
       <TextArea name="reason" label="Reason" required value={form.reason} maxLength={2000}
         onChange={(e) => setForm({ ...form, reason: e.target.value })} />
-      <label>Required by<input type="date" value={form.requiredBy} onChange={(e) => setForm({ ...form, requiredBy: e.target.value })} /></label>
+      <label>Required by<MonthFirstInput type="date" value={form.requiredBy} onChange={(e) => setForm({ ...form, requiredBy: e.target.value })} /></label>
       {showAttachments && <>
         <label>Supporting attachments<input type="file" multiple onChange={(e) => setFiles(Array.from(e.target.files || []))} /></label>
         <small className="optional">{typeConfig.requiredDocuments.length > 0 ? 'See Required Documents above.' : 'Optional.'}</small>

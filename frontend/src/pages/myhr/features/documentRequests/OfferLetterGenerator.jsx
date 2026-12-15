@@ -1,3 +1,4 @@
+import { businessDay } from '../../../../utils/dateFormat';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button, Dropdown, TextInput } from '../../../../components';
@@ -7,7 +8,7 @@ import './documentRequests.css';
 
 const paidCategories = [{ value: 'INTERN', label: 'Intern' }, { value: 'FULL_TIME', label: 'Full-Time' }, { value: 'PART_TIME', label: 'Part-Time' }];
 const unpaidCategories = [{ value: 'INTERN', label: 'Intern' }];
-const empty = { offerType: 'PAID', employmentCategory: 'FULL_TIME', designation: '', offerDate: new Date().toISOString().slice(0, 10), startDate: '', endDate: '', workLocation: '', reportingManager: '', internshipSchedule: '', compensationType: 'HOURLY', compensationAmount: '', payFrequency: 'MONTHLY', timesheetRequirement: 'REQUIRED', benefitsEligibility: 'NOT_ELIGIBLE', issuerName: '', issuerDesignation: '' };
+const empty = { offerType: 'PAID', employmentCategory: 'FULL_TIME', designation: '', offerDate: businessDay(), startDate: '', endDate: '', workLocation: '', reportingManager: '', internshipSchedule: '', compensationType: 'HOURLY', compensationAmount: '', payFrequency: 'MONTHLY', timesheetRequirement: 'REQUIRED', benefitsEligibility: 'NOT_ELIGIBLE', issuerName: '', issuerDesignation: '' };
 
 export default function OfferLetterGenerator({ role }) {
   const { requestId } = useParams(); const navigate = useNavigate(); const base = role === 'HR' ? '/myhr/hr' : '/myhr/admin';

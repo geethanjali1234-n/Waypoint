@@ -52,6 +52,33 @@ describe('EmployeeManagementPage account creation', () => {
     myHrAccountApi.getEligibleReportingManagers.mockResolvedValue({ data: { data: managers } });
   });
 
+  it('confirms a corrected welcome address and retries delivery without recreating the employee', async () => {
+    const user = userEvent.setup();
+    const account = { userId: 'employee-1', loginId: 'TD011', employeeId: 'TD011', role: 'EMPLOYEE', email: 'john@example.com' };
+    myHrAccountApi.createEmployeeAccount.mockResolvedValue({ data: { data: { ...account, emailDelivered: true } } });
+    const updated = { ...account, email: 'smith@example.com' };
+    myHrAccountApi.resendWelcome.mockResolvedValueOnce({ data: { data: { ...updated, emailDelivered: false } } })
+      .mockResolvedValueOnce({ data: { data: { ...updated, emailDelivered: true } } });
+    renderPage('HR');
+    const dialog = await openAccountForm(user);
+    await fillRequiredProfile(user, dialog);
+    await user.selectOptions(within(dialog).getByLabelText(/Reporting Manager/), 'hr-self');
+    await continueAndCreate(user);
+    fireEvent.click(await screen.findByRole('button', { name: /Edit email & resend/ }));
+    const modal = within(screen.getByRole('dialog', { name: 'Resend sign-in details' }));
+    fireEvent.change(modal.getByLabelText(/Personal Email/), { target: { value: updated.email } });
+    fireEvent.click(modal.getByText('Save and resend'));
+    expect(myHrAccountApi.resendWelcome).not.toHaveBeenCalled();
+    fireEvent.change(modal.getByLabelText(/Confirm new email/), { target: { value: updated.email } });
+    fireEvent.click(modal.getByText('Save and resend'));
+    expect(await modal.findByRole('alert')).toHaveTextContent('delivery failed');
+    expect(myHrAccountApi.resendWelcome).toHaveBeenCalledWith(account.userId, account.email, updated.email);
+    fireEvent.click(modal.getByText('Resend email'));
+    expect(await screen.findByText(/emailed to smith@example.com/)).toBeInTheDocument();
+    expect(myHrAccountApi.resendWelcome).toHaveBeenLastCalledWith(account.userId, updated.email, updated.email);
+    expect(myHrAccountApi.createEmployeeAccount).toHaveBeenCalledTimes(1);
+  });
+
   it('gives Company Admin only HR and Employee role options', async () => {
     const user = userEvent.setup();
     renderPage('COMPANY_ADMIN');
@@ -171,7 +198,7 @@ describe('EmployeeManagementPage account creation', () => {
     expect(role).toHaveValue('Employee');
     const managerSelect = await within(dialog).findByLabelText(/Reporting Manager/);
     expect(within(managerSelect).getByRole('option', { name: 'Anil Patel' })).toHaveValue('hr-self');
-    expect(within(managerSelect).getByRole('option', { name: 'Sarah Jones' })).toHaveValue('hr-sarah');
+    expect(within(managerSelect).getByRole('option', { name: 'Sarah Jones · HR' })).toHaveValue('hr-sarah');
     expect(within(managerSelect).queryByRole('option', { name: /TD001/ })).not.toBeInTheDocument();
     expect(within(managerSelect).queryByRole('option', { name: /TD002/ })).not.toBeInTheDocument();
     await fillRequiredProfile(user, dialog);

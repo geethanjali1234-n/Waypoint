@@ -1,3 +1,4 @@
+import { CST, toDate } from '../../utils/dateFormat';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext } from 'react-router-dom';
 import { useForm, useController, Controller } from 'react-hook-form';
@@ -248,7 +249,7 @@ export default function EditProfilePage() {
 
   const resumeHelperText =
     profile.resumeUploadedAt && profile.resumeSizeBytes != null
-      ? `Uploaded ${new Date(profile.resumeUploadedAt).toLocaleDateString()} · ${Math.round(profile.resumeSizeBytes / 1024)} KB`
+      ? `Uploaded ${toDate(profile.resumeUploadedAt).toLocaleDateString('en-US', { timeZone: CST, })} · ${Math.round(profile.resumeSizeBytes / 1024)} KB`
       : undefined;
 
   const photoPreviewSrc = removePhoto ? undefined : (photoPreviewUrl || resolveFileUrl(profile.profilePictureUrl));

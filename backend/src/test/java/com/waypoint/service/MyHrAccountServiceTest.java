@@ -368,6 +368,55 @@ class MyHrAccountServiceTest {
                 .thenThrow(new ForbiddenException("You do not have access to this resource"));
     }
 
+    private User pendingEmployee() {
+        User employee = User.builder().id("employee").role(UserRole.EMPLOYEE).loginId("TD001")
+                .organizationId("org-1").email("typo@example.com").passwordHash("old-hash")
+                .accountStatus(AccountStatus.ACTIVE).mustChangePassword(true).build();
+        when(userRepository.findById("employee")).thenReturn(java.util.Optional.of(employee));
+        when(employeeProfileRepository.findByUserId("employee")).thenReturn(java.util.Optional.of(
+                EmployeeProfile.builder().organizationId("org-1").createdByUserId("hr-1")
+                        .personalEmail(employee.getEmail()).employeeId("TD001").build()));
+        return employee;
+    }
+
+    @Test
+    void creatorCorrectsEmailAndReplacesTheTemporaryPassword() {
+        allowActor(UserRole.HR);
+        pendingEmployee();
+        when(userRepository.replaceWelcomeCredentials(eq("employee"), eq("org-1"), eq(UserRole.EMPLOYEE),
+                eq("typo@example.com"), eq("old-hash"), eq("right@example.com"), eq("bcrypt-hash"),
+                anyString(), any())).thenReturn(1L);
+        when(employeeProfileRepository.correctPersonalEmail(eq("employee"), eq("org-1"),
+                eq("typo@example.com"), eq("right@example.com"), any())).thenReturn(1L);
+        var result = service.resendWelcome("hr-1", "employee", "typo@example.com", "Right@example.com");
+        assertThat(result.emailDelivered()).isTrue();
+        assertThat(result.loginId()).isEqualTo("TD001");
+        verify(credentialDelivery).deliver("right@example.com", UserRole.EMPLOYEE, "Tardus Health",
+                "TD001", "Temporary9!", "org-1");
+    }
+
+    @Test
+    void completedSetupAndDuplicateAddressesBlockDelivery() {
+        allowActor(UserRole.COMPANY_ADMIN);
+        var employee = pendingEmployee();
+        when(userRepository.existsByEmail("taken@example.com")).thenReturn(true);
+        assertThatThrownBy(() -> service.resendWelcome("admin-1", "employee", "typo@example.com", "taken@example.com"))
+                .hasMessageContaining("already registered");
+        employee.setMustChangePassword(false);
+        assertThatThrownBy(() -> service.resendWelcome("admin-1", "employee", "typo@example.com", "right@example.com"))
+                .hasMessageContaining("not eligible");
+        verifyNoInteractions(passwordGenerator, credentialDelivery);
+    }
+
+    @Test
+    void concurrentPasswordChangePreventsSendingStaleCredentials() {
+        allowActor(UserRole.COMPANY_ADMIN);
+        pendingEmployee();
+        assertThatThrownBy(() -> service.resendWelcome("admin-1", "employee", "typo@example.com", "typo@example.com"))
+                .hasMessageContaining("Account changed");
+        verifyNoInteractions(credentialDelivery);
+    }
+
     private void allowActor(UserRole role) {
         when(authenticatedUserService.require(any(), any(), org.mockito.ArgumentMatchers.eq(false)))
                 .thenReturn(new MyHrAuthenticatedUserService.AuthenticatedMyHrUser(

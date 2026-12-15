@@ -1,3 +1,4 @@
+import { CST, toDate } from '../utils/dateFormat';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { renderAsync } from 'docx-preview';
@@ -10,11 +11,11 @@ import './EmployerApplicantsPage.css';
 function formatDate(value) {
   if (!value) return 'Not available';
 
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('en-US', { timeZone: CST,
     month: 'long',
     day: 'numeric',
     year: 'numeric',
-  }).format(new Date(value));
+  }).format(toDate(value));
 }
 
 function formatSalary(min, max) {

@@ -11,7 +11,7 @@ import java.time.ZoneId;
 @ConfigurationProperties(prefix = "waypoint.myhr.document-request-reminders")
 public class DocumentRequestReminderProperties {
     private boolean enabled = false;
-    private String zoneId = "America/Chicago";
+    private String zoneId = "Etc/GMT+6";
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }

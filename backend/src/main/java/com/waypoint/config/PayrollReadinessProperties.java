@@ -12,7 +12,7 @@ public class PayrollReadinessProperties {
     private List<Integer> employeeReminderDays = List.of(5, 7, 9, 10);
     private List<Integer> managementSummaryDays = List.of(7, 9, 10);
     private int batchSize = 250;
-    private String zoneId = "America/Chicago";
+    private String zoneId = "Etc/GMT+6";
 
     // No org-configurable work schedule exists yet, so a standard 8-hour day is
     // the default used both to (a) recognize daily overtime - approved hours

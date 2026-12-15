@@ -1,3 +1,4 @@
+import { CST, toDate } from '../../../utils/dateFormat';
 import { Button, Card } from '../../../components';
 import formatLocationWithoutZip from '../../../utils/formatLocation';
 import './EventDetailPane.css';
@@ -14,7 +15,7 @@ const EVENT_TYPE_LABEL = {
 
 function formatDateTime(dateStr) {
   if (!dateStr) return '—';
-  return new Date(dateStr).toLocaleString('en-US', {
+  return toDate(dateStr).toLocaleString('en-US', { timeZone: CST,
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -25,7 +26,7 @@ function formatDateTime(dateStr) {
 
 function formatDate(dateStr) {
   if (!dateStr) return '—';
-  return new Date(dateStr).toLocaleDateString('en-US', {
+  return toDate(dateStr).toLocaleDateString('en-US', { timeZone: CST,
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -62,7 +63,7 @@ export default function EventDetailPane({
   const isFull =
     event.capacity != null && event.registrationCount >= event.capacity && !isRegistered;
   const isPastDeadline =
-    event.registrationDeadline && new Date(event.registrationDeadline) < new Date();
+    event.registrationDeadline && toDate(event.registrationDeadline) < new Date();
 
   return (
     <div className="wp-event-detail">

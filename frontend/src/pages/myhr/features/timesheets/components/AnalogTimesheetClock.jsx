@@ -23,8 +23,8 @@ export default function AnalogTimesheetClock({
   }, []);
 
   const seconds = time.getSeconds();
-  const minutes = time.getMinutes();
-  const hours = time.getHours();
+  const minutes = time.getUTCMinutes();
+  const hours = ((time.getUTCHours() - 6 + 24) % 24);
 
   // Hand rotation degrees
   const secondDeg = seconds * 6;

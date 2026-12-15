@@ -1,3 +1,4 @@
+import { CST, toDate } from '../utils/dateFormat';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button, Loader, Pagination, ValidationMessage, StatusBadge } from '../components';
@@ -24,9 +25,9 @@ function eventStatusLabel(status) {
 
 function formatDateTime(value) {
   if (!value) return '—';
-  const date = new Date(value);
+  const date = toDate(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString('en-US', { timeZone: CST,
     month: 'short',
     day: 'numeric',
     year: 'numeric',
