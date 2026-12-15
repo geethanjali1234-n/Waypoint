@@ -1,3 +1,4 @@
+import StateInput from './StateInput';
 import { businessDay, formatDateOnly } from '../../../../utils/dateFormat';
 import { formatReportingManager } from '../../../../utils/reportingManagerLabel';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -15,7 +16,7 @@ import { isMobileDevice } from '../../../../utils/deviceDetection';
 import useIsMobileViewport from '../documentRequests/useIsMobileViewport';
 import { downloadReportExcel, downloadReportPdf } from '../reports/reportExport';
 import './employeeManagement.css';
-import { isInternationalPhone } from '../../../../utils/internationalPhone';
+import { hasNationalDigits, isInternationalPhone } from '../../../../utils/internationalPhone';
 import { EMPLOYMENT_TYPES } from '../../../../utils/employmentTypes';
 
 const COLUMNS = [
@@ -98,7 +99,11 @@ function accountErrors(form, actorRole) {
   const personName = /^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+)*$/u;
   if (form.firstName.trim() && !personName.test(form.firstName.trim())) errors.firstName = 'Enter a valid first name';
   if (form.lastName.trim() && !personName.test(form.lastName.trim())) errors.lastName = 'Enter a valid last name';
-  if (form.phoneNumber && !isInternationalPhone(form.phoneNumber)) errors.phoneNumber = 'Enter a phone number for the selected country';
+  if (form.phoneNumber && !hasNationalDigits(form.phoneNumber, 10)) {
+    errors.phoneNumber = 'Enter exactly 10 digits after the country code';
+  } else if (form.phoneNumber && !isInternationalPhone(form.phoneNumber)) {
+    errors.phoneNumber = 'Enter a phone number for the selected country';
+  }
   if (form.zipCode.trim() && !/^\d{5}$/.test(form.zipCode.trim())) errors.zipCode = 'Enter a valid 5-digit ZIP code';
   const targetRole = actorRole === 'HR' ? 'EMPLOYEE' : form.accountRole;
   if (actorRole === 'COMPANY_ADMIN' && !form.accountRole) errors.accountRole = 'Role is required';
@@ -869,7 +874,7 @@ export default function EmployeeManagementPage({ role }) {
         {role === 'COMPANY_ADMIN' ? <Dropdown name="accountRole" label="Role" value={form.accountRole} onChange={setField('accountRole')} options={ROLE_OPTIONS} placeholder="Select Role" error={errors.accountRole} required /> : <TextInput name="accountRole" label="Role" value="Employee" disabled />}
         <div className="myhr-feature__form-grid"><TextInput name="firstName" label="First Name" value={form.firstName} onChange={setField('firstName')} error={errors.firstName} maxLength={100} required /><TextInput name="lastName" label="Last Name" value={form.lastName} onChange={setField('lastName')} error={errors.lastName} maxLength={100} required /></div>
         <EmailInput name="personalEmail" label="Personal Email" value={form.personalEmail} onChange={setField('personalEmail')} error={errors.personalEmail} required />
-        <div className="myhr-feature__form-grid"><PhoneInput international name="phoneNumber" label="Phone Number" value={form.phoneNumber} onChange={setField('phoneNumber')} error={errors.phoneNumber} required /><TextInput name="designation" label="Designation" value={form.designation} onChange={setField('designation')} error={errors.designation} placeholder="e.g. Software Engineer" maxLength={120} required /></div>
+        <div className="myhr-feature__form-grid"><PhoneInput international maxNationalDigits={10} name="phoneNumber" label="Phone Number" value={form.phoneNumber} onChange={setField('phoneNumber')} error={errors.phoneNumber} required /><TextInput name="designation" label="Designation" value={form.designation} onChange={setField('designation')} error={errors.designation} placeholder="e.g. Software Engineer" maxLength={120} required /></div>
         <div className="myhr-feature__form-grid"><Dropdown name="employmentType" label="Employment Type" value={form.employmentType} onChange={setField('employmentType')} options={EMPLOYMENT_TYPES} error={errors.employmentType} required /><TextInput name="startDate" label="Start Date" type="date" value={form.startDate} onChange={setField('startDate')} error={errors.startDate} required /></div>
         <div className="employee-management__address-autocomplete">
           <TextInput name="streetAddress" label="Street Address" value={form.streetAddress} onChange={setField('streetAddress')} error={errors.streetAddress} required />
@@ -879,7 +884,7 @@ export default function EmployeeManagementPage({ role }) {
             {addressSuggestions.map((suggestion) => <li key={suggestion.id}><button type="button" onClick={() => selectAddressSuggestion(suggestion)}>{suggestion.displayAddress}</button></li>)}
           </ul>}
         </div>
-        <div className="myhr-feature__form-grid"><TextInput name="city" label="City" value={form.city} onChange={setField('city')} error={errors.city} maxLength={100} required /><TextInput name="state" label="State" value={form.state} onChange={setField('state')} error={errors.state} maxLength={100} required /></div>
+        <div className="myhr-feature__form-grid"><TextInput name="city" label="City" value={form.city} onChange={setField('city')} error={errors.city} maxLength={100} required /><StateInput value={form.state} onChange={setField('state')} error={errors.state} /></div>
         <TextInput name="zipCode" label="ZIP Code" value={form.zipCode} onChange={setField('zipCode')} error={errors.zipCode} required />
         {targetRole && <Dropdown name="reportingManagerUserId" label="Reporting Manager" value={form.reportingManagerUserId} onChange={setField('reportingManagerUserId')} options={managers.map((manager) => ({ value: manager.userId, label: managerLabel(manager) }))} placeholder={loadingManagers ? 'Loading reporting managers…' : 'Select HR or Company Admin'} error={errors.reportingManagerUserId} disabled={loadingManagers} required />}
       </form> : <div className="employee-management__account-review"><dl><div><dt>Name</dt><dd>{form.firstName.trim()} {form.lastName.trim()}</dd></div><div><dt>Role</dt><dd>{targetRole === 'HR' ? 'HR' : 'Employee'}</dd></div><div><dt>Personal Email</dt><dd>{form.personalEmail.trim()}</dd></div><div><dt>Phone Number</dt><dd>{form.phoneNumber.trim()}</dd></div><div><dt>Designation</dt><dd>{form.designation.trim()}</dd></div><div><dt>Employment Type</dt><dd>{EMPLOYMENT_TYPES.find((item) => item.value === form.employmentType)?.label}</dd></div><div><dt>Start Date</dt><dd>{formatDate(form.startDate)}</dd></div><div><dt>Address</dt><dd>{form.streetAddress.trim()}, {form.city.trim()}, {form.state.trim()} {form.zipCode.trim()}</dd></div><div><dt>Reporting Manager</dt><dd>{managerLabel(managers.find((manager) => manager.userId === form.reportingManagerUserId) || { loginId: form.reportingManagerUserId })}</dd></div><div><dt>User/Employee ID</dt><dd>Auto-generated when account is created</dd></div></dl></div>}</>}

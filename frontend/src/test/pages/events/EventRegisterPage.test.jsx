@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -61,7 +61,12 @@ function renderPage(initialEntry = '/events/event-1/register') {
   );
 }
 
+afterEach(() => vi.useRealTimers());
+
 beforeEach(() => {
+  // Keep registration open relative to the November 2026 fixture deadline.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-20T12:00:00Z'));
   vi.clearAllMocks();
   localStorage.setItem('accessToken', 'valid-token');
 });

@@ -217,7 +217,9 @@ class MyHrSharedDataModelTest {
                         ProfileChangeField.PERSONAL_EMAIL,
                         ProfileChangeField.PHONE_NUMBER,
                         ProfileChangeField.ADDRESS,
-                        ProfileChangeField.DESIGNATION);
+                        ProfileChangeField.DESIGNATION,
+                        ProfileChangeField.EMPLOYMENT_TYPE,
+                        ProfileChangeField.START_DATE);
         assertThat(AuditActionType.values()).contains(
                 AuditActionType.REPORTING_MANAGER_CHANGED,
                 AuditActionType.PROFILE_CHANGED,

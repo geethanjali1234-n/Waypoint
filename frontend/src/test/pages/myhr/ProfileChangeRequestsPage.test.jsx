@@ -27,9 +27,9 @@ it('keeps the latest comparison when an earlier request detail arrives late', as
     : Promise.resolve(detailResponse({ id: 'req-hr', fieldName: 'DESIGNATION', existingValue: 'Associate', requestedValue: 'Manager', requestReason: 'Current selection' })));
   const user = userEvent.setup();
   renderAdminPage();
-  await user.click(within((await screen.findByText('Emma Employee')).closest('tr')).getByRole('button', { name: 'Review Request' }));
-  await user.click(within(screen.getByText('Hank HR').closest('tr')).getByRole('button', { name: 'Review Request' }));
-  const pane = screen.getByRole('region', { name: 'Review Profile Change Request' });
+  await user.click(within((await screen.findByText(/Emma Employee$/)).closest('article')).getByRole('button', { name: 'Review Request' }));
+  await user.click(within(screen.getByText(/Hank HR$/).closest('article')).getByRole('button', { name: 'Review Request' }));
+  const pane = screen.getByRole('dialog', { name: 'Review Profile Change Request' });
   expect(await within(pane).findByText('Current selection')).toBeInTheDocument();
   await act(async () => resolveOlder(detailResponse({ id: 'req-emp', requestReason: 'Earlier selection' })));
   expect(within(pane).queryByText('Earlier selection')).not.toBeInTheDocument();
@@ -136,7 +136,7 @@ describe('ProfileChangeRequestsPage (COMPANY_ADMIN)', () => {
     myHrProfileChangeApi.listForAdmin.mockResolvedValue(listResponse());
     renderAdminPage();
 
-    expect(await screen.findByText('Priya Shah')).toBeInTheDocument();
+    expect(await screen.findByText(/Priya Shah$/)).toBeInTheDocument();
     expect(screen.getAllByText(/^Riley Chen \(HR\)$/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Jordan Lee/)).not.toBeInTheDocument();
   });
@@ -148,7 +148,7 @@ describe('ProfileChangeRequestsPage (COMPANY_ADMIN)', () => {
 
     expect(await screen.findByText('Loading requests…')).toBeInTheDocument();
     resolveList(listResponse());
-    expect(await screen.findByText('Priya Shah')).toBeInTheDocument();
+    expect(await screen.findByText(/Priya Shah$/)).toBeInTheDocument();
   });
 
   it('shows an error state with a working retry when the list fails to load', async () => {
@@ -161,7 +161,7 @@ describe('ProfileChangeRequestsPage (COMPANY_ADMIN)', () => {
     myHrProfileChangeApi.listForAdmin.mockResolvedValueOnce(listResponse());
     await user.click(screen.getByRole('button', { name: 'Try Again' }));
 
-    expect(await screen.findByText('Priya Shah')).toBeInTheDocument();
+    expect(await screen.findByText(/Priya Shah$/)).toBeInTheDocument();
   });
 
   it('loads real request detail on Review Request, and never shows unrelated personal data', async () => {
@@ -231,7 +231,7 @@ describe('ProfileChangeRequestsPage (COMPANY_ADMIN)', () => {
     await user.click(await screen.findByRole('button', { name: 'Review Request' }));
     await screen.findByText('Number changed');
     await user.click(screen.getByRole('button', { name: 'Reject Request' }));
-    await user.type(screen.getByLabelText(/Processing Comment/), 'Needs verification');
+    await user.type(screen.getByLabelText(/Reason for rejection/), 'Needs verification');
     await user.click(screen.getByRole('button', { name: 'Confirm Rejection' }));
 
     await vi.waitFor(() => expect(myHrProfileChangeApi.reject).toHaveBeenCalledWith('request-1', 'Needs verification'));
@@ -260,7 +260,7 @@ describe('ProfileChangeRequestsPage (COMPANY_ADMIN)', () => {
     myHrProfileChangeApi.listForAdmin.mockResolvedValue(listResponse());
     renderAdminPage();
 
-    await screen.findByText('Priya Shah');
+    await screen.findByText(/Priya Shah$/);
     expect(screen.queryByRole('button', { name: 'Request a Change' })).not.toBeInTheDocument();
     expect(myHrProfileChangeApi.listForAdmin).toHaveBeenCalled();
   });
@@ -276,7 +276,7 @@ describe('ProfileChangeRequestsPage (COMPANY_ADMIN)', () => {
 
     // No click on "Review Request" - the request-1 detail loads and its
     // review modal opens on its own, straight from the notification link.
-    expect(await screen.findByRole('region', { name: 'Review Profile Change Request' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Review Profile Change Request' })).toBeInTheDocument();
     expect(await screen.findByText('Number changed')).toBeInTheDocument();
     expect(myHrProfileChangeApi.getDetail).toHaveBeenCalledWith('request-1');
   });
@@ -290,7 +290,7 @@ describe('ProfileChangeRequestsPage (COMPANY_ADMIN)', () => {
     );
 
     // The organization requests list still renders normally...
-    expect(await screen.findByText('Priya Shah')).toBeInTheDocument();
+    expect(await screen.findByText(/Priya Shah$/)).toBeInTheDocument();
     // ...but nothing was ever fetched or opened for an id that isn't in this
     // reviewer's own authorized, already-scoped queue - no blank/broken modal.
     expect(myHrProfileChangeApi.getDetail).not.toHaveBeenCalled();
@@ -323,7 +323,7 @@ describe('ProfileChangeRequestsPage (HR reviewer)', () => {
     expect(await screen.findByRole('button', { name: /Request a Change/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Assigned Requests/ })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Profile request workspace' })).toBeInTheDocument();
-    expect(screen.queryByText('Priya Shah')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Priya Shah$/)).not.toBeInTheDocument();
   });
 
   it('loads requests assigned to HR through the same reviewer API as admin', async () => {
@@ -332,7 +332,7 @@ describe('ProfileChangeRequestsPage (HR reviewer)', () => {
     renderHrPage();
     await openHrAssignedRequests(user);
 
-    expect(await screen.findByText('Priya Shah')).toBeInTheDocument();
+    expect(await screen.findByText(/Priya Shah$/)).toBeInTheDocument();
     expect(myHrProfileChangeApi.listForAdmin).toHaveBeenCalled();
   });
 
@@ -347,10 +347,10 @@ describe('ProfileChangeRequestsPage (HR reviewer)', () => {
 
     // Lands directly on the Assigned Requests queue - the two-card chooser
     // (Request a Change / Assigned Requests) never appears.
-    expect(await screen.findByText('Priya Shah')).toBeInTheDocument();
+    expect(await screen.findByText(/Priya Shah$/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Assigned Requests' })).not.toBeInTheDocument();
     // And the request that triggered the notification opens for review on its own.
-    expect(await screen.findByRole('region', { name: 'Review Profile Change Request' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Review Profile Change Request' })).toBeInTheDocument();
     expect(await screen.findByText('Number changed')).toBeInTheDocument();
     expect(myHrProfileChangeApi.getDetail).toHaveBeenCalledWith('request-1');
   });
@@ -371,8 +371,8 @@ describe('ProfileChangeRequestsPage (HR reviewer)', () => {
     renderHrPage();
     await openHrAssignedRequests(user);
 
-    await screen.findByText('Pending New');
-    const names = within(screen.getByRole('table')).getAllByRole('row').slice(1).map((row) => row.querySelector('strong').textContent);
+    await screen.findByText(/Pending New$/);
+    const names = screen.getAllByRole('article').map((card) => card.querySelector('strong').textContent.split(' · ').pop());
     expect(names).toEqual([
       'Pending New',
       'Pending Old',
@@ -387,7 +387,7 @@ describe('ProfileChangeRequestsPage (HR reviewer)', () => {
     renderHrPage();
     await openHrAssignedRequests(user);
 
-    await screen.findByText('Priya Shah');
+    await screen.findByText(/Priya Shah$/);
     expect(screen.queryByLabelText('Reporting Manager')).not.toBeInTheDocument();
   });
 
@@ -442,7 +442,7 @@ describe('ProfileChangeRequestsPage (EMPLOYEE/HR self-service)', () => {
     myHrProfileChangeApi.listMine.mockResolvedValue(listResponse());
     render(<MemoryRouter><ProfileChangeRequestsPage role="EMPLOYEE" /></MemoryRouter>);
 
-    expect(await screen.findByText('Priya Shah')).toBeInTheDocument();
+    expect(await screen.findByText(/Priya Shah$/)).toBeInTheDocument();
     expect(myHrProfileChangeApi.listMine).toHaveBeenCalled();
   });
 
@@ -736,42 +736,42 @@ describe('ProfileChangeRequestsPage (Request Type filter)', () => {
 
   it('does not render a Reporting Manager filter control', async () => {
     renderAdminPage();
-    await screen.findByText('Emma Employee');
+    await screen.findByText(/Emma Employee$/);
     expect(screen.queryByLabelText('Reporting Manager')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Request Type')).toBeInTheDocument();
   });
 
   it('Request Type "All requests" shows both Employee and HR requests', async () => {
     renderAdminPage();
-    expect(await screen.findByText('Emma Employee')).toBeInTheDocument();
-    expect(screen.getByText('Hank HR')).toBeInTheDocument();
+    expect(await screen.findByText(/Emma Employee$/)).toBeInTheDocument();
+    expect(screen.getByText(/Hank HR$/)).toBeInTheDocument();
   });
 
   it('Request Type "Employee requests" shows only Employee requests', async () => {
     const user = userEvent.setup();
     renderAdminPage();
-    await screen.findByText('Emma Employee');
+    await screen.findByText(/Emma Employee$/);
 
     await user.selectOptions(screen.getByLabelText('Request Type'), 'EMPLOYEE');
 
-    expect(screen.getByText('Emma Employee')).toBeInTheDocument();
-    expect(screen.queryByText('Hank HR')).not.toBeInTheDocument();
+    expect(screen.getByText(/Emma Employee$/)).toBeInTheDocument();
+    expect(screen.queryByText(/Hank HR$/)).not.toBeInTheDocument();
   });
 
   it('Request Type "HR requests" shows only HR requests', async () => {
     const user = userEvent.setup();
     renderAdminPage();
-    await screen.findByText('Emma Employee');
+    await screen.findByText(/Emma Employee$/);
 
     await user.selectOptions(screen.getByLabelText('Request Type'), 'HR');
 
-    expect(screen.getByText('Hank HR')).toBeInTheDocument();
-    expect(screen.queryByText('Emma Employee')).not.toBeInTheDocument();
+    expect(screen.getByText(/Hank HR$/)).toBeInTheDocument();
+    expect(screen.queryByText(/Emma Employee$/)).not.toBeInTheDocument();
   });
 
   it('reporting-manager information still appears on the request card', async () => {
     renderAdminPage();
-    await screen.findByText('Emma Employee');
+    await screen.findByText(/Emma Employee$/);
     // Removed from the filters, but still shown as card metadata.
     expect(screen.getAllByText(/Reporting Manager:/).length).toBeGreaterThan(0);
   });
@@ -787,7 +787,7 @@ describe('MyHrFeaturePage back control (via Profile Change Requests page)', () =
     const previousSession = localStorage.getItem('myHrAuthenticatedUser');
     localStorage.setItem('myHrAuthenticatedUser', JSON.stringify({ role: 'COMPANY_ADMIN', loginId: 'TDADMIN' }));
     renderAdminPage();
-    await screen.findByText('Emma Employee');
+    await screen.findByText(/Emma Employee$/);
     expect(screen.getByRole('heading', { name: 'Profile Change Requests' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Back$/ })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /workspace home/ })).toHaveAttribute('href', '/myhr/admin/dashboard');
@@ -819,10 +819,10 @@ describe('Profile change request workspace', () => {
     ] } });
     const user = userEvent.setup();
     renderAdminPage();
-    const table = await screen.findByRole('table');
-    expect(within(table).getAllByRole('row')).toHaveLength(3);
+    const table = (await screen.findAllByRole('article'))[0].parentElement;
+    expect(within(table).getAllByRole('article')).toHaveLength(2);
     await user.click(screen.getByRole('button', { name: 'Pending 1' }));
-    expect(within(table).getAllByRole('row')).toHaveLength(2);
+    expect(within(table).getAllByRole('article')).toHaveLength(1);
     expect(within(table).queryByText(/Alex Approved/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'All requests 2' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Approved 1' }));
@@ -852,7 +852,7 @@ it('resolves the reviewer label only when its user ID matches the returned manag
   const user = userEvent.setup();
   renderAdminPage();
   await user.click(await screen.findByRole('button', { name: 'View Details' }));
-  const dialog = await screen.findByRole('region', { name: 'Review Profile Change Request' });
+  const dialog = await screen.findByRole('dialog', { name: 'Review Profile Change Request' });
   const label = await within(dialog).findByText('Reviewed By');
   expect(label.nextElementSibling).toHaveTextContent('Riley Chen');
   expect(label.nextElementSibling).not.toHaveTextContent('hr-1');
@@ -866,7 +866,7 @@ it('shows the selected request ID even when the detail response omits its ID', a
   const user = userEvent.setup();
   renderAdminPage();
   await user.click(await screen.findByRole('button', { name: 'Review Request' }));
-  const dialog = await screen.findByRole('region', { name: 'Review Profile Change Request' });
+  const dialog = await screen.findByRole('dialog', { name: 'Review Profile Change Request' });
   expect(await within(dialog).findByText('request-1')).toBeInTheDocument();
 });
 
@@ -879,7 +879,7 @@ it('displays a short request reference while retaining the database ID for API c
   const user = userEvent.setup();
   renderAdminPage();
   await user.click(await screen.findByRole('button', { name: 'Review Request' }));
-  const dialog = await screen.findByRole('region', { name: 'Review Profile Change Request' });
+  const dialog = await screen.findByRole('dialog', { name: 'Review Profile Change Request' });
   expect(await within(dialog).findByText('REQ-2FE2B38A')).toHaveAttribute('title', id);
   expect(within(dialog).queryByText(id)).not.toBeInTheDocument();
   expect(myHrProfileChangeApi.getDetail).toHaveBeenCalledWith(id);
@@ -894,7 +894,7 @@ it('shows a readable reviewer reference when the API does not supply the reviewe
   const user = userEvent.setup();
   renderAdminPage();
   await user.click(await screen.findByRole('button', { name: 'View Details' }));
-  const dialog = await screen.findByRole('region', { name: 'Review Profile Change Request' });
+  const dialog = await screen.findByRole('dialog', { name: 'Review Profile Change Request' });
   expect(await within(dialog).findByText('USER-B49C1B93')).toHaveAttribute('title', reviewerId);
   expect(within(dialog).queryByText(reviewerId)).not.toBeInTheDocument();
 });

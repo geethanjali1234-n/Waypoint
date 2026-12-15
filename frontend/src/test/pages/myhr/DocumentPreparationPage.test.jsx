@@ -63,8 +63,8 @@ const GENERIC_CASES = [
     fill: async (user) => {
       await user.selectOptions(screen.getByLabelText(/^Salutation/), 'MR');
       await user.type(screen.getByLabelText(/^Designation/), 'Software Engineer');
-      await user.type(screen.getByLabelText(/^Employment Start Date/), '2023-01-01');
-      await user.type(screen.getByLabelText(/^Last Working Date/), '2026-01-01');
+      await user.type(screen.getByLabelText(/^Employment Start Date/), '01-01-2023');
+      await user.type(screen.getByLabelText(/^Last Working Date/), '01-01-2026');
     },
   },
   {
@@ -74,7 +74,7 @@ const GENERIC_CASES = [
       await user.type(screen.getByLabelText(/^Designation/), 'Software Engineer');
       await user.selectOptions(screen.getByLabelText(/^Salutation/), 'MS');
       await user.type(screen.getByLabelText(/^Annual Salary/), '95,000');
-      await user.type(screen.getByLabelText(/^Employment Start Date/), '2023-01-01');
+      await user.type(screen.getByLabelText(/^Employment Start Date/), '01-01-2023');
     },
   },
   {
@@ -83,7 +83,7 @@ const GENERIC_CASES = [
     fill: async (user) => {
       await user.type(screen.getByLabelText(/^Job Title \/ Designation/), 'Software Engineer');
       await user.type(screen.getByLabelText(/^Work Location/), 'Austin, TX');
-      await user.type(screen.getByLabelText(/^Training Start Date/), '2024-01-15');
+      await user.type(screen.getByLabelText(/^Training Start Date/), '01-15-2024');
     },
   },
   {
@@ -219,8 +219,8 @@ describe('Generic document preparation workflow', () => {
     await screen.findByText('TD001 - John Doe');
     await user.selectOptions(screen.getByLabelText(/^Salutation/), 'MR');
     await user.type(screen.getByLabelText(/^Designation/), 'Software Engineer');
-    await user.type(screen.getByLabelText(/^Employment Start Date/), '2023-01-01');
-    await user.type(screen.getByLabelText(/^Last Working Date/), '2026-01-01');
+    await user.type(screen.getByLabelText(/^Employment Start Date/), '01-01-2023');
+    await user.type(screen.getByLabelText(/^Last Working Date/), '01-01-2026');
     await user.type(screen.getByLabelText(/^Employee Email/), 'john.doe@example.com');
     await addRequiredSignature(user);
     await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -342,7 +342,7 @@ describe('Generic document preparation workflow', () => {
     await screen.findByText('TD001 - John Doe');
     await waitFor(() => expect(screen.getByLabelText(/^Employee Email/)).toHaveValue('john.doe@tardus.com'));
     expect(screen.getByLabelText(/^Designation/)).toHaveValue('Software Engineer');
-    expect(screen.getByLabelText(/^Employment Start Date/)).toHaveValue('2023-01-02');
+    expect(screen.getByLabelText(/^Employment Start Date/)).toHaveValue('01-02-2023');
     expect(screen.queryByLabelText(/^Work Location/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/^Roles & Responsibilities/)).not.toBeInTheDocument();
   });

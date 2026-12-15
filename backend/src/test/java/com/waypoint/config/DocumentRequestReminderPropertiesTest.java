@@ -19,11 +19,11 @@ class DocumentRequestReminderPropertiesTest {
             .withUserConfiguration(Config.class);
 
     @Test
-    void defaultsToDisabledInChicagoTime() {
+    void defaultsToDisabledInFixedCentralStandardTime() {
         runner.run(context -> {
             var properties = context.getBean(DocumentRequestReminderProperties.class);
             assertThat(properties.isEnabled()).isFalse();
-            assertThat(properties.zone()).isEqualTo(ZoneId.of("America/Chicago"));
+            assertThat(properties.zone()).isEqualTo(ZoneId.of("Etc/GMT+6"));
         });
     }
 

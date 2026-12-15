@@ -12,6 +12,8 @@ export default function useDialogFocus(activeKey, onClose) {
     const controls = () => [...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]')];
     controls()[0]?.focus();
     const keydown = (event) => {
+      // Let an open combobox dismiss its own suggestions before closing the dialog.
+      if (event.key === 'Escape' && event.target.matches?.('[role="combobox"][aria-expanded="true"]')) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close.current?.(); }
       if (event.key !== 'Tab') return;
       const elements = controls();
