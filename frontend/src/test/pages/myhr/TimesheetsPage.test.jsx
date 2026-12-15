@@ -803,7 +803,7 @@ describe('TimesheetsPage', () => {
     expect(screen.queryByText('No direct-report timesheets found.')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^(View details|Review)$/ })).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('tab', { name: 'My Timesheets' }));
-    expect(screen.getByRole('heading', { name: /You're \d of 5 days in\./ })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'What would you like to do?' })).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
@@ -871,7 +871,7 @@ describe('TimesheetsPage', () => {
 
     await userEvent.setup().click(await screen.findByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
-    expect(screen.getByText('Total hours').closest('article')).toHaveTextContent('15.50h');
+    expect(screen.getByText('Recorded & pending in place').closest('article')).toHaveTextContent('15.50h');
     expect(screen.getByRole('button', { name: 'Next period' })).toBeEnabled();
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'Previous period' }));
@@ -1087,7 +1087,7 @@ describe('TimesheetsPage', () => {
 
     await user.click(await screen.findByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
-    expect(screen.getByText('Total hours').closest('article')).toHaveTextContent('0.00h');
+    expect(screen.getByText('Recorded & pending in place').closest('article')).toHaveTextContent('0.00h');
     expect(screen.queryByText('6.00h')).not.toBeInTheDocument();
     expect(screen.queryByText('14.00h')).not.toBeInTheDocument();
   });
@@ -1577,7 +1577,7 @@ describe('TimesheetsPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Back' }));
 
-    expect(await screen.findByRole('heading', { name: /You're \d of 5 days in\./ })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'What would you like to do?' })).toBeInTheDocument();
   });
 
   it('closing a detail modal opened from history returns to history, not the overview or dashboard', async () => {
@@ -1597,7 +1597,7 @@ describe('TimesheetsPage', () => {
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Submitted timesheets' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: /You're \d of 5 days in\./ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'What would you like to do?' })).not.toBeInTheDocument();
   });
 
   it('navigates directly to Submitted Timesheets from the submission success screen', async () => {
@@ -2234,8 +2234,8 @@ describe('TimesheetsPage', () => {
 
     // Must be blocked with error messages
     expect(timesheetApi.create).not.toHaveBeenCalled();
-    expect(await screen.findByText('A supporting document is mandatory before submitting your timesheet.')).toBeInTheDocument();
-    expect(await screen.findByText('Please upload a supporting timesheet document before submitting.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit timesheet' })).toBeDisabled();
+    expect(screen.getByText(/A supporting document is mandatory before submitting\./)).toBeInTheDocument();
 
     // Once a document is uploaded, clicking submit succeeds
     documentApi.upload.mockResolvedValue({
@@ -2247,7 +2247,8 @@ describe('TimesheetsPage', () => {
 
     await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'signed_card.pdf', { type: 'application/pdf' }));
     expect(await screen.findByText('Attached timesheet: signed_card.pdf')).toBeInTheDocument();
-    expect(screen.queryByText('A supporting document is mandatory before submitting your timesheet.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/A supporting document is mandatory before submitting\./)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit timesheet' })).toBeEnabled();
 
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
     expect(timesheetApi.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -2657,7 +2658,7 @@ describe('TimesheetsPage', () => {
     expect(screen.getByText('Page 1 of 2')).toBeInTheDocument();
 
     // Click Next
-    const nextBtn = screen.getByRole('button', { name: 'Next page' });
+    const nextBtn = within(screen.getByRole('navigation', { name: 'Pagination' })).getByRole('button', { name: 'Next' });
     await user.click(nextBtn);
 
     // Page 2 shows items 02 and 01
@@ -2668,7 +2669,7 @@ describe('TimesheetsPage', () => {
     expect(screen.getByText('Page 2 of 2')).toBeInTheDocument();
 
     // Click Previous
-    const prevBtn = screen.getByRole('button', { name: 'Previous page' });
+    const prevBtn = within(screen.getByRole('navigation', { name: 'Pagination' })).getByRole('button', { name: 'Previous' });
     await user.click(prevBtn);
     expect(screen.getByText('Page 1 of 2')).toBeInTheDocument();
 

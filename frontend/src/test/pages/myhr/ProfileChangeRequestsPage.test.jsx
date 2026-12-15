@@ -33,8 +33,8 @@ it('keeps the latest comparison when an earlier request detail arrives late', as
   expect(await within(pane).findByText('Current selection')).toBeInTheDocument();
   await act(async () => resolveOlder(detailResponse({ id: 'req-emp', requestReason: 'Earlier selection' })));
   expect(within(pane).queryByText('Earlier selection')).not.toBeInTheDocument();
-  expect(within(pane).getByText('On file').nextElementSibling).toHaveTextContent('Associate');
-  expect(within(pane).getByText('Requested').nextElementSibling).toHaveTextContent('Manager');
+  expect(within(pane).getByText('CURRENT (FROM)').parentElement.nextElementSibling).toHaveTextContent('Associate');
+  expect(within(pane).getByText('NEW (TO)').parentElement.nextElementSibling).toHaveTextContent('Manager');
 });
 
 const listResponse = (overrides = {}) => ({
@@ -316,7 +316,7 @@ describe('ProfileChangeRequestsPage (HR reviewer)', () => {
     myHrEmployeeApi.getMine.mockResolvedValue(ownProfileResponse());
   });
 
-  it('offers request and review workspaces as filter pills before either section', async () => {
+  it('offers request and review workspaces as action cards before either section', async () => {
     myHrProfileChangeApi.listForAdmin.mockResolvedValue(listResponse());
     renderHrPage();
 
