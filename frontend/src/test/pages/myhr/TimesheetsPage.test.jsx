@@ -197,7 +197,7 @@ describe('TimesheetsPage', () => {
     expect(within(route).getByText('7.50h')).toBeInTheDocument();
     expect(within(route).getByText('Not logged').closest('li')).toHaveAttribute('aria-current', 'step');
     expect(within(route).queryByText('0.00h')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Enter Timesheet' })).toHaveTextContent('Log hours');
+    expect(screen.getByRole('button', { name: /Enter Timesheet/ })).toHaveTextContent('Log hours');
   });
 
   it('opens the standard-week action through the existing entry flow without saving or filling future days', async () => {
@@ -310,7 +310,7 @@ describe('TimesheetsPage', () => {
     } } });
     timesheetApi.create.mockResolvedValue({ data: { data: record({ status: 'SUBMITTED', supportingDocumentId: 'import-doc' }) } });
     renderPage('EMPLOYEE');
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.selectOptions(screen.getByLabelText('Document date format'), 'DMY');
     await user.upload(screen.getByLabelText('Timesheet document'), new File(['Date,Hours'], 'company.csv', { type: 'text/csv' }));
     expect(await screen.findByRole('heading', { name: 'Add daily hours' })).toBeInTheDocument();
@@ -333,7 +333,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({ data: { data: { id: 'scan-doc', fileName: 'scan.pdf' } } });
     documentApi.parseTimesheet.mockRejectedValue(new Error('Unavailable'));
     renderPage('EMPLOYEE');
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.upload(screen.getByLabelText('Timesheet document'), new File(['scan'], 'scan.pdf', { type: 'application/pdf' }));
     expect(await screen.findByRole('heading', { name: 'Choose your date range' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
@@ -365,7 +365,7 @@ describe('TimesheetsPage', () => {
     timesheetApi.create.mockResolvedValue({ data: { data: record({ status: 'SUBMITTED' }) } });
 
     renderPage('EMPLOYEE');
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.upload(
       screen.getByLabelText('Timesheet document'),
       [new File(['a'], 'week1.csv', { type: 'text/csv' }), new File(['b'], 'week2.csv', { type: 'text/csv' })],
@@ -410,7 +410,7 @@ describe('TimesheetsPage', () => {
       } } });
 
     renderPage('EMPLOYEE');
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.upload(
       screen.getByLabelText('Timesheet document'),
       [new File(['a'], 'scan1.pdf', { type: 'application/pdf' }), new File(['b'], 'scan2.pdf', { type: 'application/pdf' })],
@@ -436,7 +436,7 @@ describe('TimesheetsPage', () => {
       entries: [{ workDate: '2026-09-01', hoursWorked: 6, description: 'Corrected' }],
     } } });
     renderPage('EMPLOYEE');
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.upload(screen.getByLabelText('Timesheet document'), new File(['x'], 'changed.csv', { type: 'text/csv' }));
     await user.click(await screen.findByRole('button', { name: 'Confirm re-edit' }));
     expect(screen.getByLabelText('Hours')).toHaveValue(6);
@@ -520,7 +520,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     expect(await screen.findByRole('heading', { name: 'My Timesheets' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     expect(screen.getByRole('heading', { name: 'Choose your date range' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
@@ -545,7 +545,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     expect(await screen.findByRole('heading', { name: 'My Timesheets' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await pickDateRange(user, 'Timesheet period', { startKey: '2026-09-01', endKey: '2026-09-03' });
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
@@ -584,7 +584,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     expect(await screen.findByRole('heading', { name: 'My Timesheets' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
 
@@ -604,7 +604,7 @@ describe('TimesheetsPage', () => {
 
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
     const hoursInput = screen.getAllByLabelText('Hours')[0];
@@ -636,7 +636,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
     const table = await screen.findByRole('table');
     // Individual record should have View details, but NOT Download button
     expect(within(table).getByRole('button', { name: /^(View details|Review)$/ })).toBeInTheDocument();
@@ -669,7 +669,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
     const hoursInput = screen.getAllByLabelText('Hours')[0];
@@ -684,7 +684,7 @@ describe('TimesheetsPage', () => {
 
     expect(await screen.findByRole('heading', { name: 'Timesheet submitted' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Back to overview' }));
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
 
     const table = await screen.findByRole('table');
     expect(within(table).getByRole('button', { name: /^(View details|Review)$/ })).toBeInTheDocument();
@@ -715,7 +715,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
     const rows = within(await screen.findByRole('table')).getAllByRole('row');
 
     expect(rows[1]).toHaveTextContent('Sep 14 - 27, 2026');
@@ -757,7 +757,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
 
     // Pick a fresh week that does not overlap the approved one
@@ -785,7 +785,7 @@ describe('TimesheetsPage', () => {
 
     // View Hours still shows the approved week alongside the newly pending day
     await user.click(screen.getByRole('button', { name: 'Back to overview' }));
-    await user.click(screen.getByRole('button', { name: 'View Hours' }));
+    await user.click(screen.getByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
     expect(screen.getAllByText('Approved').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('Pending').length).toBeGreaterThanOrEqual(1);
@@ -804,7 +804,7 @@ describe('TimesheetsPage', () => {
     expect(screen.getByRole('button', { name: /^(View details|Review)$/ })).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('tab', { name: 'My Timesheets' }));
     expect(screen.getByRole('heading', { name: /You're \d of 5 days in\./ })).toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole('button', { name: 'View Hours' }));
+    await userEvent.setup().click(screen.getByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
   });
@@ -868,7 +868,7 @@ describe('TimesheetsPage', () => {
 
     renderPage('EMPLOYEE');
 
-    await userEvent.setup().click(await screen.findByRole('button', { name: 'View Hours' }));
+    await userEvent.setup().click(await screen.findByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
     expect(screen.getByText('15.50h')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Next period' })).toBeEnabled();
@@ -907,7 +907,7 @@ describe('TimesheetsPage', () => {
 
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'View Hours' }));
+    await user.click(await screen.findByRole('button', { name: /View Hours/ }));
     await user.click(screen.getByRole('button', { name: /Select date range/i }));
     const picker = screen.getByRole('dialog', { name: 'Select date range' });
     await user.click(within(picker).getByRole('button', { name: /Sep 1, 2026 8.00h/i }));
@@ -955,7 +955,7 @@ describe('TimesheetsPage', () => {
 
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'View Hours' }));
+    await user.click(await screen.findByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
 
     // No day/week/month view switcher any more
@@ -1037,7 +1037,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     expect(await screen.findByRole('heading', { name: 'My Timesheets' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
 
@@ -1084,7 +1084,7 @@ describe('TimesheetsPage', () => {
 
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'View Hours' }));
+    await user.click(await screen.findByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
     expect(screen.getByText('0.00h')).toBeInTheDocument();
     expect(screen.queryByText('6.00h')).not.toBeInTheDocument();
@@ -1127,7 +1127,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     expect(await screen.findByRole('heading', { name: 'My Timesheets' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
 
@@ -1198,7 +1198,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
 
     const table = await screen.findByRole('table');
     // Ensure Re-edit button is NOT present in submitted timesheets as requested
@@ -1219,7 +1219,7 @@ describe('TimesheetsPage', () => {
 
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
 
@@ -1266,7 +1266,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     // Click "Enter Timesheet"
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
 
     // Select a partial/overlapping range: Sep 7 to Sep 10 (not exact match to Sep 7 - 13)
@@ -1299,7 +1299,7 @@ describe('TimesheetsPage', () => {
 
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
 
     const today = toDateKey(new Date());
@@ -1353,7 +1353,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
 
     await pickDateRange(user, 'Timesheet period', { startKey: '2026-09-07', endKey: '2026-09-13' });
@@ -1427,7 +1427,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
 
     // Fixed cadence policy badge should be rendered
     expect(screen.getByText('Organization Policy')).toBeInTheDocument();
@@ -1482,7 +1482,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
 
     // Fixed Weekly cadence policy badge should be rendered
     expect(screen.getByText('Organization Policy')).toBeInTheDocument();
@@ -1519,7 +1519,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
 
@@ -1568,7 +1568,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
     expect(await screen.findByRole('heading', { name: 'Submitted timesheets' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'My Timesheets' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
@@ -1587,7 +1587,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
     const table = await screen.findByRole('table');
     await user.click(within(table).getByRole('button', { name: /^(View details|Review)$/ }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
@@ -1619,7 +1619,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(screen.getByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
 
@@ -1673,7 +1673,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'View Hours' }));
+    await user.click(screen.getByRole('button', { name: /View Hours/ }));
 
     // Verify Approved badges for approved dates
     expect(screen.getAllByText('Approved').length).toBeGreaterThanOrEqual(2);
@@ -1723,7 +1723,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'View Hours' }));
+    await user.click(screen.getByRole('button', { name: /View Hours/ }));
 
     // For Sep 7: Rejected 12h should NOT be shown. It should fall back to previous approved 8.00h!
     expect(screen.queryByText('12.00h')).not.toBeInTheDocument();
@@ -1757,7 +1757,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
 
     // Verify rejection alert banner
     const alertBanner = screen.getByRole('alert');
@@ -1797,7 +1797,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
 
     const alertBanner = screen.getByRole('alert');
     expect(within(alertBanner).getByText(/Timesheet rejected by TD001/i)).toBeInTheDocument();
@@ -1830,7 +1830,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
 
     const table = screen.getByRole('table');
     await user.click(within(table).getByRole('button', { name: /^(View details|Review)$/ }));
@@ -1940,7 +1940,7 @@ describe('TimesheetsPage', () => {
     renderPage('EMPLOYEE');
 
     await screen.findByRole('heading', { name: 'My Timesheets' });
-    await user.click(screen.getByRole('button', { name: 'Submitted Timesheets' }));
+    await user.click(screen.getByRole('button', { name: /Submitted Timesheets/ }));
 
     // Both View Period Details and Download Period PDF should be present on the active pay period card
     const viewPeriodBtn = screen.getByRole('button', { name: 'View Period Details' });
@@ -1982,7 +1982,7 @@ describe('TimesheetsPage', () => {
 
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
     const hoursInput = screen.getAllByLabelText('Hours')[0];
@@ -2155,7 +2155,7 @@ describe('TimesheetsPage', () => {
     timesheetApi.list.mockResolvedValue({ data: { data: [] } });
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     expect(screen.getByText('Upload Timesheet Document')).toBeInTheDocument();
     expect(screen.getByText('Enter Hours Manually')).toBeInTheDocument();
 
@@ -2188,7 +2188,7 @@ describe('TimesheetsPage', () => {
     });
 
     renderPage('EMPLOYEE');
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
 
     const fakeImage = new File(['fake-png-bytes'], 'timesheet_scan.png', { type: 'image/png' });
     await user.upload(screen.getByLabelText('Timesheet document'), fakeImage);
@@ -2216,7 +2216,7 @@ describe('TimesheetsPage', () => {
     timesheetApi.list.mockResolvedValue({ data: { data: [] } });
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
 
@@ -2260,7 +2260,7 @@ describe('TimesheetsPage', () => {
     timesheetApi.create.mockResolvedValue({ data: { data: record({ id: 'draft-no-doc', status: 'DRAFT' }) } });
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
 
@@ -2316,7 +2316,7 @@ describe('TimesheetsPage', () => {
 
     renderPage('EMPLOYEE');
 
-    await user.click(await screen.findByRole('button', { name: 'Enter Timesheet' }));
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.upload(
       screen.getByLabelText('Timesheet document'),
       new File(['fake-calendar-image'], 'calendar_screenshot.png', { type: 'image/png' })

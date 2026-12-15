@@ -109,3 +109,15 @@
   .employee-management .wp-button,
   .employee-management__panel .wp-button { font-size:.9375rem; }
 }
+
+.employee-management__state { position: relative; }
+.employee-management__state .employee-management__address-suggestions {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 6px;
+  max-height: min(215px, 32vh);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+}
+.employee-management__state [role="option"] { padding: 10px; cursor: pointer; }
+.employee-management__state [role="option"]:hover,
+.employee-management__state [aria-selected="true"] { background: var(--wp-color-hover); }

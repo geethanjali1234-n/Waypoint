@@ -16,7 +16,17 @@ public class EmployeeProfileFields {
     @NotBlank @Size(max = 100) @Pattern(regexp = "^[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+)*$", message = "Last name may contain letters and spaces only") private String lastName;
     @NotBlank @Email @Size(max = 254) private String personalEmail;
     @Email private String workEmail;
-    @NotBlank @Pattern(regexp = "^\\+[1-9][0-9]{6,14}$", message = "Enter a phone number with an international calling code") private String phoneNumber;
+    // Calling codes from the country picker are prefix-free. Match them separately
+    // so an extra local digit cannot be interpreted as part of the calling code.
+    private static final String CALLING_CODE = "(?:1|7|20|27|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]"
+            + "|21[1-368]|22[0-9]|23[0-9]|24[0-9]|25[0-8]|26[0-9]|29[017-9]"
+            + "|35[0-9]|37[0-8]|38[0-35-79]|42[013]|50[0-9]|59[0-9]|67[02-9]|68[0-35-9]|69[0-2]"
+            + "|85[02356]|88[06]|96[0-8]|97[0-7]|99[2-68])";
+
+    @NotBlank
+    @Pattern(regexp = "^\\+" + CALLING_CODE + "[0-9]{10}$",
+            message = "Enter exactly 10 digits after the country code")
+    private String phoneNumber;
     @NotBlank @Size(max = 120) private String designation;
     @NotNull private EmploymentType employmentType;
     @NotNull private LocalDate startDate;

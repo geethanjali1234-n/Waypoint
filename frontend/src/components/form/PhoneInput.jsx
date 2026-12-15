@@ -39,10 +39,11 @@ export default function PhoneInput({
   className = '',
   international = false,
   countryLabel,
+  maxNationalDigits,
 }) {
   if (international) {
     return <InternationalPhoneInput {...{
-      name, label, value, onChange, placeholder, required, disabled, error, hint, className, countryLabel,
+      name, label, value, onChange, placeholder, required, disabled, error, hint, className, countryLabel, maxNationalDigits,
     }} />;
   }
   const rawValue = String(value || '');

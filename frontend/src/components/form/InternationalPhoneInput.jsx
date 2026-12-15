@@ -28,13 +28,24 @@ function parseInput(raw, country) {
 
 export default function InternationalPhoneInput({
   name, label, value = '', onChange, placeholder, required, disabled, error, hint, className = '',
-  countryLabel = 'Country calling code',
+  countryLabel = 'Country calling code', maxNationalDigits,
 }) {
   const [draft, setDraft] = useState(() => ({ ...parseInput(value, 'US'), value }));
   const shown = draft.value === value ? draft : parseInput(value, 'US');
   const code = getCountryCallingCode(shown.country);
 
   function update(raw, country) {
+    if (maxNationalDigits) {
+      const input = parseIncompletePhoneNumber(raw);
+      if (input.startsWith('+')) {
+        const formatter = new AsYouType();
+        formatter.input(input);
+        const prefix = formatter.getCallingCode();
+        if (prefix) raw = input.slice(0, 1 + prefix.length + maxNationalDigits);
+      } else {
+        raw = input.slice(0, maxNationalDigits);
+      }
+    }
     const next = parseInput(raw, country);
     setDraft(next);
     onChange?.({ target: { name, value: next.value } });

@@ -52,6 +52,24 @@ class MyHrAccountControllerTest {
                 .andExpect(jsonPath("$.data.temporaryPassword").doesNotExist());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"+1312555010", "+131255501001", "+9198765432101"})
+    void rejectsIncorrectNationalPhoneLength(String phone) throws Exception {
+        mockMvc.perform(post("/api/myhr/accounts/employees")
+                        .header("Authorization", "Bearer token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reportingManagerUserId":"manager-1","profile":{"firstName":"John","lastName":"Smith",
+                                "personalEmail":"john@example.com","phoneNumber":"%s",
+                                "designation":"Engineer","employmentType":"FULL_TIME",
+                                "startDate":"2026-09-01","streetAddress":"1 Main Street",
+                                "city":"Austin","state":"Texas","zipCode":"78701"}}
+                                """.formatted(phone)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data['profile.phoneNumber']").value("Enter exactly 10 digits after the country code"));
+        verifyNoInteractions(accountService);
+    }
+
     @Test
     void rejectsMissingMandatoryProfileFieldsBeforeCreatingHr() throws Exception {
         mockMvc.perform(post("/api/myhr/accounts/hr")

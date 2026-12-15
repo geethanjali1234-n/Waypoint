@@ -7,7 +7,7 @@ import DocumentRequestsPage from '../../../pages/myhr/features/documentRequests/
 import OfferLetterPreparePage from '../../../pages/myhr/features/documentRequests/OfferLetterPreparePage';
 import myHrDocumentRequestApi from '../../../api/myHrDocumentRequestApi';
 import myHrEmployeeApi from '../../../api/myHrEmployeeApi';
-import { formatDateLong } from '../../../utils/dateFormat';
+import { businessDay, formatDateLong, formatDateOnly } from '../../../utils/dateFormat';
 
 /** Splits a raw PDF byte buffer into each `stream...endstream` block, inflating FlateDecode streams. */
 function pdfContentStreams(buffer) {
@@ -189,7 +189,7 @@ async function continueToSendStep(user) {
   await user.selectOptions(screen.getByLabelText(/^Employment Category/), 'FULL_TIME');
   await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_ENGINEER');
   await fillPaidCompensation(user);
-  await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+  await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
   await user.type(screen.getByLabelText(/^Work Location/), 'Austin, TX');
   await fillNewlyRequiredFields(user);
   await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -262,7 +262,7 @@ describe('Offer Letter preparation workflow', () => {
     await user.selectOptions(screen.getByLabelText(/^Employment Category/), 'FULL_TIME');
     await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_ENGINEER');
     await fillPaidCompensation(user);
-    await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+    await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
     await user.type(screen.getByLabelText(/^Work Location/), 'Austin, TX');
     // Issue Date already defaults to today.
     await fillNewlyRequiredFields(user);
@@ -319,7 +319,7 @@ describe('Offer Letter preparation workflow', () => {
     await user.selectOptions(screen.getByLabelText(/^Employment Category/), 'FULL_TIME');
     await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_ENGINEER');
     await fillPaidCompensation(user);
-    await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+    await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
     await user.type(screen.getByLabelText(/^Work Location/), 'Austin, TX');
     await fillNewlyRequiredFields(user);
     await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -348,7 +348,7 @@ describe('Offer Letter preparation workflow', () => {
     await user.type(screen.getByLabelText(/^Pay Rate in Words/), '95000 Dollars');
     expect(screen.getByLabelText(/^Pay Rate in Words/)).toHaveValue(' Dollars');
     await user.clear(screen.getByLabelText(/^Pay Rate in Words/));
-    await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+    await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
     await user.type(screen.getByLabelText(/^Work Location/), 'Austin, TX');
     await fillNewlyRequiredFields(user);
     await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -366,7 +366,7 @@ describe('Offer Letter preparation workflow', () => {
     await user.selectOptions(screen.getByLabelText(/^Designation/), 'OTHER');
     await user.type(screen.getByLabelText(/^Other Designation/), 'Research Assistant');
     await user.type(screen.getByLabelText(/^Roles/), 'Assist with market research.\nSummarize findings weekly.');
-    await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+    await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
     await user.type(screen.getByLabelText(/^Work Location/), 'Remote');
     await user.type(screen.getByLabelText(/^Street Address/), '456 Oak Ave');
     await user.type(screen.getByLabelText(/^City/), 'Denton');
@@ -394,7 +394,7 @@ describe('Offer Letter preparation workflow', () => {
     await user.selectOptions(screen.getByLabelText(/^Employment Category/), 'FULL_TIME');
     await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_ENGINEER');
     await fillPaidCompensation(user);
-    await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+    await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
     await user.type(screen.getByLabelText(/^Work Location/), 'Austin, TX');
     // Street Address/City/State/ZIP are pre-filled from the request's requestedBy* fields.
     await fillNewlyRequiredFields(user);
@@ -422,7 +422,7 @@ describe('Offer Letter preparation workflow', () => {
     await user.selectOptions(screen.getByLabelText(/^Employment Category/), 'FULL_TIME');
     await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_ENGINEER');
     await fillPaidCompensation(user, '15.00');
-    await user.type(screen.getByLabelText(/^Joining Date/), LATER_JOINING_DATE);
+    await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(LATER_JOINING_DATE));
     await user.type(screen.getByLabelText(/^Work Location/), 'Irving, TX');
     await fillNewlyRequiredFields(user);
     await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -451,7 +451,7 @@ describe('Offer Letter preparation workflow', () => {
     await user.selectOptions(screen.getByLabelText(/^Employment Category/), 'FULL_TIME');
     await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_ENGINEER');
     await fillPaidCompensation(user);
-    await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+    await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
     await user.type(screen.getByLabelText(/^Work Location/), 'Austin, TX');
     await fillNewlyRequiredFields(user);
     await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -543,7 +543,7 @@ describe('Offer Letter preparation workflow', () => {
 
       await user.selectOptions(screen.getByLabelText(/^Offer Type/), 'UNPAID');
       await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_DEVELOPER');
-      await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+      await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
       await user.type(screen.getByLabelText(/^Work Location/), 'Remote');
       await fillNewlyRequiredFields(user);
       await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -583,7 +583,7 @@ describe('Offer Letter preparation workflow', () => {
       await user.selectOptions(screen.getByLabelText(/^Employment Category/), 'FULL_TIME');
       await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_ENGINEER');
       await fillPaidCompensation(user, '15.00');
-      await user.type(screen.getByLabelText(/^Joining Date/), LATER_JOINING_DATE);
+      await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(LATER_JOINING_DATE));
       await user.type(screen.getByLabelText(/^Work Location/), 'Irving, TX');
       await fillNewlyRequiredFields(user);
       await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -638,7 +638,7 @@ describe('Offer Letter preparation workflow', () => {
       await user.selectOptions(screen.getByLabelText(/^Employment Category/), 'FULL_TIME');
       await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_ENGINEER');
       await fillPaidCompensation(user, '15.00');
-      await user.type(screen.getByLabelText(/^Joining Date/), LATER_JOINING_DATE);
+      await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(LATER_JOINING_DATE));
       await user.type(screen.getByLabelText(/^Work Location/), 'Irving, TX');
       await fillNewlyRequiredFields(user);
       await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -666,7 +666,7 @@ describe('Offer Letter preparation workflow', () => {
     await screen.findByLabelText(/^Employee Name/);
     await user.selectOptions(screen.getByLabelText(/^Offer Type/), 'UNPAID');
     await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_DEVELOPER');
-    await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+    await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
     await user.type(screen.getByLabelText(/^Work Location/), 'Remote');
     await fillNewlyRequiredFields(user);
     await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -700,7 +700,7 @@ describe('Offer Letter preparation workflow', () => {
 
     await user.selectOptions(screen.getByLabelText(/^Offer Type/), 'UNPAID');
     await user.selectOptions(screen.getByLabelText(/^Designation/), 'SOFTWARE_DEVELOPER');
-    await user.type(screen.getByLabelText(/^Joining Date/), JOINING_DATE);
+    await user.type(screen.getByLabelText(/^Joining Date/), formatDateOnly(JOINING_DATE));
     await user.type(screen.getByLabelText(/^Work Location/), 'Remote');
     await fillNewlyRequiredFields(user);
     await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -738,7 +738,7 @@ describe('Offer Letter preparation workflow', () => {
       // The complete form HR submitted, so it can be corrected and resubmitted as-is.
       const submittedForm = {
         ...APPROVED_FORM, streetAddress: '123 Main St', city: 'Austin', state: 'Texas', zipCode: '73301', employeeMobile: '+15125550123',
-        rolesAndResponsibilities: 'Build software.', payType: 'hourly', payRate: '95000', issueDate: new Date().toISOString().slice(0, 10),
+        rolesAndResponsibilities: 'Build software.', payType: 'hourly', payRate: '95000', issueDate: businessDay(),
       };
       openLetter('REJECTED', { rejectionReason: 'The compensation is wrong.', formJson: JSON.stringify(submittedForm) });
 

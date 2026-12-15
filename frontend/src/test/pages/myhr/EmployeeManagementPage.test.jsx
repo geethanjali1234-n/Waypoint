@@ -97,8 +97,21 @@ describe('EmployeeManagementPage account creation', () => {
     const phone = within(dialog).getByLabelText(/Phone Number/);
 
     expect(phone).toHaveAttribute('placeholder', '(555) 123-4567');
-    await user.type(phone, '312-555-0100');
+    await user.type(phone, '312-555-0100123');
     expect(phone).toHaveValue('(312) 555-0100');
+  });
+
+  it('limits pasted phone digits and blocks a short phone number before review', async () => {
+    const user = userEvent.setup();
+    renderPage('HR');
+    const dialog = await openAccountForm(user);
+    const phone = within(dialog).getByLabelText(/Phone Number/);
+    fireEvent.change(phone, { target: { value: '+1 (312) 555-0100 999' } });
+    expect(phone).toHaveValue('(312) 555-0100');
+    fireEvent.change(phone, { target: { value: '312555010' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }));
+    expect(within(dialog).getByText('Enter exactly 10 digits after the country code')).toBeInTheDocument();
+    expect(myHrAccountApi.createEmployeeAccount).not.toHaveBeenCalled();
   });
 
   it('accepts only letters and spaces in account names', async () => {
@@ -120,6 +133,26 @@ describe('EmployeeManagementPage account creation', () => {
     await user.type(zipCode, '78A701234');
     expect(zipCode).toHaveValue('78701');
     expect(within(dialog).queryByText('5 digits')).not.toBeInTheDocument();
+  });
+
+  it('suggests state names by abbreviation or prefix and supports mouse and keyboard selection', async () => {
+    const user = userEvent.setup();
+    renderPage('HR');
+    const dialog = await openAccountForm(user);
+    const state = within(dialog).getByLabelText(/^State/);
+    await user.type(state, 'CA');
+    await user.click(within(dialog).getByRole('option', { name: 'California (CA)' }));
+    expect(state).toHaveValue('California');
+    expect(state).toHaveAttribute('aria-expanded', 'false');
+    await user.clear(state);
+    await user.type(state, 'tx{ArrowDown}{Enter}');
+    expect(state).toHaveValue('Texas');
+    await user.clear(state);
+    await user.type(state, 'new y');
+    expect(within(dialog).getByRole('option', { name: 'New York (NY)' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(state).toHaveAttribute('aria-expanded', 'false');
+    expect(dialog).toBeInTheDocument();
   });
 
   it('accepts only letters and spaces in city and state', async () => {
@@ -177,7 +210,7 @@ describe('EmployeeManagementPage account creation', () => {
     const dialog = await openAccountForm(user);
     await user.selectOptions(within(dialog).getByLabelText(/Role/), 'EMPLOYEE');
     await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Country calling code' }), 'IN');
-    await fillRequiredProfile(user, dialog, '9876543210');
+    await fillRequiredProfile(user, dialog, '9876543210123');
     await user.selectOptions(await within(dialog).findByLabelText(/Reporting Manager/), 'hr-sarah');
     await continueAndCreate(user);
 
