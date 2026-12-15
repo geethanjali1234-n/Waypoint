@@ -76,7 +76,7 @@ describe('OrganizationSettingsPage', () => {
     await user.click(edit);
     await user.type(screen.getByLabelText(/^Authorized Signatory Name/), 'Jane Admin');
     await user.type(screen.getByLabelText(/^Authorized Signatory Title/), 'President');
-    await user.type(screen.getByLabelText(/^Effective Date/), '01-01-2026');
+    await user.type(screen.getByLabelText(/^Effective Date/), '2026-01-01');
     await user.click(screen.getByLabelText(/^Active/));
     await user.click(screen.getByRole('button', { name: 'Save Signatory' }));
     expect((await screen.findAllByText('Active')).length).toBe(2);
@@ -89,7 +89,7 @@ describe('OrganizationSettingsPage', () => {
     await user.click(await screen.findByRole('button', { name: 'Edit Authorization' }));
     await user.type(screen.getByLabelText(/^Authorized Signatory Name/), 'Jane Admin');
     await user.type(screen.getByLabelText(/^Authorized Signatory Title/), 'President');
-    await user.type(screen.getByLabelText(/^Effective Date/), '01-01-2026');
+    await user.type(screen.getByLabelText(/^Effective Date/), '2026-01-01');
     await user.click(screen.getByLabelText(/^Active/));
     await user.click(screen.getByRole('button', { name: 'Save Signatory' }));
     expect(await screen.findByText(/Upload your signature in My HR Profile/)).toBeInTheDocument();
@@ -117,7 +117,7 @@ describe('OrganizationSettingsPage', () => {
     expect(screen.getByRole('region', { name: 'Save authorized signature' })).toBeInTheDocument();
     await user.type(screen.getByLabelText(/^Authorized Signatory Name/), 'Jane Admin');
     await user.type(screen.getByLabelText(/^Authorized Signatory Title/), 'President');
-    await user.type(screen.getByLabelText(/^Effective Date/), '01-01-2026');
+    await user.type(screen.getByLabelText(/^Effective Date/), '2026-01-01');
     await user.click(screen.getByLabelText(/^Active/));
     await user.click(screen.getByRole('button', { name: 'Save Signatory' }));
     expect(myHrOrganizationSettingsApi.updateAuthorizedSignature).toHaveBeenCalledWith({

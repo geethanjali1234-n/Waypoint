@@ -1,4 +1,3 @@
-import useDialogFocus from '../../../../hooks/useDialogFocus';
 import { formatReportingManager } from '../../../../utils/reportingManagerLabel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -440,18 +439,15 @@ export default function ProfileChangeRequestsPage({ role, defaultHrView = null }
   const [decisionError, setDecisionError] = useState('');
   const [decisionSuccess, setDecisionSuccess] = useState('');
 
-  const detailSequence = useRef(0);
   const loadDetail = (requestId) => {
-    const sequence = ++detailSequence.current;
     setDetailLoadState('loading');
     myHrProfileChangeApi.getDetail(requestId)
       .then((response) => {
-        if (sequence !== detailSequence.current) return;
         setDetail(response.data?.data || null);
         setDetailLoadState('success');
       })
       .catch(() => {
-        if (sequence === detailSequence.current) setDetailLoadState('error');
+        setDetailLoadState('error');
       });
   };
 
@@ -463,7 +459,6 @@ export default function ProfileChangeRequestsPage({ role, defaultHrView = null }
       return;
     }
     loadDetail(selected.id);
-    return () => { detailSequence.current += 1; };
   }, [isReviewingOther, selected]);
 
   const closeReviewModal = () => {
@@ -488,8 +483,6 @@ export default function ProfileChangeRequestsPage({ role, defaultHrView = null }
     setDecisionState('idle');
     setDecisionError('');
   };
-
-  useDialogFocus(decision || selected?.id, decision ? closeDecisionModal : closeReviewModal);
 
   const confirmDecision = () => {
     if (!isReviewingOther || !selected || decisionState === 'submitting') return;
@@ -572,7 +565,7 @@ export default function ProfileChangeRequestsPage({ role, defaultHrView = null }
   const pageDescription = isEmployee ? null : role === 'HR' || role === 'COMPANY_ADMIN' ? undefined : 'Review profile changes across the organization.';
 
   return <MyHrFeaturePage className="profile-changes__feature" title={pageTitle} description={pageDescription} backTo={dashboardBackRoute} headerAction={requestAction}>
-    {showCards && <div className="profile-changes__cards" role="group" aria-label="Profile request workspace">
+    {showCards && <div className="profile-changes__cards">
       <ActionCard icon={<ProfileChangeActionIcon type="request" />} eyebrow="My profile" title="Request a Change" description="Submit and track your own profile change requests." onClick={() => setHrView('request')} />
       <ActionCard icon={<ProfileChangeActionIcon type="assigned" />} eyebrow="Review queue" title="Assigned Requests" description="Review and act on requests assigned to you." onClick={() => setHrView('assigned')} />
     </div>}
