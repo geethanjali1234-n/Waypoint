@@ -142,6 +142,7 @@ class TimesheetServiceTest {
     }
 
     @Mock MongoTemplate mongoTemplate;
+    @Mock PayrollReadinessService payrollReadinessService;
 
     @InjectMocks
     private TimesheetService service;
@@ -302,8 +303,9 @@ class TimesheetServiceTest {
         verify(timesheetRepository, never()).save(any());
     }
 
-    @Test
-    void allowsSubmittedZeroHourTimesheetWhenEntriesAreAccountedNonWorkDays() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = TimesheetEntryType.class, names = {"WORK", "SICK_LEAVE", "HOLIDAY", "NON_WORKING_DAY"})
+    void allowsSubmittedZeroHourTimesheetWithoutRequiringAReason(TimesheetEntryType type) {
         MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor = actor("employee-1", UserRole.EMPLOYEE);
         ReportingAssignment assignment = assignment(actor.userId(), "hr-1");
         when(authenticatedUserService.require(eq(actor.userId()), anySet(), eq(false))).thenReturn(actor);
@@ -324,7 +326,7 @@ class TimesheetServiceTest {
                 LocalDate.of(2026, 9, 1),
                 LocalDate.of(2026, 9, 1),
                 List.of(new TimesheetEntryRequest(
-                        LocalDate.of(2026, 9, 1), BigDecimal.ZERO, TimesheetEntryType.SICK_LEAVE, "Sick leave")),
+                        LocalDate.of(2026, 9, 1), BigDecimal.ZERO, type, null)),
                 List.of("supporting-doc"),
                 TimesheetStatus.SUBMITTED,
                 null,
@@ -335,7 +337,7 @@ class TimesheetServiceTest {
         assertThat(response.status()).isEqualTo(TimesheetStatus.SUBMITTED);
         assertThat(response.totalHours()).isEqualByComparingTo("0.00");
         assertThat(response.entries()).singleElement().satisfies(entry -> {
-            assertThat(entry.entryType()).isEqualTo(TimesheetEntryType.SICK_LEAVE);
+            assertThat(entry.entryType()).isEqualTo(type);
             assertThat(entry.hoursWorked()).isEqualByComparingTo("0.00");
         });
     }

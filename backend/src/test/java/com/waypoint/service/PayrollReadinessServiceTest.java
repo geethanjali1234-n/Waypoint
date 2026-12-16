@@ -55,6 +55,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -115,6 +116,108 @@ class PayrollReadinessServiceTest {
         PayrollReadinessService.Period marchLeapYear = service.resolvePeriod(LocalDate.of(2024, 3, 1));
         assertThat(marchLeapYear.requiredStart()).isEqualTo(LocalDate.of(2024, 2, 1));
         assertThat(marchLeapYear.requiredEnd()).isEqualTo(LocalDate.of(2024, 2, 29));
+    }
+
+    @Test
+    void countsShiftedZeroDaysButFlagsMissingDatesEvenWithAnAttachment() {
+        LocalDate start = LocalDate.of(2026, 11, 1);
+        LocalDate end = start.withDayOfMonth(30);
+        List<String> users = List.of("shifted", "documented", "unverified", "partial", "draft");
+        seedAdminScope(users.stream().map(id -> profile(id, id, id)).toList());
+        List<Timesheet> sheets = new ArrayList<>();
+        for (String id : users) {
+            Timesheet sheet = timesheet(id, "draft".equals(id) ? TimesheetStatus.DRAFT : TimesheetStatus.SUBMITTED, start, end);
+            sheet.getEntries().removeIf(e -> e.getWorkDate().getDayOfWeek().getValue() > 5);
+            if (!"unverified".equals(id)) sheet.setSupportingDocumentIds(List.of("attachment"));
+            if ("shifted".equals(id)) {
+                sheet.setPeriodStartDate(start.minusDays(1));
+                sheet.setPeriodEndDate(end.minusDays(1));
+                for (TimesheetEntry entry : sheet.getEntries()) {
+                    if (List.of(26, 27).contains(entry.getWorkDate().getDayOfMonth())) entry.setHoursWorked(BigDecimal.ZERO);
+                    entry.setWorkDate(entry.getWorkDate().minusDays(1));
+                }
+            } else {
+                sheet.getEntries().removeIf(e -> List.of(26, 27).contains(e.getWorkDate().getDayOfMonth()));
+            }
+            if ("partial".equals(id)) sheet.setPeriodEndDate(end.minusDays(1));
+            sheets.add(sheet);
+        }
+        when(timesheetRepository.findByOrganizationIdAndUserIdInAndPeriodStartDateLessThanEqualAndPeriodEndDateGreaterThanEqual(
+                eq(ORG_ID), anyCollection(), eq(end), eq(start))).thenReturn(sheets);
+        PayrollReadinessResponse response = service.getReadiness(ADMIN_ID, end.plusDays(1), null,
+                "ALL", "ALL", null, null, "EMPLOYEE_ASC", 0, 25);
+        var employee = row(response, "shifted");
+        assertThat(employee.coveredDays()).isEqualTo(21);
+        assertThat(employee.workedHours()).isEqualByComparingTo("152");
+        assertThat(employee.approvedHours()).isEqualByComparingTo("0");
+        assertThat(employee.leaveHours()).isEqualByComparingTo("0");
+        assertThat(employee.readinessState()).isEqualTo(PayrollReadinessState.AWAITING_APPROVAL);
+        assertThat(employee.reminderEligible()).isFalse();
+        assertThat(row(response, "documented").coveredDays()).isEqualTo(19);
+        assertThat(row(response, "documented").reminderEligible()).isTrue();
+        assertThat(row(response, "documented").reason()).contains("Nov 26, Nov 27");
+        assertThat(row(response, "unverified").missingDays()).isEqualTo(2);
+        assertThat(row(response, "partial").missingDays()).isEqualTo(3);
+        assertThat(row(response, "draft").coveredDays()).isZero();
+    }
+
+    @Test
+    void fiveZeroHourDaysCompleteNovemberWithoutAddingWorkOrLeaveHours() {
+        LocalDate start = LocalDate.of(2026, 11, 1);
+        LocalDate end = start.withDayOfMonth(30);
+        seedAdminScope(List.of(profile("submitted", "TD001", "Submitted"), profile("approved", "TD002", "Approved")));
+        Timesheet submitted = timesheet("submitted", TimesheetStatus.SUBMITTED, start, end);
+        Timesheet approved = timesheet("approved", TimesheetStatus.APPROVED, start, end);
+        for (Timesheet sheet : List.of(submitted, approved)) {
+            sheet.getEntries().removeIf(entry -> entry.getWorkDate().getDayOfWeek().getValue() > 5);
+            for (TimesheetEntry entry : sheet.getEntries().subList(0, 5)) {
+                entry.setHoursWorked(BigDecimal.ZERO);
+                entry.setEntryType(sheet == submitted ? TimesheetEntryType.NON_WORKING_DAY : TimesheetEntryType.HOLIDAY);
+            }
+        }
+        when(timesheetRepository.findByOrganizationIdAndUserIdInAndPeriodStartDateLessThanEqualAndPeriodEndDateGreaterThanEqual(
+                eq(ORG_ID), anyCollection(), eq(end), eq(start))).thenReturn(List.of(submitted, approved));
+        PayrollReadinessResponse response = service.getReadiness(ADMIN_ID, end.plusDays(1), null,
+                "ALL", "ALL", null, null, "EMPLOYEE_ASC", 0, 25);
+        assertThat(row(response, "submitted").readinessState()).isEqualTo(PayrollReadinessState.AWAITING_APPROVAL);
+        assertThat(row(response, "approved").readinessState()).isEqualTo(PayrollReadinessState.READY);
+        assertThat(row(response, "approved").approvedHours()).isEqualByComparingTo("128");
+        assertThat(response.content()).allSatisfy(row -> {
+            assertThat(row.coveredDays()).isEqualTo(21);
+            assertThat(row.missingDays()).isZero();
+            assertThat(row.workedHours()).isEqualByComparingTo("128");
+            assertThat(row.leaveHours()).isEqualByComparingTo("0");
+            assertThat(row.reminderEligible()).isFalse();
+        });
+    }
+
+    @Test
+    void onlyMissingWorkdaysFromJoiningDateRequireEmployeeReminders() {
+        LocalDate november = LocalDate.of(2026, 11, 1);
+        LocalDate joined = november.withDayOfMonth(8);
+        LocalDate end = november.withDayOfMonth(30);
+        EmployeeProfile complete = profile("complete", "TD001", "Complete");
+        EmployeeProfile gap = profile("gap", "TD002", "Gap");
+        EmployeeProfile future = profile("future", "TD003", "Future");
+        complete.setStartDate(joined);
+        gap.setStartDate(joined);
+        future.setStartDate(end.plusDays(1));
+        seedAdminScope(List.of(complete, gap, future));
+        when(timesheetRepository.findByOrganizationIdAndUserIdInAndPeriodStartDateLessThanEqualAndPeriodEndDateGreaterThanEqual(
+                eq(ORG_ID), anyCollection(), eq(end), eq(november)))
+                .thenReturn(List.of(timesheet("complete", TimesheetStatus.SUBMITTED, joined, end),
+                        timesheet("gap", TimesheetStatus.SUBMITTED, joined, end.minusDays(1))));
+
+        PayrollReadinessResponse response = service.getReadiness(ADMIN_ID, end.plusDays(1), null,
+                "ALL", "ALL", null, null, "EMPLOYEE_ASC", 0, 25);
+
+        assertThat(response.content()).hasSize(2);
+        assertThat(row(response, "complete").readinessState()).isEqualTo(PayrollReadinessState.AWAITING_APPROVAL);
+        assertThat(row(response, "complete").reminderEligible()).isFalse();
+        assertThat(row(response, "gap").reminderEligible()).isTrue();
+        assertThat(response.reminderEligibleCount()).isEqualTo(1);
+        assertThat(service.sendReminder(ADMIN_ID, end.plusDays(1), "complete").sent()).isZero();
+        verifyNoInteractions(notificationService);
     }
 
     @Test
@@ -611,29 +714,22 @@ class PayrollReadinessServiceTest {
         when(reminderRepository.findByOrganizationIdAndEmployeeUserIdAndPayrollMonthAndReminderType(
                 eq(ORG_ID), eq("missing"), eq(LocalDate.of(2026, 7, 1)), eq(PayrollReadinessReminderType.EMPLOYEE_TIMESHEET_ACTION)))
                 .thenReturn(Optional.empty());
-        when(reminderRepository.findByOrganizationIdAndEmployeeUserIdAndPayrollMonthAndReminderType(
-                eq(ORG_ID), eq("submitted"), eq(LocalDate.of(2026, 7, 1)), eq(PayrollReadinessReminderType.EMPLOYEE_TIMESHEET_ACTION)))
-                .thenReturn(Optional.empty());
         when(notificationService.createNotification(eq(ORG_ID), eq("missing"), eq(NotificationType.PAYROLL_TIMESHEET_ACTION_REQUIRED),
                 eq("Timesheet Reminder - June 2026"), any(), eq("missing"), eq("/myhr/employee/timesheets?year=2026&month=6")))
                 .thenReturn(Notification.builder().id("notification-1").build());
-        when(notificationService.createNotification(eq(ORG_ID), eq("submitted"), eq(NotificationType.PAYROLL_TIMESHEET_ACTION_REQUIRED),
-                eq("Timesheet Approval Pending - June 2026"), any(), eq("submitted"), eq("/myhr/employee/timesheets?year=2026&month=6")))
-                .thenReturn(Notification.builder().id("notification-2").build());
 
         PayrollReadinessReminderResult result = service.sendBulkReminders(ADMIN_ID, LocalDate.of(2026, 7, 1),
                 new PayrollReadinessBulkReminderRequest(List.of("missing", "submitted", "outside-scope")));
 
         assertThat(result.requested()).isEqualTo(3);
-        assertThat(result.sent()).isEqualTo(2);
-        assertThat(result.skipped()).isEqualTo(1);
+        assertThat(result.sent()).isEqualTo(1);
+        assertThat(result.skipped()).isEqualTo(2);
         verify(notificationService).createNotification(eq(ORG_ID), eq("missing"), eq(NotificationType.PAYROLL_TIMESHEET_ACTION_REQUIRED),
                 eq("Timesheet Reminder - June 2026"), any(), eq("missing"), eq("/myhr/employee/timesheets?year=2026&month=6"));
-        verify(notificationService).createNotification(eq(ORG_ID), eq("submitted"), eq(NotificationType.PAYROLL_TIMESHEET_ACTION_REQUIRED),
-                eq("Timesheet Approval Pending - June 2026"), any(), eq("submitted"), eq("/myhr/employee/timesheets?year=2026&month=6"));
+        verify(notificationService, never()).createNotification(eq(ORG_ID), eq("submitted"), any(), any(), any(), any(), any());
         verify(notificationService).createNotification(eq(ORG_ID), eq("missing"), any(), any(),
                 contains("Sent by Alex Admin (Company Admin)."), any(), any());
-        verify(reminderRepository, times(2)).save(any(PayrollReadinessReminder.class));
+        verify(reminderRepository).save(any(PayrollReadinessReminder.class));
     }
 
     @Test
@@ -685,12 +781,12 @@ class PayrollReadinessServiceTest {
         var result = service.runAutomaticForActor(actor(ADMIN_ID, UserRole.COMPANY_ADMIN), LocalDate.of(2026, 9, 5));
 
         assertThat(result.evaluated()).isEqualTo(5);
-        assertThat(result.eligible()).isEqualTo(4);
-        assertThat(result.sent()).isEqualTo(4);
-        assertThat(result.skippedReady()).isEqualTo(1);
-        verify(notificationService, times(4)).createNotification(eq(ORG_ID), anyString(),
+        assertThat(result.eligible()).isEqualTo(3);
+        assertThat(result.sent()).isEqualTo(3);
+        assertThat(result.skippedReady()).isEqualTo(2);
+        verify(notificationService, times(3)).createNotification(eq(ORG_ID), anyString(),
                 eq(NotificationType.PAYROLL_TIMESHEET_ACTION_REQUIRED), any(), contains("Automatic Waypoint reminder."), any(), any());
-        verify(reminderRepository, times(4)).save(argThat(reminder ->
+        verify(reminderRepository, times(3)).save(argThat(reminder ->
                 reminder.getSource().name().equals("AUTOMATIC")
                         && reminder.getReminderType() == PayrollReadinessReminderType.AUTO_EMPLOYEE_DAY_5
                         && reminder.getPayrollMonth().equals(LocalDate.of(2026, 9, 1))));

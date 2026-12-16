@@ -115,7 +115,8 @@ public class PayrollReadinessService {
                 safePage,
                 safeSize,
                 allRows.size(),
-                (int) Math.ceil((double) allRows.size() / safeSize));
+                (int) Math.ceil((double) allRows.size() / safeSize),
+                allRows.stream().filter(PayrollReadinessRowResponse::reminderEligible).count());
     }
 
     public PayrollReadinessReminderResult sendReminder(String actorUserId, LocalDate payrollMonthDate, String employeeUserId) {
@@ -179,7 +180,7 @@ public class PayrollReadinessService {
                         "SELF_REMINDER_NOT_ALLOWED", row.readinessState(), null, row.lastReminderAt()));
                 continue;
             }
-            if (!isReminderEligible(row.readinessState())) {
+            if (!row.reminderEligible()) {
                 skipped++;
                 skippedReady++;
                 results.add(new PayrollReadinessReminderResultItem(employeeUserId, false, true,
@@ -274,9 +275,10 @@ public class PayrollReadinessService {
         List<RangeCoverage> rows = new ArrayList<>();
         for (EmployeeContext context : employees) {
             List<Timesheet> timesheets = timesheetsByUser.getOrDefault(context.profile().getUserId(), List.of());
-            CoverageSnapshot whole = coverageSnapshot(new Period(from, from, to, null, null, null), timesheets);
-            CoverageSnapshot due = dueEnd.isBefore(from) ? null
-                    : coverageSnapshot(new Period(from, from, dueEnd, null, null, null), timesheets);
+            LocalDate start = max(context.profile().getStartDate(), from);
+            CoverageSnapshot whole = coverageSnapshot(new Period(from, start, to, null, null, null), timesheets);
+            CoverageSnapshot due = dueEnd.isBefore(start) ? null
+                    : coverageSnapshot(new Period(from, start, dueEnd, null, null, null), timesheets);
             rows.add(new RangeCoverage(context.profile().getUserId(), context.profile().getName(),
                     context.manager() == null ? null : context.manager().name(), context.profile().getStartDate(),
                     whole.statuses(), timesheets.size(), whole.requiredDays(), whole.coveredDays(),
@@ -344,12 +346,16 @@ public class PayrollReadinessService {
                 .stream()
                 .collect(Collectors.toMap(PayrollReadinessReminder::getEmployeeUserId, PayrollReadinessReminder::getSentAt, (a, b) -> a.isAfter(b) ? a : b));
         return employees.stream()
+                .filter(context -> !max(context.profile().getStartDate(), period.requiredStart()).isAfter(period.requiredEnd()))
                 .map(context -> toRow(actor.userId(), context, period, timesheetsByUser.getOrDefault(context.profile().getUserId(), List.of()), lastReminderByUser.get(context.profile().getUserId())))
                 .toList();
     }
 
     private PayrollReadinessRowResponse toRow(String actorUserId, EmployeeContext context, Period period, List<Timesheet> timesheets, LocalDateTime lastReminderAt) {
-        CoverageSnapshot coverage = coverageSnapshot(period, timesheets);
+        LocalDate start = max(context.profile().getStartDate(), period.requiredStart());
+        Period employeePeriod = new Period(period.payrollMonthStart(), start, period.requiredEnd(),
+                period.cutoffDate(), period.payrollMonthLabel(), period.requiredMonthLabel());
+        CoverageSnapshot coverage = coverageSnapshot(employeePeriod, timesheets);
         PayrollReadinessDecision decision = decideReadiness(coverage, timesheets);
         PayrollReadinessResponsibility responsibility = responsibilityFor(decision.state());
         return new PayrollReadinessRowResponse(
@@ -359,7 +365,7 @@ public class PayrollReadinessService {
                 context.user().getRole(),
                 context.profile().getDesignation(),
                 context.manager() == null ? null : context.manager().name(),
-                period.requiredStart(),
+                start,
                 period.requiredEnd(),
                 coverage.statuses(),
                 coverage.requiredDays(),
@@ -375,8 +381,9 @@ public class PayrollReadinessService {
                 coverage.leaveHours(),
                 decision.state(),
                 responsibility,
-                decision.reason(),
-                !actorUserId.equals(context.profile().getUserId()) && isReminderEligible(decision.state()),
+                decision.reason() + missingDateNotice(coverage),
+                !actorUserId.equals(context.profile().getUserId()) && !coverage.monthSubmissionComplete()
+                        && isReminderEligible(decision.state()),
                 lastReminderAt);
     }
 
@@ -390,7 +397,6 @@ public class PayrollReadinessService {
         BigDecimal standardWorkday = BigDecimal.valueOf(payrollReadinessProperties.getStandardWorkdayHours());
 
         List<TimesheetStatus> statuses = new ArrayList<>();
-        boolean overlappingRecordWithoutEntries = false;
         // A date can be touched by more than one overlapping timesheet record
         // (corrections, resubmissions after a rejection). Each date's status
         // must be resolved from whichever record touched it MOST RECENTLY -
@@ -406,25 +412,24 @@ public class PayrollReadinessService {
         Map<LocalDate, List<DatedEntry>> entriesByDate = new HashMap<>();
 
         for (Timesheet timesheet : timesheets) {
-            if (timesheet == null || !overlaps(timesheet, period)) continue;
+            if (timesheet == null || timesheet.getPeriodStartDate() == null || timesheet.getPeriodEndDate() == null) continue;
+            List<TimesheetEntry> entries = timesheet.getEntries() == null ? List.of() : timesheet.getEntries();
+            int offset = calendarDayOffset(entries);
+            LocalDate effectiveStart = max(timesheet.getPeriodStartDate().plusDays(offset), period.requiredStart());
+            LocalDate effectiveEnd = min(timesheet.getPeriodEndDate().plusDays(offset), period.requiredEnd());
+            if (effectiveEnd.isBefore(effectiveStart)) continue;
             TimesheetStatus status = timesheet.getStatus();
             if (status != null && !statuses.contains(status)) statuses.add(status);
-            LocalDate effectiveStart = max(timesheet.getPeriodStartDate(), period.requiredStart());
-            LocalDate effectiveEnd = min(timesheet.getPeriodEndDate(), period.requiredEnd());
-            List<TimesheetEntry> entries = timesheet.getEntries() == null ? List.of() : timesheet.getEntries();
             LocalDateTime recency = recencyOf(timesheet);
-            boolean hasEntryInsideTargetMonth = false;
             for (TimesheetEntry entry : entries) {
                 if (entry == null || entry.getWorkDate() == null) continue;
-                LocalDate workDate = entry.getWorkDate();
+                LocalDate workDate = entry.getWorkDate().plusDays(offset);
                 if (workDate.isBefore(effectiveStart) || workDate.isAfter(effectiveEnd)) continue;
-                hasEntryInsideTargetMonth = true;
                 BigDecimal hours = entry.getHoursWorked() == null ? BigDecimal.ZERO : entry.getHoursWorked();
                 TimesheetEntryType entryType = normalizeEntryType(entry.getEntryType());
                 entriesByDate.computeIfAbsent(workDate, ignored -> new ArrayList<>())
                         .add(new DatedEntry(status, hours, entryType, entry.getDescription(), recency));
             }
-            if (!hasEntryInsideTargetMonth) overlappingRecordWithoutEntries = true;
         }
 
         Set<LocalDate> coveredDates = new HashSet<>();
@@ -486,7 +491,8 @@ public class PayrollReadinessService {
 
         int requiredDays = requiredDates.size();
         int coveredDays = coveredDates.size();
-        int missingDays = Math.max(0, requiredDays - coveredDays);
+        List<LocalDate> missingDates = requiredDates.stream().filter(date -> !coveredDates.contains(date)).sorted().toList();
+        int missingDays = missingDates.size();
         double coveragePercentage = requiredDays == 0 ? 0.0 : BigDecimal.valueOf(coveredDays)
                 .multiply(BigDecimal.valueOf(100))
                 .divide(BigDecimal.valueOf(requiredDays), 2, RoundingMode.HALF_UP)
@@ -503,7 +509,7 @@ public class PayrollReadinessService {
                 !draftDates.isEmpty(),
                 !submittedDates.isEmpty(),
                 !approvedDates.isEmpty(),
-                overlappingRecordWithoutEntries,
+                missingDates,
                 approvedHours.setScale(2, RoundingMode.HALF_UP),
                 workedHours.setScale(2, RoundingMode.HALF_UP),
                 overtimeHours.setScale(2, RoundingMode.HALF_UP),
@@ -563,6 +569,9 @@ public class PayrollReadinessService {
     }
 
     private PayrollReadinessDecision decideReadiness(CoverageSnapshot coverage, List<Timesheet> timesheets) {
+        if (coverage.requiredDays() == 0) {
+            return new PayrollReadinessDecision(PayrollReadinessState.READY, "No required workdays in this period.");
+        }
         if (timesheets.isEmpty()) {
             return new PayrollReadinessDecision(PayrollReadinessState.MISSING_TIMESHEET,
                     "No existing timesheet record overlaps the required month.");
@@ -595,10 +604,6 @@ public class PayrollReadinessService {
             return new PayrollReadinessDecision(PayrollReadinessState.MISSING_TIMESHEET,
                     "The required month is not fully covered by existing dated timesheet entries.");
         }
-        if (coverage.hasRecordWithoutEntries()) {
-            return new PayrollReadinessDecision(PayrollReadinessState.INCOMPLETE_TIMESHEET,
-                    "An overlapping timesheet has no dated entries inside the required month.");
-        }
         if (coverage.hasSubmittedCoverage()) {
             return new PayrollReadinessDecision(PayrollReadinessState.AWAITING_APPROVAL,
                     "The required month is covered, but at least one timesheet entry is submitted and waiting for approval.");
@@ -611,11 +616,36 @@ public class PayrollReadinessService {
                 "Required timesheet records are not ready for payroll.");
     }
 
-    private boolean overlaps(Timesheet timesheet, Period period) {
-        return timesheet.getPeriodStartDate() != null
-                && timesheet.getPeriodEndDate() != null
-                && !timesheet.getPeriodStartDate().isAfter(period.requiredEnd())
-                && !timesheet.getPeriodEndDate().isBefore(period.requiredStart());
+    // Use the same coverage rules in the reviewer notification and the payroll dashboard.
+    String submissionGapNotice(Timesheet saved) {
+        LocalDate start = employeeProfileRepository.findByUserId(saved.getUserId())
+                .map(EmployeeProfile::getStartDate).map(date -> max(date, saved.getPeriodStartDate()))
+                .orElse(saved.getPeriodStartDate());
+        LocalDate end = min(saved.getPeriodEndDate(), LocalDate.now());
+        if (start.isAfter(end)) return "";
+        var sheets = timesheetRepository.findByOrganizationIdAndUserIdInAndPeriodStartDateLessThanEqualAndPeriodEndDateGreaterThanEqual(
+                saved.getOrganizationId(), Set.of(saved.getUserId()), end, start);
+        return missingDateNotice(coverageSnapshot(new Period(start, start, end, null, null, null), sheets));
+    }
+
+    private String missingDateNotice(CoverageSnapshot coverage) {
+        if (coverage.missingDates().isEmpty()) return "";
+        return " Required dates without submitted or approved time (" + coverage.missingDays() + "): "
+                + coverage.missingDates().stream().map(DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)::format)
+                .collect(Collectors.joining(", ")) + ".";
+    }
+
+    // Older sheets saved at UTC midnight can read as the previous date in Chicago.
+    // Only correct a uniform shift confirmed by every server-recorded weekday.
+    private int calendarDayOffset(List<TimesheetEntry> entries) {
+        if (entries.isEmpty()) return 0;
+        for (TimesheetEntry entry : entries) {
+            if (entry == null || entry.getWorkDate() == null
+                    || !entry.getWorkDate().plusDays(1).getDayOfWeek().name().equalsIgnoreCase(entry.getDayOfWeek())) {
+                return 0;
+            }
+        }
+        return 1;
     }
 
     private LocalDate max(LocalDate first, LocalDate second) {
@@ -762,7 +792,7 @@ public class PayrollReadinessService {
     }
 
     private boolean isReminderEligible(PayrollReadinessState state) {
-        return state != null && state != PayrollReadinessState.READY;
+        return state != null && state != PayrollReadinessState.READY && state != PayrollReadinessState.AWAITING_APPROVAL;
     }
 
     private String reminderSender(AuthenticatedMyHrUser actor) {
@@ -849,7 +879,7 @@ public class PayrollReadinessService {
                 int to = Math.min(scoped.size(), from + batchSize);
                 List<PayrollReadinessRowResponse> rows = buildRows(actor, period, scoped.subList(from, to));
                 for (PayrollReadinessRowResponse row : rows) {
-                    if (!isReminderEligible(row.readinessState())) {
+                    if (row.monthSubmissionComplete() || !isReminderEligible(row.readinessState())) {
                         skippedReady++;
                         continue;
                     }
@@ -1067,7 +1097,7 @@ public class PayrollReadinessService {
             boolean hasDraftCoverage,
             boolean hasSubmittedCoverage,
             boolean hasApprovedCoverage,
-            boolean hasRecordWithoutEntries,
+            List<LocalDate> missingDates,
             BigDecimal approvedHours,
             BigDecimal workedHours,
             BigDecimal overtimeHours,

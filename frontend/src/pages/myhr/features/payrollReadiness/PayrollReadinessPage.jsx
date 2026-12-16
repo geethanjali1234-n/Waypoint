@@ -122,7 +122,7 @@ function reminderMessage(result) {
   if (!result) return '';
   if (result.sent > 0) return `${result.sent} reminder${result.sent === 1 ? '' : 's'} sent.`;
   if (result.skippedDuplicate > 0) return 'A reminder was already sent recently.';
-  if (result.skippedReady > 0) return 'The selected employee is already ready for payroll.';
+  if (result.skippedReady > 0) return 'This employee no longer needs a timesheet reminder.';
   if (result.skippedNoRecipient > 0) return 'No valid notification recipient was found.';
   if (result.failed > 0) return 'Unable to send the reminder.';
   return 'No reminders were sent.';
@@ -259,8 +259,10 @@ export function PayrollReadinessWorkspace() {
   const showingEnd = Math.min(totalElements, page * size + rows.length);
   const currentUserId = getMyHrSession()?.userId;
   const isSelf = (row) => Boolean(currentUserId) && row.employeeUserId === currentUserId;
-  const canRemind = (row) => row.reminderEligible && !isSelf(row);
+  const canRemind = (row) => row.reminderEligible && !isSelf(row) && !row.monthSubmissionComplete
+    && row.readinessState !== 'AWAITING_APPROVAL' && row.readinessState !== 'READY';
   const eligibleRows = rows.filter((row) => canRemind(row));
+  const matchingEligibleCount = data?.reminderEligibleCount ?? eligibleRows.length;
   const selectedRows = rows.filter((row) => selectedIds.has(row.employeeUserId));
   const selectedEligibleRows = selectedRows.filter((row) => canRemind(row));
   const allEligibleSelected = eligibleRows.length > 0 && eligibleRows.every((row) => selectedIds.has(row.employeeUserId));
@@ -327,7 +329,7 @@ export function PayrollReadinessWorkspace() {
   }
 
   function sendBulkReminder() {
-    if (!bulkMode) return;
+    if (!bulkMode || loading || (bulkMode === 'selected' ? !selectedEligibleRows.length : !matchingEligibleCount)) return;
     setFeedback('');
     setReminderBusy('bulk');
     const payload = bulkMode === 'selected'
@@ -456,7 +458,7 @@ export function PayrollReadinessWorkspace() {
         <strong>{selectedEligibleRows.length} selected for reminders</strong>
         <span>{eligibleRows.length} eligible on this page</span>
         <Button type="button" variant="secondary" disabled={selectedEligibleRows.length === 0 || reminderBusy === 'bulk'} onClick={() => setBulkMode('selected')}>Send to selected</Button>
-        <Button type="button" variant="secondary" disabled={loading || reminderBusy === 'bulk'} onClick={() => setBulkMode('matching')}>Send to matching filters</Button>
+        <Button type="button" variant="secondary" disabled={loading || !matchingEligibleCount || reminderBusy === 'bulk'} onClick={() => setBulkMode('matching')}>Send to matching filters</Button>
         {selectedIds.size > 0 && <Button type="button" variant="ghost" onClick={() => setSelectedIds(new Set())}>Clear selection</Button>}
       </div>}
       <header>
@@ -606,8 +608,8 @@ export function PayrollReadinessWorkspace() {
 
     <Modal isOpen={Boolean(bulkMode)} title="Send timesheet reminders?" onClose={() => { if (reminderBusy !== 'bulk') setBulkMode(null); }}
       footer={<><Button type="button" variant="secondary" disabled={reminderBusy === 'bulk'} onClick={() => setBulkMode(null)}>Cancel</Button><Button type="button" variant="primary" disabled={reminderBusy === 'bulk'} onClick={sendBulkReminder}>{reminderBusy === 'bulk' ? 'Sending...' : 'Send Reminders'}</Button></>}>
-      <p>{bulkMode === 'selected' ? `${selectedEligibleRows.length} selected employees will be evaluated for payroll reminders.` : `${totalElements} matching employees will be evaluated by the backend for payroll reminders.`}</p>
-      <p>Employees who are ready or were reminded recently will be skipped.</p>
+      <p>Eligible employees in this group ({bulkMode === 'selected' ? selectedEligibleRows.length : matchingEligibleCount})</p>
+      <p>Employees who have submitted all required workdays or received a recent reminder will be skipped.</p>
     </Modal>
 
     <DetailPanel open={Boolean(drawerRow)} title={drawerRow?.employeeName || 'Employee'} onClose={() => setDrawerRow(null)} className="payroll-readiness__detail-panel">

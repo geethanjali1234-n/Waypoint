@@ -72,6 +72,6 @@ class PayrollReadinessControllerTest {
                         LocalDate.of(2026, 8, 1), LocalDate.of(2026, 8, 31), LocalDate.of(2026, 9, 10), 1),
                 new PayrollReadinessSummaryResponse(0, 0, 0, 0, 0, 0, 0, 0, 0,
                         BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO),
-                List.of(), 0, 25, 0, 0);
+                List.of(), 0, 25, 0, 0, 0);
     }
 }

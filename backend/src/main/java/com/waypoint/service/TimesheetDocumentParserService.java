@@ -148,10 +148,11 @@ public class TimesheetDocumentParserService {
         BigDecimal total = BigDecimal.ZERO;
         for (LocalDate current = start; !current.isAfter(end); current = current.plusDays(1)) {
             Day day = days.get(current);
-            BigDecimal value = day == null ? BigDecimal.ZERO : day.hours;
+            if (day == null) continue;
+            BigDecimal value = day.hours;
             total = total.add(value);
             entries.add(new TimesheetEntryResponse(current, current.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.US),
-                    value.setScale(2, RoundingMode.HALF_UP), TimesheetEntryType.WORK, day == null ? "" : day.description));
+                    value.setScale(2, RoundingMode.HALF_UP), TimesheetEntryType.WORK, day.description));
         }
         String message = "Extracted " + days.size() + " day(s). Verify every date and hour against the attached document before submitting. " + String.join(" ", warnings);
         return new ParsedTimesheetResponse(documentId, fileName, start, end, total.setScale(2, RoundingMode.HALF_UP),
@@ -435,12 +436,12 @@ public class TimesheetDocumentParserService {
         BigDecimal value = null;
         if (totalIndex >= 0 && totalIndex < cells.size()) value = hours(cells.get(totalIndex));
         else if (!hourIndices.isEmpty()) {
-            value = BigDecimal.ZERO;
             for (int index : hourIndices) {
                 if (index >= cells.size()) return null;
-                BigDecimal part = cells.get(index).isBlank() ? BigDecimal.ZERO : hours(cells.get(index));
+                if (cells.get(index).isBlank()) continue;
+                BigDecimal part = hours(cells.get(index));
                 if (part == null) return null;
-                value = value.add(part);
+                value = value == null ? part : value.add(part);
             }
         }
         if (value == null || value.compareTo(BigDecimal.valueOf(24)) > 0) return null;

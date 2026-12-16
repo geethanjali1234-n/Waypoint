@@ -77,11 +77,26 @@ class ClaudeDocumentExtractionServiceTest {
         assertThat(parsed.periodEndDate()).isEqualTo(LocalDate.of(2026, 9, 3));
         assertThat(parsed.extractionStatus()).isEqualTo("SUCCESS");
         assertThat(parsed.totalHours()).isEqualByComparingTo("14.50");
-        // The gap day (Sep 2) is filled in as a zero-hour entry, not skipped.
-        assertThat(parsed.entries()).hasSize(3);
+        assertThat(parsed.entries()).hasSize(2);
         assertThat(parsed.entries().get(0).hoursWorked()).isEqualByComparingTo("8.00");
-        assertThat(parsed.entries().get(1).hoursWorked()).isEqualByComparingTo("0.00");
-        assertThat(parsed.entries().get(2).hoursWorked()).isEqualByComparingTo("6.50");
+        assertThat(parsed.entries().get(1).workDate()).isEqualTo(LocalDate.of(2026, 9, 3));
+        assertThat(parsed.entries().get(1).hoursWorked()).isEqualByComparingTo("6.50");
+    }
+
+    @Test
+    void preservesExplicitZeroHourHolidaysFromScannedDocuments() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        var service = service("sk-test-key", builder);
+        String reply = """
+                {"content":[{"type":"text","text":"[{\\"date\\":\\"2026-11-26\\",\\"hours\\":0,\\"description\\":\\"Holiday\\"},{\\"date\\":\\"2026-11-27\\",\\"hours\\":0,\\"description\\":\\"Holiday\\"}]"}]}
+                """;
+        server.expect(requestTo(API_URL)).andRespond(withSuccess(reply, MediaType.APPLICATION_JSON));
+        var parsed = service.extract("scan".getBytes(), "scan.pdf", "doc-1", "DMY").orElseThrow();
+        assertThat(parsed.entries()).hasSize(2).allSatisfy(entry -> {
+            assertThat(entry.hoursWorked()).isZero();
+            assertThat(entry.entryType().name()).isEqualTo("HOLIDAY");
+        });
     }
 
     @Test

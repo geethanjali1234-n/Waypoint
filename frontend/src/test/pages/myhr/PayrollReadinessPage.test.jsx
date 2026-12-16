@@ -311,6 +311,20 @@ describe('PayrollReadinessPage', () => {
 
 
 
+  it.each(['table', 'cards'])('blocks manual reminders for completed submissions in %s view', async (view) => {
+    mockReadiness({ ...readinessResponse, content: readinessResponse.content.slice(1), totalElements: 2 });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Ravi Kumar');
+    if (view === 'cards') await user.click(screen.getByRole('button', { name: /^Cards$/ }));
+    expect(screen.queryByRole('button', { name: 'Send Reminder' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /send to selected/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /send to matching filters/i })).toBeDisabled();
+    for (const checkbox of screen.queryAllByRole('checkbox', { name: /reminder/i })) {
+      expect(checkbox).toBeDisabled();
+    }
+  });
+
   it('sends a single reminder for an eligible row and refreshes data', async () => {
     const user = userEvent.setup();
     payrollReadinessApi.sendReminder.mockResolvedValue({ data: { data: { sent: 1, skippedDuplicate: 0, skippedReady: 0, skippedNoRecipient: 0, failed: 0 } } });
@@ -432,7 +446,10 @@ it.each(['table', 'cards'])('labels the own row and excludes self from reminders
   vi.clearAllMocks();
   const previousSession = localStorage.getItem('myHrAuthenticatedUser');
   localStorage.setItem('myHrAuthenticatedUser', JSON.stringify({ userId: 'employee-1', role: 'HR' }));
-  mockReadiness();
+  const [self, other] = readinessResponse.content;
+  mockReadiness({ ...readinessResponse, totalElements: 2, content: [
+    self, { ...self, employeeUserId: other.employeeUserId, employeeName: other.employeeName, employeeId: other.employeeId },
+  ] });
   myHrReportApi.searchEmployees.mockResolvedValue({ data: { data: [] } });
   payrollReadinessApi.sendBulkReminders.mockResolvedValue({ data: { data: { sent: 1 } } });
   const user = userEvent.setup();

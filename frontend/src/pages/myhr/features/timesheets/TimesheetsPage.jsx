@@ -242,7 +242,7 @@ function findConflictingRecord(records, start, end) {
   const overlapping = pool.filter((record) => {
     const rangeOverlap = record.periodStartDate <= end && record.periodEndDate >= start;
     const entriesOverlap = (record.entries || []).some(
-      (entry) => entry.workDate && entry.workDate >= start && entry.workDate <= end && Number(entry.hoursWorked || 0) > 0
+      (entry) => entry.workDate && entry.workDate >= start && entry.workDate <= end
     );
     return rangeOverlap || entriesOverlap;
   });
@@ -627,6 +627,7 @@ function consolidatePeriodEntries(history, periodStart, periodEnd, includeDrafts
           workDate: entry.workDate,
           dayOfWeek: entry.dayOfWeek || parseDateKey(entry.workDate).toLocaleDateString('en-US', { weekday: 'short' }),
           hoursWorked: Number(entry.hoursWorked || 0),
+          entryType: normalizeEntryType(entry.entryType),
           description: entry.description || '',
           sourceTimesheetId: ts.id,
           status: ts.status,
@@ -679,7 +680,7 @@ function consolidatePeriodEntries(history, periodStart, periodEnd, includeDrafts
       });
     } else if (latest.status === 'REJECTED') {
       // Revert to previous approved entry if present, else empty
-      const prevApproved = [...historyList].reverse().find((item) => item.status === 'APPROVED' && item.hoursWorked > 0);
+      const prevApproved = [...historyList].reverse().find((item) => item.status === 'APPROVED');
       if (prevApproved) {
         hasApproved = true;
         dailyMap.set(date, {
@@ -702,7 +703,7 @@ function consolidatePeriodEntries(history, periodStart, periodEnd, includeDrafts
       }
     } else {
       // DRAFT or any other in-progress state — show recorded hours with no status badge.
-      if (latest.hoursWorked > 0) hasDraft = true;
+      hasDraft = true;
       dailyMap.set(date, {
         ...latest,
         isPending: false,
@@ -1479,7 +1480,7 @@ export default function TimesheetsPage({ role }) {
       .filter((rec) => rec.status !== 'DRAFT' && rec.status !== 'APPROVED')
       .forEach((rec) => {
         (rec.entries || []).forEach((entry) => {
-          if (entry.workDate && Number(entry.hoursWorked || 0) > 0) {
+          if (entry.workDate) {
             filedEntriesMap[entry.workDate] = entry;
           }
         });
@@ -1552,17 +1553,17 @@ setRangeEntryTypes({});
     const entries = [];
     for (const date of daysBetween(rangeStart, rangeEnd)) {
       if (date > today || approvedDayEntries[date]) continue; // Locked days never enter a new payload.
-      const rawHours = rangeHours[date] === '' || rangeHours[date] == null ? 0 : Number(rangeHours[date]);
+      const hoursInput = String(rangeHours[date] ?? '').trim();
+      const rawHours = Number(hoursInput);
       if (!Number.isFinite(rawHours) || rawHours < 0 || rawHours > 24) { setOperationError(`Enter between 0 and 24 hours for ${formatWorkDate(date)}.`); return; }
       const description = String(rangeDescriptions[date] || '').trim();
       const selectedEntryType = normalizeEntryType(rangeEntryTypes[date]);
-      const inferredEntryType = selectedEntryType === 'WORK' && rawHours === 0 && description ? inferEntryTypeFromDescription(description) : selectedEntryType;
-      const entryType = normalizeEntryType(inferredEntryType);
-      const isTypedNonWorkDay = entryType !== 'WORK';
-      // A day is recorded once it has worked hours, an explicit note, or a structured
-      // non-work type (sick leave, planned leave, holiday, comp-off, non-working day).
-      // A day left as Work with both 0 hours and no note stays untouched/missing.
-      if (rawHours > 0 || description || isTypedNonWorkDay) entries.push({ workDate: date, dayOfWeek: parseDateKey(date).toLocaleDateString('en-US', { weekday: 'long' }).toUpperCase(), hoursWorked: Number(rawHours.toFixed(2)), entryType, description });
+      if (!hoursInput && !description && selectedEntryType === 'WORK') continue;
+      // An explicit zero accounts for the date without assuming a paid holiday or leave.
+      const entryType = selectedEntryType === 'WORK' && rawHours === 0
+        ? (description ? inferEntryTypeFromDescription(description) : 'NON_WORKING_DAY')
+        : selectedEntryType;
+      entries.push({ workDate: date, dayOfWeek: parseDateKey(date).toLocaleDateString('en-US', { weekday: 'long' }).toUpperCase(), hoursWorked: Number(rawHours.toFixed(2)), entryType, description });
     }
     return entries;
   }
@@ -1574,7 +1575,7 @@ setRangeEntryTypes({});
     }
     const entries = collectCurrentEntries();
     if (!entries) return;
-    if (!entries.length) { setOperationError('Add at least one hour, a non-work entry type, or a note for a day with zero hours before reviewing the timesheet.'); return; }
+    if (!entries.length) { setOperationError('Enter hours, including 0 for a non-working day, choose a day type, or add a note before reviewing.'); return; }
     setRangeEntries(entries);
     setOperationError('');
     setEntryStep('review');
@@ -1584,7 +1585,7 @@ setRangeEntryTypes({});
     if (saving || uploadingDocument) return;
     const entriesToSave = collectCurrentEntries();
     if (!entriesToSave) return;
-    if (status === 'SUBMITTED' && !entriesToSave.length) { setOperationError('Add at least one hour, a non-work entry type, or a note before submitting.'); return; }
+    if (status === 'SUBMITTED' && !entriesToSave.length) { setOperationError('Enter hours, including 0 for a non-working day, choose a day type, or add a note before submitting.'); return; }
     const submittedDates = new Set(entriesToSave.map((entry) => entry.workDate));
     const approved = ownRecords.find((record) => record.status === 'APPROVED'
       && (record.entries || []).some((entry) => submittedDates.has(entry.workDate)));
@@ -2208,7 +2209,7 @@ function PeriodStatusCalendar({ cadence, consolidated, cells, monthLabel, captio
                 )}
               </div>
               <strong>{formatDate(entry.workDate, { month: 'short', day: 'numeric' })}</strong>
-              <b>{isWorked ? formatHours(entry.hoursWorked) : 'No hours'}</b>
+              <b>{isWorked ? formatHours(entry.hoursWorked) : entry.entryType && entry.entryType !== 'WORK' ? entryTypeLabel(entry.entryType) : 'No hours'}</b>
               {entry.description && <small>{entry.description}</small>}
             </div>
           );
@@ -2563,6 +2564,7 @@ export function EntryWorkspace({ quickFillRequested = false, onQuickFillChoice, 
             </div>
           )}
 
+          <p className="timesheets__quick-fill-help">Enter 0 to record a non-working day. Choose Holiday or a leave type when applicable. Leave unreported days blank.</p>
           <div className="timesheets__daily-hours timesheets__daily-hours--grid">
             {rangeDays.map((date) => {
               const isFuture = date > today;
@@ -2600,7 +2602,10 @@ export function EntryWorkspace({ quickFillRequested = false, onQuickFillChoice, 
 
                   <div className="timesheets__day-card-tag-row">
                     <span className={`timesheets__day-tag timesheets__day-tag--${isFuture ? 'future' : numVal === 0 ? 'off' : numVal <= 8 ? 'standard' : 'extended'}`}>
-                      {approvedEntry ? 'Approved' : isFuture ? 'Future' : numVal === 0 ? 'Off' : numVal <= 8 ? 'Standard' : 'Extended (+OT)'}
+                      {approvedEntry ? 'Approved' : isFuture ? 'Future' : numVal === 0
+                        ? (normalizeEntryType(rangeEntryTypes[date]) !== 'WORK' ? entryTypeLabel(rangeEntryTypes[date])
+                          : String(rangeDescriptions[date] || '').trim() ? 'Recorded' : Number.isNaN(parsedVal) ? 'Blank' : 'Off')
+                        : numVal <= 8 ? 'Standard' : 'Extended (+OT)'}
                     </span>
                   </div>
 
@@ -2947,7 +2952,7 @@ function HistoryWorkspace({ history, draftRecord, payrollPeriod, onView, onDownl
       employeeName: rep.employeeName || 'My Timesheet',
       employeeRole: rep.employeeRole || 'Employee',
       reportingManagerLoginId: consolidated.reportingManagerLoginId || rep.reportingManagerLoginId || 'Assigned manager',
-      entries: (consolidated.entries || []).filter((e) => e.hoursWorked > 0),
+      entries: (consolidated.entries || []).filter((e) => e.sourceTimesheetId || e.hoursWorked > 0),
     };
   }, [consolidated, activePeriod, sortedHistory, draftRecord]);
 

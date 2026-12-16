@@ -2,6 +2,7 @@ package com.waypoint.service;
 
 import com.waypoint.dto.myhr.ParsedTimesheetResponse;
 import com.waypoint.dto.myhr.TimesheetEntryResponse;
+import com.waypoint.enums.TimesheetEntryType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,7 +19,6 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.format.TextStyle;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -189,7 +189,9 @@ public class ClaudeDocumentExtractionService {
                 [{"date":"YYYY-MM-DD","hours":8,"description":""}]
 
                 Rules:
-                - Only include a day if the document clearly shows worked hours for it.
+                - Include every dated row with explicit hours, including 0, 0.00 and 00:00. Return these as numeric 0.
+                - Preserve Holiday in the description when the document labels the date Holiday, including in the payout column.
+                - Omit dates with blank or unreadable hours. Never fill gaps between dates.
                 - Never invent, estimate, or guess a date or hour value that is not clearly printed or written in the document.
                 - Interpret any two-part numeric date in the document as """ + order + """
                  order.
@@ -219,10 +221,15 @@ public class ClaudeDocumentExtractionService {
             BigDecimal hours = parseHours(row.path("hours"));
             if (date == null || hours == null || date.isAfter(today)) continue;
             if (hours.compareTo(BigDecimal.ZERO) < 0 || hours.compareTo(BigDecimal.valueOf(24)) > 0) continue;
-            String description = row.path("description").asString("");
+            String description = row.path("description").asString("").strip();
+            TimesheetEntryType type = TimesheetEntryType.WORK;
+            if (hours.signum() == 0) {
+                if ("Holiday".equalsIgnoreCase(description)) type = TimesheetEntryType.HOLIDAY;
+                else if (description.isBlank() || "None".equalsIgnoreCase(description)) type = TimesheetEntryType.NON_WORKING_DAY;
+            }
             byDate.put(date, new TimesheetEntryResponse(
                     date, date.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.US),
-                    hours.setScale(2, RoundingMode.HALF_UP), description == null ? "" : description));
+                    hours.setScale(2, RoundingMode.HALF_UP), type, description));
         }
         if (byDate.isEmpty()) return Optional.empty();
 
@@ -230,18 +237,8 @@ public class ClaudeDocumentExtractionService {
         LocalDate end = byDate.lastKey();
         if (ChronoUnit.DAYS.between(start, end) >= 31) return Optional.empty();
 
-        List<TimesheetEntryResponse> entries = new ArrayList<>();
-        BigDecimal total = BigDecimal.ZERO;
-        for (LocalDate current = start; !current.isAfter(end); current = current.plusDays(1)) {
-            TimesheetEntryResponse entry = byDate.get(current);
-            if (entry == null) {
-                entries.add(new TimesheetEntryResponse(current, current.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.US),
-                        BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), ""));
-            } else {
-                entries.add(entry);
-                total = total.add(entry.hoursWorked());
-            }
-        }
+        List<TimesheetEntryResponse> entries = List.copyOf(byDate.values());
+        BigDecimal total = entries.stream().map(TimesheetEntryResponse::hoursWorked).reduce(BigDecimal.ZERO, BigDecimal::add);
 
         String message = "Extracted " + byDate.size() + " day(s) using AI document reading. "
                 + "Verify every date and hour against the attached document before submitting.";

@@ -89,6 +89,7 @@ public class TimesheetService {
     private final TimesheetDocumentIdentityService identityService;
     private final OrganizationAccessService organizationAccess;
     private final MongoTemplate mongoTemplate;
+    private final PayrollReadinessService payrollReadinessService;
 
     public PayrollPeriod getPayrollPeriodForOrganization(String actorUserId) {
         MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor = requireActor(actorUserId);
@@ -721,7 +722,7 @@ public class TimesheetService {
         LocalDate today = LocalDate.now();
 
         Set<LocalDate> dates = new LinkedHashSet<>();
-        BigDecimal total = BigDecimal.ZERO;
+        // A dated zero is a valid submission even if the whole period was off.
         for (TimesheetEntryRequest entry : request.entries()) {
             if (entry == null || entry.workDate() == null || entry.hoursWorked() == null) {
                 throw new BusinessException("Each timesheet entry requires a date and hours");
@@ -740,19 +741,6 @@ public class TimesheetService {
                     || entry.hoursWorked().compareTo(BigDecimal.valueOf(24)) > 0) {
                 throw new BusinessException("Hours worked must be between 0 and 24 per day");
             }
-            total = total.add(entry.hoursWorked());
-        }
-
-        boolean hasMeaningfulZeroHourEntry = request.entries().stream()
-                .filter(java.util.Objects::nonNull)
-                .anyMatch(entry -> entry.hoursWorked() != null
-                        && entry.hoursWorked().compareTo(BigDecimal.ZERO) == 0
-                        && (entry.entryType() != null && entry.entryType() != TimesheetEntryType.WORK
-                        || StringUtils.hasText(entry.description())));
-        if (request.status() == TimesheetStatus.SUBMITTED
-                && total.compareTo(BigDecimal.ZERO) <= 0
-                && !hasMeaningfulZeroHourEntry) {
-            throw new BusinessException("A submitted timesheet must contain at least one hour or an accounted non-work entry");
         }
     }
 
@@ -1073,6 +1061,7 @@ public class TimesheetService {
 
         String periodLabel = timesheet.getPeriodStartDate().format(PERIOD_DATE) + " to " + timesheet.getPeriodEndDate().format(PERIOD_DATE);
         String actorLabel = actorLabel(actor);
+        String gapNotice = reviewerGapNotice(timesheet);
 
         if (StringUtils.hasText(reportingManagerUserId)) {
             inAppNotificationService.createNotification(
@@ -1081,7 +1070,7 @@ public class TimesheetService {
                     NotificationType.TIMESHEET_SUBMITTED,
                     isResubmission ? "Timesheet resubmitted" : "New timesheet submitted",
                     actorLabel + (isResubmission ? " resubmitted a timesheet for " : " submitted a timesheet for ")
-                            + periodLabel + " (" + timesheet.getTotalHours() + "h) for your review.",
+                            + periodLabel + " (" + timesheet.getTotalHours() + "h) for your review." + gapNotice,
                     timesheet.getId(),
                     "/myhr/hr/timesheets?view=team&timesheetId=" + timesheet.getId());
         }
@@ -1096,7 +1085,7 @@ public class TimesheetService {
                         NotificationType.TIMESHEET_SUBMITTED,
                         isResubmission ? "Timesheet resubmitted" : "New timesheet submitted",
                         actorLabel + (isResubmission ? " resubmitted a timesheet for " : " submitted a timesheet for ")
-                                + periodLabel + " (" + timesheet.getTotalHours() + "h) for organization review.",
+                                + periodLabel + " (" + timesheet.getTotalHours() + "h) for organization review." + gapNotice,
                         timesheet.getId(),
                         "/myhr/admin/timesheets?timesheetId=" + timesheet.getId()));
 
@@ -1109,6 +1098,15 @@ public class TimesheetService {
                         + (isResubmission ? "resubmitted" : "submitted") + " to your reporting manager.",
                 timesheet.getId(),
                 ownTimesheetHistoryUrl(actor.role(), timesheet.getId(), false));
+    }
+
+    private String reviewerGapNotice(Timesheet timesheet) {
+        try {
+            return java.util.Objects.toString(payrollReadinessService.submissionGapNotice(timesheet), "");
+        } catch (org.springframework.dao.DataAccessException ex) {
+            log.warn("Unable to check coverage for saved timesheet {}", timesheet.getId(), ex);
+            return " Check payroll readiness for missing dates.";
+        }
     }
 
     /**

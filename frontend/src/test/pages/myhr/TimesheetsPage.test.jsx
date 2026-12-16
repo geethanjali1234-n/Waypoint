@@ -577,7 +577,33 @@ describe('TimesheetsPage', () => {
     }));
   });
 
-  it('still blocks submission when every day in range is left at zero hours with no note', async () => {
+  it('keeps five explicit zero-hour days and omits a cleared day', async () => {
+    const user = userEvent.setup();
+    timesheetApi.list.mockResolvedValue({ data: { data: [] } });
+    timesheetApi.create.mockResolvedValue({ data: { data: record({ id: 'created-off' }) } });
+    renderPage('EMPLOYEE');
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
+    await user.click(screen.getByRole('button', { name: 'Skip to manual entry' }));
+    await pickDateRange(user, 'Timesheet period', { startKey: '2026-09-07', endKey: '2026-09-14' });
+    await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
+    const inputs = screen.getAllByLabelText('Hours');
+    for (const input of inputs.slice(0, 5)) await user.type(input, '0');
+    await user.selectOptions(screen.getAllByLabelText('Entry type')[0], 'HOLIDAY');
+    await user.type(inputs[7], '0');
+    await user.clear(inputs[7]);
+    await user.click(screen.getByRole('button', { name: 'Review timesheet' }));
+    const review = screen.getByRole('table', { name: 'Timesheet review' });
+    expect(within(review).getAllByRole('row')).toHaveLength(6);
+    expect(within(review).getByText('Holiday')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(timesheetApi.create).toHaveBeenCalledWith(expect.objectContaining({
+      entries: ['07', '08', '09', '10', '11'].map((day, index) => expect.objectContaining({
+        workDate: `2026-09-${day}`, hoursWorked: 0, entryType: index === 0 ? 'HOLIDAY' : 'NON_WORKING_DAY',
+      })),
+    }));
+  });
+
+  it('still blocks submission when every day in range is blank with no note', async () => {
     const user = userEvent.setup();
     timesheetApi.list.mockResolvedValue({ data: { data: [] } });
 
@@ -590,7 +616,7 @@ describe('TimesheetsPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Review timesheet' }));
 
-    expect(await screen.findByText('Add at least one hour, a non-work entry type, or a note for a day with zero hours before reviewing the timesheet.')).toBeInTheDocument();
+    expect(await screen.findByText('Enter hours, including 0 for a non-working day, choose a day type, or add a note before reviewing.')).toBeInTheDocument();
     expect(timesheetApi.create).not.toHaveBeenCalled();
   });
 

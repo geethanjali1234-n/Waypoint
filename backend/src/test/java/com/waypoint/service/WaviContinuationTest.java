@@ -762,7 +762,7 @@ class WaviContinuationTest {
                 row("Ravi Teja", com.waypoint.enums.PayrollReadinessState.MISSING_TIMESHEET));
         Mockito.when(readiness.getReadiness(anyString(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt()))
-                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, 3, 1));
+                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, 3, 1, 0));
         chat.world.service.usePayrollReadinessService(readiness);
     }
 
@@ -782,7 +782,7 @@ class WaviContinuationTest {
                 row("Ravi Teja", com.waypoint.enums.PayrollReadinessState.MISSING_TIMESHEET));
         Mockito.when(readiness.getReadiness(anyString(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt()))
-                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, 3, 1));
+                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, 3, 1, 0));
         chat.world.service.usePayrollReadinessService(readiness);
         return chat;
     }
@@ -2006,7 +2006,7 @@ class WaviContinuationTest {
                         "Only 10 of 20 required days are approved.", 10, true));
         Mockito.when(service.getReadiness(anyString(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt()))
-                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, 4, 1));
+                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, 4, 1, 0));
         return service;
     }
 
@@ -2339,7 +2339,7 @@ class WaviContinuationTest {
                 java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO);
         Mockito.when(service.getReadiness(anyString(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt()))
-                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, rows.size(), 1));
+                .thenReturn(new com.waypoint.dto.myhr.PayrollReadinessResponse(period, summary, rows, 0, 100, rows.size(), 1, 0));
         return service;
     }
 

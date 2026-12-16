@@ -66,7 +66,7 @@ class WaviRecordCoverageTest {
                 new PayrollReadinessPeriodResponse(START, "November 2026", START, END, LocalDate.of(2026, 12, 3), 4),
                 new PayrollReadinessSummaryResponse(total, total - 7, total - 7, 3, 4, 1, 1, 1, 1,
                         new BigDecimal("100"), new BigDecimal("120"), BigDecimal.ZERO),
-                rows, page, 100, total, totalPages);
+                rows, page, 100, total, totalPages, 0);
     }
 
     private static List<PayrollReadinessRowResponse> rows(int from, int count) {

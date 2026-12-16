@@ -9,5 +9,6 @@ public record PayrollReadinessResponse(
         int page,
         int size,
         long totalElements,
-        int totalPages) {
+        int totalPages,
+        long reminderEligibleCount) {
 }
