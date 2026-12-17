@@ -1271,6 +1271,9 @@ export default function TimesheetsPage({ role }) {
     const oversized = files.find((file) => file.size > 5 * 1024 * 1024);
     if (oversized) { setDocumentError(`${oversized.name} exceeds 5 MB.`); return; }
 
+    // A document import supplies the hours, so an earlier "fill blank weekdays" choice must not
+    // put 8h into days the document left blank or could not be read.
+    setQuickFillRequested(false);
     setDocumentError('');
     setOperationMessage('');
     setUploadingDocument(true);
