@@ -344,23 +344,21 @@ public class TimesheetDocumentParserService {
             projectDescription = "Regular hours";
         }
 
-        // Read the printed per-day grid when possible so holidays, leave, overtime, and part-time weeks are
-        // captured instead of assuming every weekday is a uniform 8h. Falls back to that assumption when the
-        // grid cannot be matched reliably (e.g. degraded OCR that lost the daily rows).
+        // Only the hours actually printed in the per-day grid are used. When the grid cannot be matched
+        // reliably (e.g. degraded OCR that lost the daily rows), no hours are assumed: the caller gets a
+        // FALLBACK so the employee enters the hours themselves (or Claude extraction is tried).
         Map<LocalDate, BigDecimal> grid = parseCalendarGrid(calendarText, start, end);
+        if (grid == null) {
+            return fallback(id, name, "The daily hours for " + monthDisplay + " " + year
+                    + " could not be read from this document. Enter the hours manually from the attached document.");
+        }
 
         List<TimesheetEntryResponse> entries = new ArrayList<>();
         BigDecimal total = BigDecimal.ZERO;
         int workingDays = 0;
 
         for (LocalDate current = start; !current.isAfter(effectiveEnd); current = current.plusDays(1)) {
-            BigDecimal dayHours;
-            if (grid != null) {
-                dayHours = grid.getOrDefault(current, BigDecimal.ZERO);
-            } else {
-                boolean isWeekend = current.getDayOfWeek() == java.time.DayOfWeek.SATURDAY || current.getDayOfWeek() == java.time.DayOfWeek.SUNDAY;
-                dayHours = isWeekend ? BigDecimal.ZERO : new BigDecimal("8.00");
-            }
+            BigDecimal dayHours = grid.getOrDefault(current, BigDecimal.ZERO);
             String desc = dayHours.compareTo(BigDecimal.ZERO) > 0 ? projectDescription : "";
             if (dayHours.compareTo(BigDecimal.ZERO) > 0) {
                 workingDays++;

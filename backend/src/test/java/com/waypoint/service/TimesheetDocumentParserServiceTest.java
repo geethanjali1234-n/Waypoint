@@ -262,7 +262,7 @@ class TimesheetDocumentParserServiceTest {
     }
 
     @Test
-    void extractsCalendarFormatFromOcrTextSimulatingPortalScreenshot() {
+    void doesNotAssumeEightHourWeekdaysWhenCalendarScreenshotHasNoDailyGrid() {
         String portalOcr = """
                 timesheet.ultimatix.net/timesheetEntry/#/Home
                 TCS Ultimatix Timesheet
@@ -283,24 +283,11 @@ class TimesheetDocumentParserServiceTest {
 
         ParsedTimesheetResponse parsed = parserService.parse(new byte[0], "timesheet_calendar.png", "doc-cal", "MDY", portalOcr);
 
-        assertThat(parsed.extractionStatus()).isEqualTo("SUCCESS");
-        assertThat(parsed.periodStartDate()).isEqualTo(LocalDate.of(2026, 8, 1));
-        assertThat(parsed.periodEndDate()).isEqualTo(LocalDate.of(2026, 8, 31));
-        assertThat(parsed.totalHours()).isEqualByComparingTo("168.00");
-        assertThat(parsed.entries()).hasSize(31);
-
-        // August 1, 2026 is Saturday (weekend -> 0h)
-        assertThat(parsed.entries().get(0).workDate()).isEqualTo(LocalDate.of(2026, 8, 1));
-        assertThat(parsed.entries().get(0).hoursWorked()).isEqualByComparingTo("0.00");
-        assertThat(parsed.entries().get(0).dayOfWeek()).isEqualTo("Sat");
-
-        // August 3, 2026 is Monday (weekday -> 8h)
-        assertThat(parsed.entries().get(2).workDate()).isEqualTo(LocalDate.of(2026, 8, 3));
-        assertThat(parsed.entries().get(2).hoursWorked()).isEqualByComparingTo("8.00");
-        assertThat(parsed.entries().get(2).dayOfWeek()).isEqualTo("Mon");
-        assertThat(parsed.entries().get(2).description()).isEqualTo("SAP Security Projects");
-
-        assertThat(parsed.message()).contains("Extracted 21 working days", "168.00 hours", "August 2026", "SAP Security Projects");
+        // No per-day hours are printed, so nothing may be invented (previously every weekday became 8h).
+        assertThat(parsed.extractionStatus()).isEqualTo("FALLBACK");
+        assertThat(parsed.entries()).isEmpty();
+        assertThat(parsed.totalHours()).isEqualByComparingTo("0.00");
+        assertThat(parsed.message()).contains("August 2026", "Enter the hours manually");
     }
 
     @Test
@@ -525,7 +512,7 @@ class TimesheetDocumentParserServiceTest {
     }
 
     @Test
-    void fallsBackToUniformWeekdayAssumptionWhenCalendarGridRowIsUnreadable() {
+    void returnsFallbackInsteadOfAssumingEightHoursWhenCalendarGridRowIsUnreadable() {
         String portal = """
                 Timesheet
                 Project Name : TCS Apple SAP Security Projects (20911106)
@@ -550,10 +537,10 @@ class TimesheetDocumentParserServiceTest {
 
         ParsedTimesheetResponse parsed = parserService.parse(new byte[0], "garbled.png", "doc-garbled", "MDY", portal);
 
-        assertThat(parsed.extractionStatus()).isEqualTo("SUCCESS");
-        assertThat(parsed.totalHours()).isEqualByComparingTo("168.00");
-        assertThat(parsed.entries()).hasSize(31);
-        assertThat(parsed.message()).contains("Extracted 21 working days", "168.00 hours");
+        assertThat(parsed.extractionStatus()).isEqualTo("FALLBACK");
+        assertThat(parsed.entries()).isEmpty();
+        assertThat(parsed.totalHours()).isEqualByComparingTo("0.00");
+        assertThat(parsed.message()).contains("could not be read", "Enter the hours manually");
     }
 
     @Test
