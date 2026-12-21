@@ -57,6 +57,8 @@ import ReportsPage from "../pages/myhr/features/reports/ReportsPage";
 import KnowledgeBasePage from "../pages/myhr/features/knowledge/KnowledgeBasePage";
 import AuditHistoryPage from "../pages/myhr/features/admin/AuditHistoryPage";
 import OrganizationSettingsPage from "../pages/myhr/features/admin/OrganizationSettingsPage";
+import AttendancePage from "../pages/myhr/features/attendance/AttendancePage";
+import AttendanceVendorPage from "../pages/myhr/features/attendance/AttendanceVendorPage";
 import RoleProtectedRoute from "./RoleProtectedRoute";
 import WaypointAdminProtectedRoute from "./WaypointAdminProtectedRoute";
 import WaypointAdminDashboardPage from "../pages/waypointAdmin/WaypointAdminDashboardPage";
@@ -332,6 +334,18 @@ const router = createBrowserRouter([
     element: <MyHrProtectedRoute allowedRoles={["HR"]}><PayrollReadinessPage role="HR" /></MyHrProtectedRoute>,
   },
   {
+    path: "/myhr/hr/attendance",
+    element: <MyHrProtectedRoute allowedRoles={["HR"]}><AttendancePage role="HR" /></MyHrProtectedRoute>,
+  },
+  {
+    path: "/myhr/hr/attendance/vendor/:vendor",
+    element: <MyHrProtectedRoute allowedRoles={["HR"]}><AttendanceVendorPage /></MyHrProtectedRoute>,
+  },
+  {
+    path: "/myhr/hr/attendance/attendance",
+    element: <Navigate to="/myhr/hr/attendance" replace />,
+  },
+  {
     path: "/myhr/admin",
     element: <Navigate to="/myhr/admin/dashboard" replace />,
   },
@@ -403,6 +417,18 @@ const router = createBrowserRouter([
   {
     path: "/myhr/admin/payroll-readiness",
     element: <MyHrProtectedRoute allowedRoles={["COMPANY_ADMIN"]}><PayrollReadinessPage role="COMPANY_ADMIN" /></MyHrProtectedRoute>,
+  },
+  {
+    path: "/myhr/admin/attendance",
+    element: <MyHrProtectedRoute allowedRoles={["COMPANY_ADMIN"]}><AttendancePage role="COMPANY_ADMIN" /></MyHrProtectedRoute>,
+  },
+  {
+    path: "/myhr/admin/attendance/vendor/:vendor",
+    element: <MyHrProtectedRoute allowedRoles={["COMPANY_ADMIN"]}><AttendanceVendorPage /></MyHrProtectedRoute>,
+  },
+  {
+    path: "/myhr/admin/attendance/attendance",
+    element: <Navigate to="/myhr/admin/attendance" replace />,
   },
   {
     path: "/myhr/admin/audit",

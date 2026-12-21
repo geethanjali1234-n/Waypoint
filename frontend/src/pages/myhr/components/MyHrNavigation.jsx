@@ -17,6 +17,7 @@ const NAV_ICON_PATHS = {
   profile: ['M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8', 'M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2'],
   'offer-letter-approvals': ['M9 3h6v4H9z', 'M9 5H5v17h14V5h-4', 'm8 14 3 3 5-5'],
   'payroll-readiness': ['M12 3 3 7v6c0 5 9 9 9 9s9-4 9-9V7z', 'm8 12 3 3 5-5'],
+  attendance: ['M12 3a6 6 0 0 0-6 6v3a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6', 'M9 21h6', 'M8 9h8'],
 };
 
 export function DashboardNavIcon({ type }) {
@@ -45,7 +46,7 @@ export default function MyHrNavigation({ role }) {
   const groups = [
     ['', ['dashboard']],
     ['People', ['employees', 'profile', 'profile-change-requests']],
-    ['Time & pay', ['timesheets', 'payroll-readiness', 'reports']],
+    ['Time & pay', ['timesheets', 'attendance', 'payroll-readiness', 'reports']],
     ['Documents', ['document-requests', 'offer-letter-approvals']],
     ['Governance', ['knowledge-base', 'audit', 'organization']],
   ];

@@ -176,6 +176,16 @@ class NavigationRegistryService {
         pathResolver: (seg) => `/myhr/${seg}/employees`,
         keywords: ['people', 'staff', 'roster', 'directory', 'reports'],
       }),
+      new NavigationAction({
+        id: 'office-attendance',
+        category: CATEGORIES.WORKFORCE,
+        icon: '◉',
+        title: 'Office Attendance',
+        subtitle: 'Monitor face-verified tap-ins and tap-outs',
+        allowedRoles: [ROLES.COMPANY_ADMIN, ROLES.HR],
+        pathResolver: (seg) => `/myhr/${seg}/attendance`,
+        keywords: ['face id', 'face recognition', 'tap in', 'tap out', 'campus', 'vendor', 'representative'],
+      }),
 
       // 4. Profile Change Requests
       new NavigationAction({
