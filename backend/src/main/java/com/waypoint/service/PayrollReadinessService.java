@@ -79,6 +79,7 @@ public class PayrollReadinessService {
     private final AuditService auditService;
     private final PayrollReadinessPeriodResolver periodResolver;
     private final PayrollReadinessProperties payrollReadinessProperties;
+    private final OrganizationAccessService organizationAccess;
 
     public PayrollReadinessResponse getReadiness(
             String actorUserId,
@@ -91,7 +92,7 @@ public class PayrollReadinessService {
             String sort,
             int page,
             int size) {
-        AuthenticatedMyHrUser actor = requireActor(actorUserId);
+        AuthenticatedMyHrUser actor = requireActor(actorUserId, OrganizationAccessService.Permission.PAYROLL_READINESS_VIEW);
         Period period = resolvePeriod(payrollMonthDate);
         validateQuery(readiness, responsibility, sort, clientId);
         List<EmployeeContext> scopedEmployees = applyManagerFilter(scopedEmployees(actor), managerId);
@@ -134,7 +135,7 @@ public class PayrollReadinessService {
             List<String> requestedIds,
             PayrollReadinessBulkReminderRequest filters,
             PayrollReadinessReminderSource source) {
-        AuthenticatedMyHrUser actor = requireActor(actorUserId);
+        AuthenticatedMyHrUser actor = requireActor(actorUserId, OrganizationAccessService.Permission.PAYROLL_READINESS_SEND_REMINDERS);
         Period period = resolvePeriod(payrollMonthDate);
         Set<String> requested = requestedIds == null ? Set.of() : requestedIds.stream()
                 .filter(StringUtils::hasText)
@@ -260,7 +261,7 @@ public class PayrollReadinessService {
      * been required for the whole range; the result says so instead of deciding otherwise.
      */
     public List<RangeCoverage> rangeCoverage(String actorUserId, LocalDate from, LocalDate to, LocalDate today) {
-        AuthenticatedMyHrUser actor = requireActor(actorUserId);
+        AuthenticatedMyHrUser actor = requireActor(actorUserId, OrganizationAccessService.Permission.PAYROLL_READINESS_VIEW);
         if (from == null || to == null || to.isBefore(from) || java.time.temporal.ChronoUnit.DAYS.between(from, to) > 92) {
             throw new IllegalArgumentException("Coverage needs a valid range of at most 93 days");
         }
@@ -319,6 +320,15 @@ public class PayrollReadinessService {
                     .forEach(ids::add);
             profiles = ids.isEmpty() ? List.of() : employeeProfileRepository.findByUserIdIn(ids).stream()
                     .filter(profile -> actor.organizationId().equals(profile.getOrganizationId()))
+                    .toList();
+        } else if (organizationAccess.hasPermission(actor, OrganizationAccessService.Permission.PAYROLL_READINESS_VIEW)
+                || organizationAccess.hasPermission(actor, OrganizationAccessService.Permission.PAYROLL_READINESS_SEND_REMINDERS)) {
+            var viewScope = organizationAccess.scope(actor, OrganizationAccessService.Permission.PAYROLL_READINESS_VIEW);
+            var scope = viewScope.empty()
+                    ? organizationAccess.scope(actor, OrganizationAccessService.Permission.PAYROLL_READINESS_SEND_REMINDERS)
+                    : viewScope;
+            profiles = employeeProfileRepository.findByOrganizationId(actor.organizationId()).stream()
+                    .filter(profile -> scope.organizationWide() || scope.employeeIds().contains(profile.getUserId()))
                     .toList();
         } else {
             throw new ForbiddenException("You do not have access to payroll readiness");
@@ -1064,8 +1074,13 @@ public class PayrollReadinessService {
                 PayrollReadinessReminderType.AUTO_EMPLOYEE_CUTOFF_DAY);
     }
 
-    private AuthenticatedMyHrUser requireActor(String actorUserId) {
-        return authenticatedUserService.require(actorUserId, READINESS_ROLES, false);
+    private AuthenticatedMyHrUser requireActor(String actorUserId, OrganizationAccessService.Permission delegatedPermission) {
+        var actor = authenticatedUserService.require(actorUserId,
+                Set.of(UserRole.COMPANY_ADMIN, UserRole.HR, UserRole.EMPLOYEE), false);
+        if (!READINESS_ROLES.contains(actor.role()) && !organizationAccess.hasPermission(actor, delegatedPermission)) {
+            throw new ForbiddenException("You do not have access to payroll readiness");
+        }
+        return actor;
     }
 
 

@@ -410,6 +410,10 @@ const router = createBrowserRouter([
     element: <MyHrProtectedRoute allowedRoles={["COMPANY_ADMIN"]}><PayrollReadinessPage role="COMPANY_ADMIN" /></MyHrProtectedRoute>,
   },
   {
+    path: "/myhr/employee/payroll-readiness",
+    element: <MyHrProtectedRoute allowedRoles={["EMPLOYEE"]}><PayrollReadinessPage role="EMPLOYEE" /></MyHrProtectedRoute>,
+  },
+  {
     path: "/myhr/admin/audit",
     element: <MyHrProtectedRoute allowedRoles={["COMPANY_ADMIN"]}><AuditHistoryPage /></MyHrProtectedRoute>,
   },

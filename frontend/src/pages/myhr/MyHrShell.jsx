@@ -70,6 +70,7 @@ export default function MyHrShell({ children, fullWidth = false }) {
   const navigate = useNavigate();
   const session = getMyHrSession();
   const [delegatedUserId, setDelegatedUserId] = useState(null);
+  const [payrollReadinessAccess, setPayrollReadinessAccess] = useState(false);
   const delegatedAccess = Boolean(session?.userId && delegatedUserId === session.userId);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(null);
@@ -85,9 +86,13 @@ export default function MyHrShell({ children, fullWidth = false }) {
       controller = new AbortController();
       const { signal } = controller;
       organizationAccessApi.mine(signal).then(({ data }) => {
-        if (!signal.aborted) setDelegatedUserId(data.data.some((permission) => permission !== 'DOCUMENT_DOWNLOAD') ? session.userId : null);
+        if (!signal.aborted) {
+          const permissions = data.data || [];
+          setDelegatedUserId(permissions.some((permission) => permission !== 'DOCUMENT_DOWNLOAD') ? session.userId : null);
+          setPayrollReadinessAccess(permissions.includes('PAYROLL_READINESS_VIEW') || permissions.includes('PAYROLL_READINESS_SEND_REMINDERS'));
+        }
       }).catch(() => {
-        if (!signal.aborted) setDelegatedUserId(null);
+        if (!signal.aborted) { setDelegatedUserId(null); setPayrollReadinessAccess(false); }
       });
     };
     refresh();
@@ -195,9 +200,9 @@ export default function MyHrShell({ children, fullWidth = false }) {
   const home = '/myhr/' + (session?.role === 'COMPANY_ADMIN' ? 'admin' : session?.role?.toLowerCase() || 'login') + '/dashboard';
   return <WorkspaceFrame home={home} workspaceLabel={workspaceLabel} className="myhr-shell"
     mainClassName={fullWidth ? 'myhr-shell__main myhr-shell__main--full' : 'myhr-shell__main'}
-    sidebar={<MyHrNavigation role={session?.role} delegatedAccess={delegatedAccess} />}
+    sidebar={<MyHrNavigation role={session?.role} delegatedAccess={delegatedAccess} payrollReadinessAccess={payrollReadinessAccess} />}
     mobileTitle="WayPoint HR"
-    mobileDrawer={({ close }) => <MyHrMobileDrawer role={session?.role} title="WayPoint HR" workspaceLabel={workspaceLabel} onClose={close} delegatedAccess={delegatedAccess} />}
+    mobileDrawer={({ close }) => <MyHrMobileDrawer role={session?.role} title="WayPoint HR" workspaceLabel={workspaceLabel} onClose={close} delegatedAccess={delegatedAccess} payrollReadinessAccess={payrollReadinessAccess} />}
     mobileNav={<MobileBottomNav />}
     assistant={<WaypointChatbot displayName={personName} />}
     account={<>

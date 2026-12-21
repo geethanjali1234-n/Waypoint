@@ -27,7 +27,7 @@ export function DashboardNavIcon({ type }) {
   </span>;
 }
 
-export default function MyHrNavigation({ role, delegatedAccess }) {
+export default function MyHrNavigation({ role, delegatedAccess, payrollReadinessAccess }) {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem('waypoint_sidebar_collapsed') === 'true'; } catch { return false; }
@@ -50,7 +50,7 @@ export default function MyHrNavigation({ role, delegatedAccess }) {
     ['Documents', ['document-requests', 'offer-letter-approvals']],
     ['Governance', ['knowledge-base', 'audit', 'organization']],
   ];
-  const available = [['dashboard', 'Dashboard'], ...ROLE_LINKS[role]];
+  const available = [['dashboard', 'Dashboard'], ...ROLE_LINKS[role].filter(([key]) => key !== 'payroll-readiness' || role !== 'EMPLOYEE' || payrollReadinessAccess)];
   if (delegatedAccess) available.push(['delegated-access', 'Delegated Access']);
   const links = groups.flatMap(([group, paths]) => paths.flatMap((path) => available.filter(([key]) => key === path).map(([key, title]) => [key, title, group])));
   return <aside className={`myhr-navigation ${role === 'EMPLOYEE' ? 'myhr-navigation--employee' : ''} ${collapsed ? 'is-collapsed' : ''} ${collapsed && peeking ? 'is-peeking' : ''}`} aria-label="Workspace navigation"

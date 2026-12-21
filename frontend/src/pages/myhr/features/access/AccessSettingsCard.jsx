@@ -9,6 +9,8 @@ const permissions = {
   DOCUMENT_DOWNLOAD: 'Use document download action',
   TIMESHEET_VIEW: 'View submitted timesheets',
   TIMESHEET_REVIEW: 'Approve and reject submitted timesheets',
+  PAYROLL_READINESS_VIEW: 'View payroll readiness',
+  PAYROLL_READINESS_SEND_REMINDERS: 'Send payroll readiness reminders',
 };
 const scopes = { ASSIGNED: 'Assigned employees', SELECTED: 'Selected employees', ORGANIZATION: 'Entire organization' };
 

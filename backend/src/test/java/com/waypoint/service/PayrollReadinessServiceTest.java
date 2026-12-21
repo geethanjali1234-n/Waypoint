@@ -80,6 +80,8 @@ class PayrollReadinessServiceTest {
     private InAppNotificationService notificationService;
     @Mock
     private AuditService auditService;
+    @Mock
+    private OrganizationAccessService organizationAccessService;
 
     private PayrollReadinessProperties payrollReadinessProperties;
     private PayrollReadinessPeriodResolver periodResolver;
@@ -99,7 +101,8 @@ class PayrollReadinessServiceTest {
                 notificationService,
                 auditService,
                 periodResolver,
-                payrollReadinessProperties);
+                payrollReadinessProperties,
+                organizationAccessService);
     }
 
     @Test

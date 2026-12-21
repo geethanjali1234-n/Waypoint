@@ -2,7 +2,7 @@
 export const ROLE_LINKS = {
   COMPANY_ADMIN: [['employees', 'Employee Management'], ['profile-change-requests', 'Profile Change Requests'], ['timesheets', 'Timesheets'], ['document-requests', 'Request Documents'], ['reports', 'Reports'], ['knowledge-base', 'Knowledge Base'], ['audit', 'Audit History'], ['organization', 'Organization Settings'], ['payroll-readiness', 'Payroll Readiness'], ['offer-letter-approvals', 'Document Approvals']],
   HR: [['employees', 'Employee Management'], ['profile-change-requests', 'Profile Change Requests'], ['timesheets', 'Timesheets'], ['document-requests', 'Request Documents'], ['reports', 'Reports'], ['payroll-readiness', 'Payroll Readiness'], ['knowledge-base', 'Knowledge Base']],
-  EMPLOYEE: [['profile', 'My Profile'], ['profile-change-requests', 'Profile Change Requests'], ['timesheets', 'My Timesheets'], ['document-requests', 'Document Requests']],
+  EMPLOYEE: [['profile', 'My Profile'], ['profile-change-requests', 'Profile Change Requests'], ['timesheets', 'My Timesheets'], ['document-requests', 'Document Requests'], ['payroll-readiness', 'Payroll Readiness']],
 };
 
 // Same base path the sidebar uses; shared with the phone drawer.

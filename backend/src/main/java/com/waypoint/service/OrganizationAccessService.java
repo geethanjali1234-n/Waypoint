@@ -56,11 +56,12 @@ public class OrganizationAccessService {
     private final ReportingAssignmentRepository assignments;
     private final AuditService audit;
 
-    public enum Permission { DIRECTORY_VIEW, DOCUMENT_VIEW, DOCUMENT_DOWNLOAD, TIMESHEET_VIEW, TIMESHEET_REVIEW }
+    public enum Permission { DIRECTORY_VIEW, DOCUMENT_VIEW, DOCUMENT_DOWNLOAD, TIMESHEET_VIEW, TIMESHEET_REVIEW,
+        PAYROLL_READINESS_VIEW, PAYROLL_READINESS_SEND_REMINDERS }
     public enum Scope { ASSIGNED, SELECTED, ORGANIZATION }
 
     public record Grant(@NotNull Scope scope, @NotNull @Size(max = 250) Set<@NotBlank @Size(max = 100) String> employeeIds) {}
-    public record Update(Long version, @NotNull @Size(max = 5) Map<@NotNull Permission, @NotNull @Valid Grant> grants) {}
+    public record Update(Long version, @NotNull @Size(max = 10) Map<@NotNull Permission, @NotNull @Valid Grant> grants) {}
     public record AccessView(Long version, Map<Permission, Grant> grants, Instant updatedAt, String updatedBy,
                              Map<String, EmployeeOption> selectedEmployees) {}
     public record EmployeeOption(String id, String name, String loginId, UserRole role) {}
@@ -205,6 +206,10 @@ public class OrganizationAccessService {
 
     public AccessScope scope(AuthenticatedMyHrUser actor, Permission permission) {
         return scope(actor, Set.of(permission));
+    }
+
+    public boolean hasPermission(AuthenticatedMyHrUser actor, Permission permission) {
+        return scope(actor, permission).organizationWide() || !scope(actor, permission).empty();
     }
 
     public java.util.List<DirectoryEntry> directory(String actorId, int page) {

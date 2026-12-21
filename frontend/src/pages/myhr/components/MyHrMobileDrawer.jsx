@@ -37,9 +37,9 @@ function DrawerSection({ label, links, basePath, pathname, onNavigate }) {
   </section>;
 }
 
-export default function MyHrMobileDrawer({ role, title, workspaceLabel, onClose, delegatedAccess }) {
+export default function MyHrMobileDrawer({ role, title, workspaceLabel, onClose, delegatedAccess, payrollReadinessAccess }) {
   const { pathname } = useLocation();
-  const roleLinks = [...(ROLE_LINKS[role] || [])];
+  const roleLinks = (ROLE_LINKS[role] || []).filter(([key]) => key !== 'payroll-readiness' || role !== 'EMPLOYEE' || payrollReadinessAccess);
   if (delegatedAccess) roleLinks.push(['delegated-access', 'Delegated Access']);
   const basePath = myHrBasePath(role);
   const sections = SECTIONS
