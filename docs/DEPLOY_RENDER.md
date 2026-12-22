@@ -34,6 +34,7 @@ The current working tree contains unrelated mobile, APK, MyHR profile, and docum
    | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_ENDPOINT` | Yes; R2 is enabled |
    | `MAIL_HOST`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS` | Yes; mail is enabled |
    | `OPENWEATHER_API_KEY`, `CLAUDE_API_KEY` | Optional |
+   | `CLAUDE_TIMESHEET_OCR_API_KEY` | Optional; Timesheet OCR's own Claude key. Unset, OCR uses `CLAUDE_API_KEY` |
 
    Keep `MAIL_FROM_NAME` optional. Do not put any secret in `render.yaml`, frontend source, or GitHub.
 
@@ -98,6 +99,16 @@ Wavy has one answering system: Claude, through the agent, using each user's own 
 | `WAYPOINT_MYHR_CHAT_SHARED_DIALOGUE_ENABLED` | `true` (needs the key above) | Keeps follow-up context ("those", "last week") in MongoDB instead of one instance's memory. |
 
 Leave `WAYPOINT_MYHR_AGENT_SPEND_CAP_USD` and `WAYPOINT_MYHR_AGENT_SPEND_LEDGER_FILE` unset on Render: the free plan has no persistent disk, and a cap whose ledger file is missing refuses every request. An organization's recorded opt-out (a revoked Wavy AI decision) always overrides the central setting; a Company Admin records one with `POST /api/myhr/organization-settings/wavy-ai/disable`. Person names need the separate `WAYPOINT_MYHR_AGENT_APPROVED_PERSON_NAME_ORGANIZATION_IDS`, which never accepts `*`.
+
+## Timesheet OCR Claude key
+
+Timesheet OCR (the Claude fallback that reads scanned timesheet uploads the local parser cannot read) can use its own Claude API key, so its usage shows separately from Wavy's in the Claude Console. Set it under **waypoint-backend -> Environment**:
+
+| Variable | Value | Why |
+|---|---|---|
+| `CLAUDE_TIMESHEET_OCR_API_KEY` | the Timesheet OCR key | Used only by Timesheet OCR. Wavy keeps using `CLAUDE_API_KEY`. |
+
+If `CLAUDE_TIMESHEET_OCR_API_KEY` is unset or blank, Timesheet OCR uses `CLAUDE_API_KEY`, as before. `WAYPOINT_MYHR_TIMESHEET_DOCUMENT_AI_ENABLED=false` still turns the fallback off whatever key is set. At startup the backend log says which key the fallback uses (`Timesheet OCR Claude fallback uses ...`), never the key itself. If Claude refuses the key (HTTP 401 or 403), the upload is still read by the local parser and the log names the key to check.
 
 ## Wavy AI request limits and external record processing
 
