@@ -173,9 +173,6 @@ waypoint:
       # scanned PDF/image on a machine without Tesseract installed). Leave the API key
       # blank to disable this entirely and rely on local parsing only.
       api-key: ${CLAUDE_API_KEY:}
-      # Timesheet OCR's own key, so its usage is tracked apart from Wavy's. When set, OCR uses it instead of
-      # CLAUDE_API_KEY; when unset or blank, OCR keeps using CLAUDE_API_KEY as before. Wavy never reads it.
-      dedicated-api-key: ${CLAUDE_TIMESHEET_OCR_API_KEY:}
       api-url: ${CLAUDE_API_URL:https://api.anthropic.com/v1/messages}
       model: ${CLAUDE_API_MODEL:claude-sonnet-5}
   geocoding:

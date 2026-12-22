@@ -6,14 +6,11 @@ import com.waypoint.enums.TimesheetEntryType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -42,9 +39,7 @@ public class ClaudeDocumentExtractionService {
     private static final String ANTHROPIC_VERSION = "2023-06-01";
 
     private final RestClient restClient;
-    private String apiKey;
-    /** Which configured key {@link #apiKey} came from, for logs only; never the key itself. */
-    private String keySource = "the shared Claude key (CLAUDE_API_KEY)";
+    private final String apiKey;
     private final String apiUrl;
     private final String model;
     /** The shared cumulative cap (see ClaudeSpendConfiguration); no cap unless Spring supplies one. */
@@ -64,30 +59,6 @@ public class ClaudeDocumentExtractionService {
         this.apiKey = apiKey;
         this.apiUrl = apiUrl;
         this.model = model;
-    }
-
-    /**
-     * Timesheet OCR's own Claude key (CLAUDE_TIMESHEET_OCR_API_KEY), so its usage shows separately from Wavy's in the
-     * Claude Console. When it is unset or blank, OCR keeps using the shared key above, exactly as before.
-     */
-    @Value("${waypoint.myhr.timesheet-document-ai.dedicated-api-key:}")
-    void useDedicatedApiKey(String dedicatedApiKey) {
-        if (StringUtils.hasText(dedicatedApiKey)) {
-            this.apiKey = dedicatedApiKey.strip();
-            this.keySource = "the dedicated Timesheet OCR key (CLAUDE_TIMESHEET_OCR_API_KEY)";
-        }
-    }
-
-    /** Says at startup whether the OCR fallback is on and which key it uses (never the key itself). */
-    @EventListener(ApplicationReadyEvent.class)
-    void reportKeySource() {
-        if (!enabled) {
-            log.info("Timesheet OCR Claude fallback is off (waypoint.myhr.timesheet-document-ai.enabled=false)");
-        } else if (!StringUtils.hasText(apiKey)) {
-            log.info("Timesheet OCR Claude fallback is off: no Claude API key is configured");
-        } else {
-            log.info("Timesheet OCR Claude fallback uses {}", keySource);
-        }
     }
 
     /**
@@ -119,14 +90,7 @@ public class ClaudeDocumentExtractionService {
             log.info("Claude document extraction skipped: the configured spending cap was reached or cannot be verified");
             return Optional.empty();
         } catch (RestClientException exception) {
-            int status = exception instanceof RestClientResponseException rejected ? rejected.getStatusCode().value() : 0;
-            if (status == 401 || status == 403) {
-                // The key was refused (wrong, revoked or without access): say which one, without a stack trace.
-                log.warn("Claude document extraction for {} was refused (HTTP {}): check {} in the Claude Console; "
-                        + "the local parser's result is used", fileName, status, keySource);
-            } else {
-                log.warn("Claude document extraction request failed for {}", fileName, exception);
-            }
+            log.warn("Claude document extraction request failed for {}", fileName, exception);
             return Optional.empty();
         } catch (Exception exception) {
             log.warn("Claude document extraction response could not be read for {}", fileName, exception);
