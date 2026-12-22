@@ -23,15 +23,20 @@ public class EmployeeProfileFields {
             + "|35[0-9]|37[0-8]|38[0-35-79]|42[013]|50[0-9]|59[0-9]|67[02-9]|68[0-35-9]|69[0-2]"
             + "|85[02356]|88[06]|96[0-8]|97[0-7]|99[2-68])";
 
+    // Shared with UpdateEmployeeProfileRequest so account creation and later edits accept the same values.
+    static final String PHONE_NUMBER = "^\\+" + CALLING_CODE + "[0-9]{10}$";
+    static final String PLACE_NAME = "^[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+)*$";
+    static final String POSTAL_CODE = "^(?:\\d{5}|[1-9]\\d{5})$";
+
     @NotBlank
-    @Pattern(regexp = "^\\+" + CALLING_CODE + "[0-9]{10}$",
+    @Pattern(regexp = PHONE_NUMBER,
             message = "Enter exactly 10 digits after the country code")
     private String phoneNumber;
     @NotBlank @Size(max = 120) private String designation;
     @NotNull private EmploymentType employmentType;
     @NotNull private LocalDate startDate;
-    @NotBlank @Size(max = 100) @Pattern(regexp = "^[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+)*$", message = "State may contain letters and spaces only") private String state;
-    @NotBlank @Size(max = 100) @Pattern(regexp = "^[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+)*$", message = "City may contain letters and spaces only") private String city;
+    @NotBlank @Size(max = 100) @Pattern(regexp = PLACE_NAME, message = "State may contain letters and spaces only") private String state;
+    @NotBlank @Size(max = 100) @Pattern(regexp = PLACE_NAME, message = "City may contain letters and spaces only") private String city;
     @NotBlank @Size(max = 200) private String streetAddress;
-    @NotBlank @Pattern(regexp = "^(?:\\d{5}|[1-9]\\d{5})$", message = "Enter a valid 5-digit ZIP code or 6-digit PIN code") private String zipCode;
+    @NotBlank @Pattern(regexp = POSTAL_CODE, message = "Enter a valid 5-digit ZIP code or 6-digit PIN code") private String zipCode;
 }

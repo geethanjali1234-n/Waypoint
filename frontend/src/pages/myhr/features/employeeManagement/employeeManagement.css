@@ -45,6 +45,8 @@
 .employee-management__summary-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:24px; }
 .employee-management__summary-grid section,.employee-management__history { padding:24px; border:1px solid var(--wp-color-border); border-radius:var(--wp-radius-card); background:var(--wp-color-surface); min-width:0; }
 .employee-management__detail h3 { font:500 1.25rem var(--wp-font-display); margin:0 0 16px; }
+.employee-management__section-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:16px; }
+.employee-management__detail .employee-management__section-heading h3 { margin:0; }
 .employee-management__summary-grid dl,.employee-management__account-review dl,.employee-management__account-success dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:0; }
 .employee-management__summary-grid dl div,.employee-management__account-review dl div,.employee-management__account-success dl div { display:grid; gap:8px; }
 .employee-management__summary-grid dt,.employee-management__account-review dt,.employee-management__account-success dt { font-size:.875rem; color:var(--wp-color-text-muted); }

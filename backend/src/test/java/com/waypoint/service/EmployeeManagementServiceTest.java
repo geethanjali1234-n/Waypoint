@@ -172,6 +172,45 @@ class EmployeeManagementServiceTest {
     }
 
     @Test
+    void companyAdminUpdatesOnlyTheSentProfileFieldsAndAuditsThem() {
+        actor("admin-1", UserRole.COMPANY_ADMIN);
+        when(userRepository.findById("emp-1"))
+                .thenReturn(Optional.of(user("emp-1", UserRole.EMPLOYEE, AccountStatus.ACTIVE)));
+        EmployeeProfile profile = EmployeeProfile.builder().userId("emp-1").organizationId("org-1")
+                .name("Asha Rao").phoneNumber("+15125550100").city("Austin").zipCode("78701").build();
+        when(employeeProfileRepository.findByUserId("emp-1")).thenReturn(Optional.of(profile));
+
+        EmployeeDetailResponse detail = service.updateProfile("admin-1", "emp-1",
+                new com.waypoint.dto.myhr.UpdateEmployeeProfileRequest(
+                        null, null, null, null, null, "Bengaluru", null, "560001"));
+
+        assertThat(detail.zipCode()).isEqualTo("560001");
+        assertThat(detail.city()).isEqualTo("Bengaluru");
+        assertThat(detail.phoneNumber()).isEqualTo("+15125550100");
+        verify(employeeProfileRepository).save(profile);
+        verify(auditService).record(any(), eq(com.waypoint.enums.AuditActionType.PROFILE_CHANGED), eq("USER"),
+                eq("emp-1"), any(), any(),
+                eq(java.util.Map.of("City", "Austin", "ZIP Code", "78701")),
+                eq(java.util.Map.of("City", "Bengaluru", "ZIP Code", "560001")));
+    }
+
+    @Test
+    void profileEmailCannotChangeBeforeTheFirstSignIn() {
+        actor("admin-1", UserRole.COMPANY_ADMIN);
+        User target = user("emp-1", UserRole.EMPLOYEE, AccountStatus.ACTIVE);
+        target.setMustChangePassword(true);
+        when(userRepository.findById("emp-1")).thenReturn(Optional.of(target));
+        when(employeeProfileRepository.findByUserId("emp-1")).thenReturn(Optional.of(EmployeeProfile.builder()
+                .userId("emp-1").organizationId("org-1").personalEmail("old@example.com").build()));
+
+        assertThatThrownBy(() -> service.updateProfile("admin-1", "emp-1",
+                new com.waypoint.dto.myhr.UpdateEmployeeProfileRequest(
+                        "new@example.com", null, null, null, null, null, null, null)))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("has not signed in");
+        verify(employeeProfileRepository, never()).save(any());
+    }
+
+    @Test
     void updateAccountStatusRejectsSelfAndBlocked() {
         actor("hr-1", UserRole.HR);
 

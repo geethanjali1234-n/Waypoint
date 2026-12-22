@@ -33,6 +33,8 @@ const REQUIRED_FIELDS = ['firstName', 'lastName', 'personalEmail', 'phoneNumber'
 const FIELD_LABELS = { firstName: 'First Name', lastName: 'Last Name', personalEmail: 'Personal Email', phoneNumber: 'Phone Number', designation: 'Designation', employmentType: 'Employment Type', startDate: 'Start Date', streetAddress: 'Street Address', city: 'City', state: 'State', zipCode: 'ZIP Code', accountRole: 'Role', reportingManagerUserId: 'Reporting Manager' };
 const emptyForm = { accountRole: '', firstName: '', lastName: '', personalEmail: '', phoneNumber: '', designation: '', employmentType: '', startDate: '', streetAddress: '', city: '', state: '', zipCode: '', reportingManagerUserId: '' };
 const ADDRESS_DEBOUNCE_MS = 400;
+// The fields shown in the Profile Summary card, which a Company Admin can edit.
+const SUMMARY_FIELDS = ['personalEmail', 'phoneNumber', 'employmentType', 'startDate', 'streetAddress', 'city', 'state', 'zipCode'];
 
 function errorMessage(error, fallback) {
   return error?.response?.data?.message || fallback;
@@ -111,6 +113,10 @@ function accountErrors(form, actorRole) {
     errors.reportingManagerUserId = 'Reporting Manager is required';
   }
   return errors;
+}
+
+function summaryForm(detail) {
+  return { ...emptyForm, ...Object.fromEntries(SUMMARY_FIELDS.map((field) => [field, detail[field] || ''])) };
 }
 
 function managerLabel(manager) {
@@ -242,7 +248,7 @@ export default function EmployeeManagementPage({ role }) {
       setActionError(null);
       return;
     }
-    if (dialog === 'role' && actionBusy) return;
+    if (['role', 'profile'].includes(dialog) && actionBusy) return;
     setDialog(null); setActionError(null); setActionBusy(false);
     setReassignOptions({ loading: false, error: null, options: [] }); setReassignManagerUserId('');
     resetAccountFlow();
@@ -314,7 +320,7 @@ export default function EmployeeManagementPage({ role }) {
       return undefined;
     }
 
-    if (dialog !== 'add' || step !== 1 || search.length < 3) {
+    if (!['add', 'profile'].includes(dialog) || step !== 1 || search.length < 3) {
       setAddressSuggestions([]);
       setAddressSearching(false);
       return undefined;
@@ -555,7 +561,59 @@ export default function EmployeeManagementPage({ role }) {
       setActionBusy(false);
     }
   };
+
+  const openProfileDialog = () => {
+    resetAccountFlow();
+    setActionError(null);
+    // The saved address is not a new search.
+    suppressNextAddressLookup.current = true;
+    setForm(summaryForm(detail));
+    setDialog('profile');
+  };
+
+  const submitProfile = async () => {
+    // Only changed fields are checked and sent, so an older record with a missing value can still be corrected.
+    const saved = normalizedProfile(summaryForm(detail));
+    const next = normalizedProfile(form);
+    const changed = SUMMARY_FIELDS.filter((field) => next[field] !== saved[field]);
+    const allErrors = accountErrors(form, role);
+    const nextErrors = Object.fromEntries(changed.filter((field) => allErrors[field]).map((field) => [field, allErrors[field]]));
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length) return;
+    if (!changed.length) { closeDialog(); return; }
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const response = await myHrEmployeeApi.updateProfile(selectedId,
+        Object.fromEntries(changed.map((field) => [field, next[field]])));
+      setDetailState({ loading: false, error: null, data: response.data.data });
+      setDialog(null);
+      resetAccountFlow();
+      setNotice('Profile updated.');
+      loadList();
+    } catch (error) {
+      const fieldErrors = error?.response?.data?.data;
+      if (fieldErrors && typeof fieldErrors === 'object') setErrors(fieldErrors);
+      setActionError(errorMessage(error, 'Unable to update this profile.'));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const hasEligibleManager = ['HR', 'Company Admin'].includes(detail?.reportingManager?.roleLabel);
+
+  const addressFields = <>
+    <div className="employee-management__address-autocomplete">
+      <TextInput name="streetAddress" label="Street Address" value={form.streetAddress} onChange={setField('streetAddress')} error={errors.streetAddress} required />
+      {addressSearching && <small className="employee-management__address-message">Searching addresses...</small>}
+      {!addressSearching && addressMessage && <small className="employee-management__address-message">{addressMessage}</small>}
+      {addressSuggestions.length > 0 && <ul className="employee-management__address-suggestions" aria-label="Address suggestions">
+        {addressSuggestions.map((suggestion) => <li key={suggestion.id}><button type="button" onClick={() => selectAddressSuggestion(suggestion)}>{suggestion.displayAddress}</button></li>)}
+      </ul>}
+    </div>
+    <div className="myhr-feature__form-grid"><TextInput name="city" label="City" value={form.city} onChange={setField('city')} error={errors.city} maxLength={100} required /><StateInput value={form.state} onChange={setField('state')} error={errors.state} /></div>
+    <TextInput name="zipCode" label="ZIP Code" value={form.zipCode} onChange={setField('zipCode')} error={errors.zipCode} required />
+  </>;
 
   const welcomeDialog = welcome && <Modal isOpen={dialog === 'welcome'} title="Resend sign-in details" onClose={closeDialog} footer={<>
       <Button type="button" variant="secondary" disabled={actionBusy} onClick={closeDialog}>Cancel</Button>
@@ -767,7 +825,10 @@ export default function EmployeeManagementPage({ role }) {
           {role === 'COMPANY_ADMIN' && <AccessSettingsCard key={selectedId} employeeId={selectedId} />}
           <div className="employee-management__summary-grid">
             <section>
-              <h3>Profile Summary</h3>
+              <div className="employee-management__section-heading">
+                <h3>Profile Summary</h3>
+                {role === 'COMPANY_ADMIN' && <Button type="button" variant="secondary" aria-label="Edit profile summary" onClick={openProfileDialog}>Edit</Button>}
+              </div>
               <dl>{[
                 ['Personal Email', detail.personalEmail],
                 ['Phone Number', detail.phoneNumber],
@@ -833,6 +894,21 @@ export default function EmployeeManagementPage({ role }) {
       </form>}
     </Modal>
 
+    <Modal className="employee-management__account-modal" isOpen={dialog === 'profile'} title="Edit Profile Summary" onClose={closeDialog} footer={<>
+      <Button type="button" variant="secondary" disabled={actionBusy} onClick={closeDialog}>Cancel</Button>
+      <Button type="button" variant="primary" loading={actionBusy} onClick={submitProfile}>{actionBusy ? 'Saving…' : 'Save Changes'}</Button>
+    </>}>
+      <form className="myhr-feature__form" onSubmit={(event) => event.preventDefault()} noValidate>
+        {detail?.pendingWelcomeEmail
+          ? <TextInput name="personalEmail" label="Personal Email" value={form.personalEmail} disabled hint="They have not signed in yet. Use Edit email & resend to change this." />
+          : <EmailInput name="personalEmail" label="Personal Email" value={form.personalEmail} onChange={setField('personalEmail')} error={errors.personalEmail} hint="Used for notifications. Their account email does not change." required />}
+        <PhoneInput international maxNationalDigits={10} name="phoneNumber" label="Phone Number" value={form.phoneNumber} onChange={setField('phoneNumber')} error={errors.phoneNumber} required />
+        <div className="myhr-feature__form-grid"><Dropdown name="employmentType" label="Employment Type" value={form.employmentType} onChange={setField('employmentType')} options={EMPLOYMENT_TYPES} error={errors.employmentType} required /><TextInput name="startDate" label="Start Date" type="date" value={form.startDate} onChange={setField('startDate')} error={errors.startDate} required /></div>
+        {addressFields}
+        {actionError && <ValidationMessage variant="error" message={actionError} />}
+      </form>
+    </Modal>
+
     <Modal isOpen={dialog === 'role'} title="Change Role" onClose={closeDialog} footer={<>
       <Button type="button" variant="secondary" disabled={actionBusy} onClick={closeDialog}>Cancel</Button>
       {hasEligibleManager
@@ -876,16 +952,7 @@ export default function EmployeeManagementPage({ role }) {
         <EmailInput name="personalEmail" label="Personal Email" value={form.personalEmail} onChange={setField('personalEmail')} error={errors.personalEmail} required />
         <div className="myhr-feature__form-grid"><PhoneInput international maxNationalDigits={10} name="phoneNumber" label="Phone Number" value={form.phoneNumber} onChange={setField('phoneNumber')} error={errors.phoneNumber} required /><TextInput name="designation" label="Designation" value={form.designation} onChange={setField('designation')} error={errors.designation} placeholder="e.g. Software Engineer" maxLength={120} required /></div>
         <div className="myhr-feature__form-grid"><Dropdown name="employmentType" label="Employment Type" value={form.employmentType} onChange={setField('employmentType')} options={EMPLOYMENT_TYPES} error={errors.employmentType} required /><TextInput name="startDate" label="Start Date" type="date" value={form.startDate} onChange={setField('startDate')} error={errors.startDate} required /></div>
-        <div className="employee-management__address-autocomplete">
-          <TextInput name="streetAddress" label="Street Address" value={form.streetAddress} onChange={setField('streetAddress')} error={errors.streetAddress} required />
-          {addressSearching && <small className="employee-management__address-message">Searching addresses...</small>}
-          {!addressSearching && addressMessage && <small className="employee-management__address-message">{addressMessage}</small>}
-          {addressSuggestions.length > 0 && <ul className="employee-management__address-suggestions" aria-label="Address suggestions">
-            {addressSuggestions.map((suggestion) => <li key={suggestion.id}><button type="button" onClick={() => selectAddressSuggestion(suggestion)}>{suggestion.displayAddress}</button></li>)}
-          </ul>}
-        </div>
-        <div className="myhr-feature__form-grid"><TextInput name="city" label="City" value={form.city} onChange={setField('city')} error={errors.city} maxLength={100} required /><StateInput value={form.state} onChange={setField('state')} error={errors.state} /></div>
-        <TextInput name="zipCode" label="ZIP Code" value={form.zipCode} onChange={setField('zipCode')} error={errors.zipCode} required />
+        {addressFields}
         {targetRole && <Dropdown name="reportingManagerUserId" label="Reporting Manager" value={form.reportingManagerUserId} onChange={setField('reportingManagerUserId')} options={managers.map((manager) => ({ value: manager.userId, label: managerLabel(manager) }))} placeholder={loadingManagers ? 'Loading reporting managers…' : 'Select HR or Company Admin'} error={errors.reportingManagerUserId} disabled={loadingManagers} required />}
       </form> : <div className="employee-management__account-review"><dl><div><dt>Name</dt><dd>{form.firstName.trim()} {form.lastName.trim()}</dd></div><div><dt>Role</dt><dd>{targetRole === 'HR' ? 'HR' : 'Employee'}</dd></div><div><dt>Personal Email</dt><dd>{form.personalEmail.trim()}</dd></div><div><dt>Phone Number</dt><dd>{form.phoneNumber.trim()}</dd></div><div><dt>Designation</dt><dd>{form.designation.trim()}</dd></div><div><dt>Employment Type</dt><dd>{EMPLOYMENT_TYPES.find((item) => item.value === form.employmentType)?.label}</dd></div><div><dt>Start Date</dt><dd>{formatDate(form.startDate)}</dd></div><div><dt>Address</dt><dd>{form.streetAddress.trim()}, {form.city.trim()}, {form.state.trim()} {form.zipCode.trim()}</dd></div><div><dt>Reporting Manager</dt><dd>{managerLabel(managers.find((manager) => manager.userId === form.reportingManagerUserId) || { loginId: form.reportingManagerUserId })}</dd></div><div><dt>User/Employee ID</dt><dd>Auto-generated when account is created</dd></div></dl></div>}</>}
     </Modal>

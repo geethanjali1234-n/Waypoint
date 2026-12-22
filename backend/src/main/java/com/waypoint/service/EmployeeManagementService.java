@@ -8,6 +8,7 @@ import com.waypoint.dto.myhr.EmployeeSummaryResponse;
 import com.waypoint.dto.myhr.MyHrOwnProfileResponse;
 import com.waypoint.dto.myhr.ReportingAssignmentHistoryItem;
 import com.waypoint.dto.myhr.ReportingManagerRef;
+import com.waypoint.dto.myhr.UpdateEmployeeProfileRequest;
 import com.waypoint.entity.EmployeeProfile;
 import com.waypoint.entity.Organization;
 import com.waypoint.entity.OrganizationSettings;
@@ -40,10 +41,14 @@ import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -500,6 +505,67 @@ public class EmployeeManagementService {
         } catch (RuntimeException failure) {
             log.warn("Employee management notification could not be created", failure);
         }
+    }
+
+    /**
+     * Company Admin edit of an HR or Employee profile in their own organization. Only fields present in the request
+     * and different from the stored value change; each edit is audited and the employee is told which fields changed.
+     * The personal email is the contact address only: the account's sign-in email is never changed here.
+     */
+    public EmployeeDetailResponse updateProfile(
+            String actorUserId, String employeeUserId, UpdateEmployeeProfileRequest request) {
+        AuthenticatedMyHrUser actor = authenticatedUserService.require(
+                actorUserId, Set.of(UserRole.COMPANY_ADMIN), false);
+        User target = assertCanManage(actor, employeeUserId);
+        EmployeeProfile profile = employeeProfileRepository.findByUserId(target.getId())
+                .orElseThrow(() -> new BusinessException("Employee profile not found"));
+
+        String personalEmail = request.personalEmail() == null ? null
+                : request.personalEmail().trim().toLowerCase(Locale.ROOT);
+        // Until first sign-in the profile and account emails must stay the same; resending the welcome email updates both.
+        if (personalEmail != null && !personalEmail.equals(profile.getPersonalEmail())
+                && MyHrAccountService.canResend(actor, target, profile)) {
+            throw new BusinessException(
+                    "This employee has not signed in yet. Use Edit email & resend to change their email.");
+        }
+
+        Map<String, Object> previous = new LinkedHashMap<>();
+        Map<String, Object> updated = new LinkedHashMap<>();
+        applyChange("Personal Email", profile.getPersonalEmail(), personalEmail, profile::setPersonalEmail, previous, updated);
+        applyChange("Phone Number", profile.getPhoneNumber(), request.phoneNumber(), profile::setPhoneNumber, previous, updated);
+        applyChange("Employment Type", profile.getEmploymentType(), request.employmentType(), profile::setEmploymentType, previous, updated);
+        applyChange("Start Date", profile.getStartDate(), request.startDate(), profile::setStartDate, previous, updated);
+        applyChange("Street Address", profile.getStreetAddress(),
+                request.streetAddress() == null ? null : request.streetAddress().trim(), profile::setStreetAddress, previous, updated);
+        applyChange("City", profile.getCity(), request.city(), profile::setCity, previous, updated);
+        applyChange("State", profile.getState(), request.state(), profile::setState, previous, updated);
+        applyChange("ZIP Code", profile.getZipCode(), request.zipCode(), profile::setZipCode, previous, updated);
+        if (updated.isEmpty()) {
+            return buildDetail(actor, target);
+        }
+
+        profile.setUpdatedAt(LocalDateTime.now());
+        employeeProfileRepository.save(profile);
+
+        String changedFields = String.join(", ", updated.keySet());
+        String targetName = displayName(target, profile);
+        auditService.record(actor, AuditActionType.PROFILE_CHANGED, "USER", target.getId(), targetName,
+                "Updated " + targetName + "'s profile: " + changedFields, previous, updated);
+        notifySafely(() -> inAppNotificationService.createNotification(actor.organizationId(), target.getId(),
+                NotificationType.ACCOUNT_ACTIVITY, "Profile updated",
+                "Your Company Admin updated your profile: " + changedFields + ".",
+                target.getId(), "/myhr/" + personaSegment(target.getRole()) + "/profile"));
+        return buildDetail(actor, target);
+    }
+
+    private <T> void applyChange(String label, T current, T requested, Consumer<T> setter,
+            Map<String, Object> previous, Map<String, Object> updated) {
+        if (requested == null || Objects.equals(current, requested)) {
+            return;
+        }
+        setter.accept(requested);
+        previous.put(label, current == null ? "" : current.toString());
+        updated.put(label, requested.toString());
     }
 
     public EmployeeDetailResponse promoteToHr(String actorUserId, String employeeUserId) {

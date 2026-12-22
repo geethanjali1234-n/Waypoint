@@ -7,6 +7,7 @@ import com.waypoint.dto.myhr.EmployeeDetailResponse;
 import com.waypoint.dto.myhr.EmployeeSummaryResponse;
 import com.waypoint.dto.myhr.MyHrOwnProfileResponse;
 import com.waypoint.dto.myhr.UpdateEmployeeAccountStatusRequest;
+import com.waypoint.dto.myhr.UpdateEmployeeProfileRequest;
 import com.waypoint.security.CurrentUserResolver;
 import com.waypoint.service.EmployeeManagementService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -90,6 +91,17 @@ public class EmployeeManagementController {
         String actorUserId = currentUserResolver.resolveUserId(servletRequest);
         return new ApiResponse<>(true, "Reporting manager updated successfully",
                 employeeManagementService.changeReportingManager(actorUserId, employeeUserId, request));
+    }
+
+    /** Company Admin only: edits the Profile Summary fields that are present in the request. */
+    @PatchMapping("/{employeeUserId}/profile")
+    public ApiResponse<EmployeeDetailResponse> updateProfile(
+            HttpServletRequest servletRequest,
+            @PathVariable String employeeUserId,
+            @Valid @RequestBody UpdateEmployeeProfileRequest request) {
+        String actorUserId = currentUserResolver.resolveUserId(servletRequest);
+        return new ApiResponse<>(true, "Employee profile updated successfully",
+                employeeManagementService.updateProfile(actorUserId, employeeUserId, request));
     }
 
     @PatchMapping("/{employeeUserId}/promote-to-hr")

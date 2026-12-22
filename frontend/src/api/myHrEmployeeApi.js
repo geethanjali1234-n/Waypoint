@@ -21,6 +21,9 @@ const myHrEmployeeApi = {
     }),
   changeReportingManager: (userId, payload) =>
     apiClient.patch(`/myhr/employees/${userId}/reporting-manager`, payload),
+  // Company Admin only. Send just the fields that changed.
+  updateProfile: (userId, changes) =>
+    apiClient.patch(`/myhr/employees/${userId}/profile`, changes),
   updateStatus: (userId, payload) =>
     apiClient.patch(`/myhr/employees/${userId}/status`, payload),
   promoteToHr: (userId) => apiClient.patch(`/myhr/employees/${userId}/promote-to-hr`),
