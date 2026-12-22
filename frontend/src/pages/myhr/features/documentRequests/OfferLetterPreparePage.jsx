@@ -27,7 +27,7 @@ import './documentRequests.css';
 import './offerLetterApproval.css';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const ZIP_PATTERN = /^\d{5}$/;
+const ZIP_PATTERN = /^(?:\d{5}|[1-9]\d{5})$/;
 const PERSON_NAME_PATTERN = /^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+)*$/u;
 const LETTERS_WORDS_PATTERN = /^[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+)*$/u;
 const PHONE_PATTERN = /^\+1\d{10}$/;
@@ -490,7 +490,7 @@ export default function OfferLetterPreparePage({ role }) {
     if (!form.state.trim()) next.state = 'Enter the state.';
     else if (!PERSON_NAME_PATTERN.test(form.state.trim())) next.state = 'State may only contain letters and spaces.';
     if (!form.zipCode.trim()) next.zipCode = 'Enter the ZIP code.';
-    else if (!ZIP_PATTERN.test(form.zipCode.trim())) next.zipCode = 'Enter a valid 5-digit ZIP code.';
+    else if (!ZIP_PATTERN.test(form.zipCode.trim())) next.zipCode = 'Enter a valid 5-digit ZIP code or 6-digit PIN code.';
     setErrors(next);
     return Object.keys(next).length === 0;
   };

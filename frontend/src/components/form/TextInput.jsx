@@ -51,9 +51,11 @@ export default function TextInput({
     .filter(Boolean)
     .join(' ');
   const inputRef = useRef(null);
+  // Postal codes are 5 digits (US ZIP) or 6 digits (India PIN).
   const isZipCode = name === 'zipCode';
   const isPlaceName = name === 'city' || name === 'state';
-  const resolvedMaxLength = isZipCode ? Math.min(Number(maxLength) || 5, 5) : maxLength;
+  // No native limit for postal codes: it would truncate a pasted "560 001" before spaces are stripped.
+  const resolvedMaxLength = isZipCode ? undefined : maxLength;
 
   useEffect(() => {
     const el = inputRef.current;
@@ -95,7 +97,7 @@ export default function TextInput({
     }
 
     const value = isZipCode
-      ? event.target.value.replace(/\D/g, '').slice(0, 5)
+      ? event.target.value.replace(/\D/g, '').slice(0, 6)
       : event.target.value.replace(/[^\p{L}\p{M} ]/gu, '');
     onChange?.({ target: { name, value } });
   };
@@ -124,7 +126,7 @@ export default function TextInput({
         step={step}
         maxLength={resolvedMaxLength}
         inputMode={isZipCode ? 'numeric' : undefined}
-        pattern={isZipCode ? '[0-9]{5}' : undefined}
+        pattern={isZipCode ? '[0-9]{5}|[1-9][0-9]{5}' : undefined}
         className={controlClasses}
       />
       <ValidationMessage message={error || hint} variant={error ? 'error' : 'hint'} />

@@ -398,8 +398,8 @@ public class ProfileChangeRequestService {
         for (String key : ADDRESS_KEYS) {
             if (map.containsKey(key)) {
                 String item = requiredString(map.get(key), addressLabel(key), ADDRESS_MAX);
-                if ("zipCode".equals(key) && !item.matches("\\d{5}")) {
-                    throw new BusinessException("Enter a valid 5-digit ZIP code");
+                if ("zipCode".equals(key) && !item.matches("\\d{5}|[1-9]\\d{5}")) {
+                    throw new BusinessException("Enter a valid 5-digit ZIP code or 6-digit PIN code");
                 }
                 if (("city".equals(key) || "state".equals(key)) && !PLACE_NAME.matcher(item).matches()) {
                     throw new BusinessException(addressLabel(key) + " may contain letters and spaces only");

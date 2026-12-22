@@ -474,7 +474,7 @@ export const TOPIC_SCENARIOS = [
     secondary: ['profile', 'format', '5 digits', '5 numeric digits', 'rule', 'address', '(xxx) xxx-xxxx'],
     scoreModifier: 5,
     respond: (role, basePath) => ({
-      text: "**Profile Field Validation Standards:**\n• **ZIP Code**: Must be exactly **5 numeric digits** (US postal standard).\n• **Phone Number**: 10 digits formatted as `(XXX) XXX-XXXX` or digits only.\n• **Names**: Letters and single spaces only (no symbols or numbers allowed).",
+      text: "**Profile Field Validation Standards:**\n• **ZIP Code**: Must be **5 numeric digits** (US ZIP) or **6 numeric digits** (India PIN code).\n• **Phone Number**: 10 digits formatted as `(XXX) XXX-XXXX` or digits only.\n• **Names**: Letters and single spaces only (no symbols or numbers allowed).",
       actions: [
         { label: 'Profile Requests', path: `${basePath}/profile-change-requests` }
       ]

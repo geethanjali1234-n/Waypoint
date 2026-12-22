@@ -124,14 +124,17 @@ describe('EmployeeManagementPage account creation', () => {
     expect(within(dialog).queryByText('Letters and spaces only')).not.toBeInTheDocument();
   });
 
-  it('accepts only a five-digit ZIP code in the account form', async () => {
+  it('accepts five-digit ZIP and six-digit India PIN codes in the account form', async () => {
     const user = userEvent.setup();
     renderPage('HR');
     const dialog = await openAccountForm(user);
     const zipCode = within(dialog).getByLabelText(/ZIP Code/);
 
     await user.type(zipCode, '78A701234');
-    expect(zipCode).toHaveValue('78701');
+    expect(zipCode).toHaveValue('787012');
+    await user.clear(zipCode);
+    await user.paste('560 001');
+    expect(zipCode).toHaveValue('560001');
     expect(within(dialog).queryByText('5 digits')).not.toBeInTheDocument();
   });
 

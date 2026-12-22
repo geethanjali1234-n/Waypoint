@@ -104,7 +104,7 @@ function accountErrors(form, actorRole) {
   } else if (form.phoneNumber && !isInternationalPhone(form.phoneNumber)) {
     errors.phoneNumber = 'Enter a phone number for the selected country';
   }
-  if (form.zipCode.trim() && !/^\d{5}$/.test(form.zipCode.trim())) errors.zipCode = 'Enter a valid 5-digit ZIP code';
+  if (form.zipCode.trim() && !/^(?:\d{5}|[1-9]\d{5})$/.test(form.zipCode.trim())) errors.zipCode = 'Enter a valid 5-digit ZIP code or 6-digit PIN code';
   const targetRole = actorRole === 'HR' ? 'EMPLOYEE' : form.accountRole;
   if (actorRole === 'COMPANY_ADMIN' && !form.accountRole) errors.accountRole = 'Role is required';
   if (targetRole && !form.reportingManagerUserId) {

@@ -33,5 +33,5 @@ public class EmployeeProfileFields {
     @NotBlank @Size(max = 100) @Pattern(regexp = "^[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+)*$", message = "State may contain letters and spaces only") private String state;
     @NotBlank @Size(max = 100) @Pattern(regexp = "^[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+)*$", message = "City may contain letters and spaces only") private String city;
     @NotBlank @Size(max = 200) private String streetAddress;
-    @NotBlank @Pattern(regexp = "^\\d{5}$", message = "Enter a valid 5-digit ZIP code") private String zipCode;
+    @NotBlank @Pattern(regexp = "^(?:\\d{5}|[1-9]\\d{5})$", message = "Enter a valid 5-digit ZIP code or 6-digit PIN code") private String zipCode;
 }
