@@ -39,7 +39,7 @@ public class ClaudeDocumentExtractionService {
     private static final String ANTHROPIC_VERSION = "2023-06-01";
 
     private final RestClient restClient;
-    private final String apiKey;
+    private String apiKey;
     private final String apiUrl;
     private final String model;
     /** The shared cumulative cap (see ClaudeSpendConfiguration); no cap unless Spring supplies one. */
@@ -59,6 +59,15 @@ public class ClaudeDocumentExtractionService {
         this.apiKey = apiKey;
         this.apiUrl = apiUrl;
         this.model = model;
+    }
+
+    /**
+     * Timesheet OCR's own Claude key (CLAUDE_TIMESHEET_OCR_API_KEY), so its usage shows separately from Wavy's in the
+     * Claude Console. When it is unset or blank, OCR keeps using the key above, exactly as before.
+     */
+    @Value("${waypoint.myhr.timesheet-document-ai.dedicated-api-key:}")
+    void useDedicatedApiKey(String dedicatedApiKey) {
+        if (StringUtils.hasText(dedicatedApiKey)) this.apiKey = dedicatedApiKey.strip();
     }
 
     /**

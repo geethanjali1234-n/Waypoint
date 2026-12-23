@@ -29,6 +29,8 @@ services:
         sync: false
       - key: CLAUDE_API_KEY
         sync: false
+      - key: CLAUDE_TIMESHEET_OCR_API_KEY
+        sync: false
       - key: R2_ACCOUNT_ID
         sync: false
       - key: R2_ACCESS_KEY_ID
