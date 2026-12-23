@@ -17,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.format.TextStyle;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
@@ -201,6 +202,9 @@ public class ClaudeDocumentExtractionService {
                 - Include every dated row with explicit hours, including 0, 0.00 and 00:00. Return these as numeric 0.
                 - Preserve Holiday in the description when the document labels the date Holiday, including in the payout column.
                 - Omit dates with blank or unreadable hours. Never fill gaps between dates.
+                - For a month calendar, include only the days of the month named in the calendar heading. \
+                Omit the leading and trailing days that belong to the previous or next month.
+                - In a calendar cell, the day number and the hours are separate values. Never report the day number as hours.
                 - Never invent, estimate, or guess a date or hour value that is not clearly printed or written in the document.
                 - Interpret any two-part numeric date in the document as """ + order + """
                  order.
@@ -242,9 +246,13 @@ public class ClaudeDocumentExtractionService {
         }
         if (byDate.isEmpty()) return Optional.empty();
 
+        if (ChronoUnit.DAYS.between(byDate.firstKey(), byDate.lastKey()) >= 31) keepOnlyFullMonth(byDate);
         LocalDate start = byDate.firstKey();
         LocalDate end = byDate.lastKey();
-        if (ChronoUnit.DAYS.between(start, end) >= 31) return Optional.empty();
+        if (ChronoUnit.DAYS.between(start, end) >= 31) {
+            log.warn("Claude document extraction discarded: the dates span more than 31 days");
+            return Optional.empty();
+        }
 
         List<TimesheetEntryResponse> entries = List.copyOf(byDate.values());
         BigDecimal total = entries.stream().map(TimesheetEntryResponse::hoursWorked).reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -253,6 +261,21 @@ public class ClaudeDocumentExtractionService {
                 + "Verify every date and hour against the attached document before submitting.";
         return Optional.of(new ParsedTimesheetResponse(documentId, fileName, start, end,
                 total.setScale(2, RoundingMode.HALF_UP), entries, "SUCCESS", message));
+    }
+
+    /**
+     * A month calendar also prints the neighbouring months' days in its first and last weeks (e.g. Oct 26 - Dec 6
+     * around November). When exactly one month has every day present, only that month is kept; otherwise the
+     * dates are left alone and the caller rejects the oversized range.
+     */
+    private void keepOnlyFullMonth(TreeMap<LocalDate, TimesheetEntryResponse> byDate) {
+        List<YearMonth> fullMonths = byDate.keySet().stream().map(YearMonth::from).distinct()
+                .filter(month -> byDate.subMap(month.atDay(1), true, month.atEndOfMonth(), true).size()
+                        == month.lengthOfMonth())
+                .toList();
+        if (fullMonths.size() != 1) return;
+        YearMonth month = fullMonths.getFirst();
+        byDate.keySet().removeIf(date -> !YearMonth.from(date).equals(month));
     }
 
     private LocalDate parseDate(String value) {
