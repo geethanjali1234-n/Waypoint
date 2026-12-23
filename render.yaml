@@ -5,7 +5,7 @@ services:
   - type: web
     name: waypoint-backend
     runtime: docker
-    plan: free
+    plan: 1c-2g
     # Deploy the branch published to the production remote.
     branch: production
     autoDeployTrigger: commit
