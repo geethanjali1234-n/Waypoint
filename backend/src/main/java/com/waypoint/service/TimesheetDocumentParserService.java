@@ -57,7 +57,11 @@ public class TimesheetDocumentParserService {
 
     public ParsedTimesheetResponse parse(byte[] bytes, String name, String documentId, String dateOrder, String ocrText) {
         ParsedTimesheetResponse local = parseLocally(bytes, name, documentId, dateOrder, ocrText);
-        if (!"FALLBACK".equals(local.extractionStatus()) || claudeDocumentExtractionService == null) return local;
+        // OCR can return text successfully while finding no usable timesheet rows. In that case the
+        // local parser reports PARTIAL (or another non-FALLBACK status), but the document still needs
+        // the vision model. Only keep a local result without AI when it contains actual entries.
+        boolean needsAiFallback = "FALLBACK".equals(local.extractionStatus()) || local.entries() == null || local.entries().isEmpty();
+        if (!needsAiFallback || claudeDocumentExtractionService == null) return local;
         return claudeDocumentExtractionService.extract(bytes, name, documentId, dateOrder).orElse(local);
     }
 
