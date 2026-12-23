@@ -242,12 +242,20 @@ function ProfileChangeActionIcon({ type }) {
   return <svg viewBox="0 0 20 20">{ACTION_CARD_ICON_PATHS[type].map((d) => <path key={d} d={d} />)}</svg>;
 }
 
+function requestReference(id, prefix) {
+  if (!/^[a-f\d]{24}$/i.test(id)) return id;
+  return <span title={id}>{prefix}-{id.slice(-8).toUpperCase()}</span>;
+}
+
 // COMPANY_ADMIN/HR reviewer's view of a request, sourced entirely from
 // ProfileChangeRequestDetailResponse. The backend deliberately minimizes
 // `requester` to {userId, employeeId, name, role} - no address/personal
 // email/phone/designation - so a reviewer never sees more of someone else's
 // profile than the field actually under review already shows below.
-function AdminRequestReview({ detail }) {
+function AdminRequestReview({ detail, requestId }) {
+  const reviewerId = detail.processedByUserId;
+  const reviewerName = reviewerId && reviewerId === detail.reportingManager?.userId
+    ? detail.reportingManager.name : null;
   const requester = detail.requester;
   const managerLabel = managerDisplayLabel(detail.reportingManager);
   return (
@@ -268,6 +276,10 @@ function AdminRequestReview({ detail }) {
           role={requester?.role || 'Employee'}
         />
       </div>
+      <dl>
+        <div><dt>Request ID</dt><dd>{requestReference(requestId, 'REQ')}</dd></div>
+        {reviewerId && <div><dt>Reviewed By</dt><dd>{reviewerName || requestReference(reviewerId, 'USER')}</dd></div>}
+      </dl>
     </div>
   );
 }
@@ -550,7 +562,7 @@ export default function ProfileChangeRequestsPage({ role, defaultHrView = null }
       if (!detail) return null;
       return <>
         {decisionSuccess && <p className="profile-changes__feedback" role="status">{decisionSuccess}</p>}
-        <AdminRequestReview detail={detail} />
+        <AdminRequestReview detail={detail} requestId={selected.id} />
       </>;
     }
     // Viewing your own submitted request (EMPLOYEE always, or HR when it's
@@ -586,6 +598,16 @@ export default function ProfileChangeRequestsPage({ role, defaultHrView = null }
       {myLoadState === 'success' && historyPages > 1 && <MyHrPagination currentPage={historyPage} totalPages={historyPages} onPageChange={setHistoryPage} />}
     </section>}
     {showAssignedSection && <section className="profile-changes__assigned"><div className="profile-changes__section-head"><div><h2>{role === 'HR' ? 'Assigned Requests' : 'Organization Requests'}</h2><p>Search and filter requests that require review.</p></div></div>
+      {isReviewer && reviewLoadState === 'success' && (
+        <div className="profile-changes__filters" role="group" aria-label="Request status totals">
+          {Object.entries({ ALL: 'All requests', PENDING: 'Pending', APPROVED: 'Approved', REJECTED: 'Rejected' }).map(([key, label]) => (
+            <Button key={key} variant={status === key ? 'primary' : 'secondary'}
+              aria-pressed={status === key} onClick={() => setStatus(key)}>
+              {label} {key === 'ALL' ? reviewRequests.length : reviewRequests.filter((request) => request.status === key).length}
+            </Button>
+          ))}
+        </div>
+      )}
       <div className="profile-changes__filters">
         <div className="wp-field profile-changes__search-field"><span className="wp-form-label" aria-hidden="true">Search</span><SearchInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Employee ID, name, or request ID" /></div>
         <Dropdown name="requestStatus" label="Status" value={status} onChange={(event) => setStatus(event.target.value)} options={[{ value: 'ALL', label: 'All statuses' }, { value: 'PENDING', label: 'Pending' }, { value: 'APPROVED', label: 'Completed' }, { value: 'REJECTED', label: 'Rejected' }]} />

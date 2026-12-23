@@ -20,6 +20,7 @@ export default function Table({
   emptyMessage = 'No records found.',
   className = '',
   showScrollControls = true,
+  'aria-label': ariaLabel,
 }) {
   const scrollContainerRef = useRef(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -91,7 +92,7 @@ export default function Table({
         className={classes}
         onScroll={checkScroll}
       >
-        <table className="wp-table">
+        <table className="wp-table" aria-label={ariaLabel}>
           <thead>
             <tr>
               {columns.map((column) => (

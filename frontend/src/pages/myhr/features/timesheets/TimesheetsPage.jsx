@@ -3583,6 +3583,9 @@ function TeamWorkspace({
   const teamRows = useMemo(() => {
     return visibleTeam.map((record) => ({
       ...record,
+      attachments: Array.isArray(record.supportingDocuments)
+        ? record.supportingDocuments.length
+        : record.supportingDocumentId ? 1 : '—',
       employee: record.employeeName || 'Unknown employee',
       role: record.employeeRole || 'Employee',
       manager: record.reportingManagerName || record.reportingManagerLoginId || 'Assigned manager',
@@ -4911,6 +4914,7 @@ function AllSubmissionsWorkspace({
 </TimesheetFilterPopover>
 
       <Table
+        aria-label="Team timesheet submissions"
         className="timesheets__team-table timesheets__submissions-table"
         columns={[
           { key: 'employeeId', header: 'Employee ID', width: '120px' },
@@ -4919,6 +4923,7 @@ function AllSubmissionsWorkspace({
           { key: 'manager', header: 'Reporting manager', width: '160px' },
           { key: 'period', header: 'Period', width: '150px' },
           { key: 'hours', header: 'Hours', width: '100px' },
+          { key: 'attachments', header: 'Attachments', width: '120px' },
           { key: 'status', header: 'Status', width: '120px' },
           { key: 'action', header: 'Action', width: '140px' },
         ]}
