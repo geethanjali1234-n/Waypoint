@@ -237,26 +237,31 @@ describe('TimesheetsPage', () => {
   });
 
   it('bulk approves only selected pending submissions and retains failed decisions for retry', async () => {
-    const first = record({ id: 'bulk-first', status: 'SUBMITTED', employeeName: 'First Pending' });
-    const second = record({ id: 'bulk-second', status: 'SUBMITTED', employeeName: 'Second Pending' });
-    const approved = record({ id: 'bulk-approved', status: 'APPROVED', employeeName: 'Already Approved' });
-    timesheetApi.list.mockResolvedValue({ data: { data: [first, second, approved] } });
+    const matched = id => [{ id, identityValidationStatus: 'MATCHED' }];
+    const first = record({ id: 'bulk-first', status: 'SUBMITTED', employeeName: 'First Pending', supportingDocuments: matched('doc-1') });
+    const second = record({ id: 'bulk-second', status: 'SUBMITTED', employeeName: 'Second Pending', supportingDocuments: matched('doc-2') });
+    const approved = record({ id: 'bulk-approved', status: 'APPROVED', employeeName: 'Already Approved', supportingDocuments: matched('doc-3') });
+    const manual = record({ id: 'bulk-manual', status: 'SUBMITTED', employeeName: 'Manual Review', supportingDocuments: [{ id: 'doc-4', identityValidationStatus: 'UNVERIFIED' }] });
+    timesheetApi.list.mockResolvedValueOnce({ data: { data: [first, second, approved, manual] } })
+      .mockResolvedValue({ data: { data: [{ ...first, status: 'APPROVED' }, second, approved, manual] } });
     timesheetApi.review.mockResolvedValueOnce({ data: { data: { ...first, status: 'APPROVED' } } }).mockRejectedValueOnce({ response: { data: { message: 'Decision refused' } } });
     const user = userEvent.setup();
     renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets');
     await screen.findByText('First Pending');
     expect(screen.getByRole('checkbox', { name: /Select Already Approved/ })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: /Select Manual Review/ })).toBeDisabled();
     await user.click(screen.getByRole('checkbox', { name: 'Select this page' }));
     await user.click(screen.getByRole('button', { name: 'Approve 2 selected' }));
     expect(await screen.findByText(/1 approved\. 1 could not be approved/)).toBeInTheDocument();
-    expect(timesheetApi.review).toHaveBeenNthCalledWith(1, 'bulk-first', { status: 'APPROVED', comment: null });
-    expect(timesheetApi.review).toHaveBeenNthCalledWith(2, 'bulk-second', { status: 'APPROVED', comment: null });
+    expect(timesheetApi.review).toHaveBeenNthCalledWith(1, 'bulk-first', { status: 'APPROVED', comment: null, documentReviewConfirmed: false });
+    expect(timesheetApi.review).toHaveBeenNthCalledWith(2, 'bulk-second', { status: 'APPROVED', comment: null, documentReviewConfirmed: false });
     expect(screen.getByRole('button', { name: 'Approve 1 selected' })).toBeEnabled();
     expect(screen.getByRole('checkbox', { name: /Select Second Pending/ })).toBeChecked();
     timesheetApi.review.mockResolvedValueOnce({ data: { data: { ...second, status: 'APPROVED' } } });
     await user.click(screen.getByRole('button', { name: 'Approve 1 selected' }));
     expect(await screen.findByText('1 approved.')).toBeInTheDocument();
     expect(timesheetApi.review).toHaveBeenCalledTimes(3);
+    expect(timesheetApi.review).toHaveBeenNthCalledWith(3, 'bulk-second', { status: 'APPROVED', comment: null, documentReviewConfirmed: false });
   });
 
   it('switches review weeks without changing the records and restores all dates', async () => {
@@ -3234,9 +3239,17 @@ it('keeps the admin review controls compact and preserves employee and review to
 });
 
 
+it('keeps selection and Excel export out of the HR review workspace', async () => {
+  timesheetApi.list.mockResolvedValue({ data: { data: [record({ status: 'SUBMITTED', employeeName: 'Direct Report' })] } });
+  renderPage('HR', 'hr-1', '/myhr/hr/timesheets?view=team');
+  await screen.findByText('Direct Report');
+  expect(screen.queryByRole('checkbox', { name: 'Select this page' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Export Excel' })).not.toBeInTheDocument();
+});
+
 it('sorts and exports all matching admin submissions rather than only the visible page', async () => {
   const rows = Array.from({ length: 12 }, (_, index) => record({
-    id: `export-${index}`, employeeName: `Export Employee ${index}`, employeeId: `EMP-${index}`,
+    id: `export-${index}`, employeeName: `Export Employee ${index}`, employeeId: index === 0 ? '=1+2' : `EMP-${index}`,
     status: 'SUBMITTED', totalHours: index + 1,
   }));
   timesheetApi.list.mockResolvedValue({ data: { data: rows } });
@@ -3245,16 +3258,22 @@ it('sorts and exports all matching admin submissions rather than only the visibl
     const user = userEvent.setup();
     renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets');
     await screen.findByText('Export Employee 0');
-    await user.selectOptions(screen.getByLabelText('Sort'), 'HOURS_DESC');
+    await openTimesheetFilters();
+    await user.selectOptions(screen.getByLabelText('Sort by'), 'HOURS_DESC');
     const table = screen.getByRole('table');
     expect(within(table).getAllByRole('row')).toHaveLength(11);
     expect(within(table).getAllByRole('row')[1]).toHaveTextContent('Export Employee 11');
     await user.click(screen.getByRole('button', { name: 'Export Excel' }));
     expect(exportSpy.mock.calls.at(-1)[0].rows).toHaveLength(12);
-    await user.type(screen.getByLabelText('Search submissions'), 'Export Employee 11');
+    expect(exportSpy.mock.calls.at(-1)[0].rows[11].employeeId).toBe("'=1+2");
+    expect(exportSpy.mock.calls.at(-1)[0].rows.map(row => row.employee)).toEqual(rows.map(row => row.employeeName).reverse());
+    expect(exportSpy.mock.calls.at(-1)[0].rows[0]).not.toHaveProperty('employeeUserId');
+    await openTimesheetFilters();
+    await user.type(screen.getByPlaceholderText('Search employee or ID'), 'Export Employee 11');
     await user.click(screen.getByRole('button', { name: 'Export Excel' }));
     expect(exportSpy.mock.calls.at(-1)[0].rows).toHaveLength(1);
-    expect(screen.getByRole('button', { name: 'My team 12' })).toBeInTheDocument();
+    expect(exportSpy.mock.calls.at(-1)[0].rows[0].employee).toBe('Export Employee 11');
+    expect(screen.getByRole('button', { name: /All Submissions.*12/ })).toBeInTheDocument();
   } finally { exportSpy.mockRestore(); }
 });
 
