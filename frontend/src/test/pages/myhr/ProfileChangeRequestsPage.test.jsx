@@ -33,8 +33,8 @@ it('keeps the latest comparison when an earlier request detail arrives late', as
   expect(await within(pane).findByText('Current selection')).toBeInTheDocument();
   await act(async () => resolveOlder(detailResponse({ id: 'req-emp', requestReason: 'Earlier selection' })));
   expect(within(pane).queryByText('Earlier selection')).not.toBeInTheDocument();
-  expect(within(pane).getByText('On file').nextElementSibling).toHaveTextContent('Associate');
-  expect(within(pane).getByText('Requested').nextElementSibling).toHaveTextContent('Manager');
+  expect(within(pane).getByText('CURRENT (FROM)').parentElement.nextElementSibling).toHaveTextContent('Associate');
+  expect(within(pane).getByText('NEW (TO)').parentElement.nextElementSibling).toHaveTextContent('Manager');
 });
 
 const listResponse = (overrides = {}) => ({
@@ -316,7 +316,7 @@ describe('ProfileChangeRequestsPage (HR reviewer)', () => {
     myHrEmployeeApi.getMine.mockResolvedValue(ownProfileResponse());
   });
 
-  it('offers request and review workspaces as filter pills before either section', async () => {
+  it('offers request and review workspaces as action cards before either section', async () => {
     myHrProfileChangeApi.listForAdmin.mockResolvedValue(listResponse());
     renderHrPage();
 
@@ -788,9 +788,10 @@ describe('MyHrFeaturePage back control (via Profile Change Requests page)', () =
     localStorage.setItem('myHrAuthenticatedUser', JSON.stringify({ role: 'COMPANY_ADMIN', loginId: 'TDADMIN' }));
     renderAdminPage();
     await screen.findByText(/Emma Employee$/);
-    expect(screen.getByRole('heading', { name: 'Profile Change Requests' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Back$/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /workspace home/ })).toHaveAttribute('href', '/myhr/admin/dashboard');
+    expect(screen.getByRole('heading', { name: 'Organization Requests' })).toBeInTheDocument();
+    const back = screen.getByRole('button', { name: 'Back' });
+    await userEvent.setup().click(back);
+    expect(navigate).toHaveBeenCalledWith('/myhr/admin/dashboard');
     if (previousSession === null) localStorage.removeItem('myHrAuthenticatedUser');
     else localStorage.setItem('myHrAuthenticatedUser', previousSession);
   });

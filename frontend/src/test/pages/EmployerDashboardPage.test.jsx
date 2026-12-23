@@ -34,7 +34,7 @@ describe('EmployerDashboardPage', () => {
     });
 
     expect(screen.getByText('Hello, Waypoint Technologies')).toBeInTheDocument();
-    const openPostingsCard = screen.getByText('Open Postings').closest('li');
+    const openPostingsCard = screen.getByText('Open Postings').closest('.wp-stat-card');
     expect(within(openPostingsCard).getByText('3')).toBeInTheDocument();
   });
 });

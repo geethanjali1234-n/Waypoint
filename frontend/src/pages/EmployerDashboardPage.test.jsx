@@ -1,6 +1,9 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import WorkspaceSidebar from '../components/navigation/WorkspaceSidebar';
+import { employerNavigation } from '../components/navigation/workspaceNavigation';
 import EmployerDashboardPage from './EmployerDashboardPage';
 
 const { dashboardContext, navigateMock } = vi.hoisted(() => ({
@@ -8,7 +11,8 @@ const { dashboardContext, navigateMock } = vi.hoisted(() => ({
   navigateMock: vi.fn(),
 }));
 
-vi.mock('react-router-dom', () => ({
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...await importOriginal(),
   useNavigate: () => navigateMock,
   useOutletContext: () => dashboardContext.value,
 }));
@@ -60,11 +64,22 @@ describe('EmployerDashboardPage', () => {
     expect(navigateMock).toHaveBeenCalledWith('/employer/jobs/new');
   });
 
-  it('opens job review from the applications action', async () => {
+  it('opens job review from the employer workspace navigation', async () => {
     const user = userEvent.setup();
-    render(<EmployerDashboardPage />);
-    await user.click(screen.getByRole('button', { name: 'Review jobs' }));
-    expect(navigateMock).toHaveBeenCalledWith('/employer/jobs');
+    function Location() {
+      return <output>{useLocation().pathname}</output>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/employer/dashboard']}>
+        <WorkspaceSidebar groups={employerNavigation} />
+        <EmployerDashboardPage />
+        <Location />
+      </MemoryRouter>,
+    );
+    const jobs = screen.getByRole('link', { name: 'Job Postings' });
+    expect(jobs).toHaveAttribute('href', '/employer/jobs');
+    await user.click(jobs);
+    expect(await screen.findByText('/employer/jobs')).toBeInTheDocument();
   });
 
   it('shows empty states when there is no recent activity', () => {

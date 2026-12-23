@@ -1,4 +1,4 @@
-import { businessCalendarDate, formatDateOnly, formatDateTime as formatDateTimeShared } from '../../../../utils/dateFormat';
+import { businessCalendarDate, formatDateOnly, formatDateTime as formatDateTimeShared, toDate } from '../../../../utils/dateFormat';
 import { MonthFirstInput } from '../../../../components/form/MonthFirstInput';
 import { createPortal } from 'react-dom';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -176,6 +176,12 @@ function formatPeriod(start, end) {
 
 function formatDateTime(value) {
   return value ? formatDateTimeShared(value) : 'Not submitted';
+}
+
+function submissionTime(value) {
+  if (!value || Number.isNaN(toDate(value).getTime())) return '?';
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  return <time dateTime={value}>{dateOnly ? formatDateOnly(value) : formatDateTimeShared(value)}</time>;
 }
 
 function formatHours(value) { return `${Number(value || 0).toFixed(2)}h`; }
@@ -2453,7 +2459,6 @@ export function EntryWorkspace({ quickFillRequested = false, onQuickFillChoice, 
             <Button type="button" variant="primary" disabled={uploadingDocument} onClick={onContinue}>{quickFillRequested ? 'Fill selected dates and continue' : 'Continue to hours'}</Button>
           </div>
           {!hasDocument && <FileUpload name="draftSupportingDocument" label="Supporting document (optional for drafts)" helperText="Attach now or add it before submitting." accept=".pdf,.xlsx,.xls,.docx,.csv,.tsv,.txt,.png,.jpg,.jpeg" disabled={uploadingDocument} onUpload={event => onUploadSupportingDocument(event.target.files)} />}
-          {documentError && <p role="alert">{documentError}</p>}
         </div>
       )}
 
@@ -3883,7 +3888,7 @@ function RequiredActionsWorkspace({
       manager: record.reportingManagerName || record.reportingManagerLoginId || 'Assigned manager',
       period: formatPeriod(record.periodStartDate, record.periodEndDate),
       hours: formatHours(record.totalHours),
-      submittedDate: formatDateTime(record.submittedAt),
+      submittedDate: submissionTime(record.submittedAt),
     }));
   }, [sortedSubmitted]);
 

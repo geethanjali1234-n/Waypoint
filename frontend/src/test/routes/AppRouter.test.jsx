@@ -59,11 +59,11 @@ describe('AppRouter', () => {
 
     render(<AppRouter />);
 
-    expect(await screen.findByText('ENTERPRISE WORKFORCE ORCHESTRATION & COMPLIANCE')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: /Track your people\.\s*Deliver every document\./ })).toBeInTheDocument();
     const createLinks = screen.getAllByRole('link', { name: /Create Organization Account/ });
     expect(createLinks.length).toBeGreaterThan(0);
     createLinks.forEach((link) => expect(link).toHaveAttribute('href', '/register/organization'));
-    expect(screen.getAllByRole('link', { name: /Sign In/ }).every((link) => link.getAttribute('href') === '/login')).toBe(true);
+    expect(screen.getAllByRole('link', { name: /Sign In/i }).every((link) => link.getAttribute('href') === '/login')).toBe(true);
   });
 
   it('renders the LoginPage for /login', async () => {
@@ -308,7 +308,7 @@ describe('AppRouter', () => {
 
       render(<AppRouter />);
 
-      await screen.findByText('ENTERPRISE WORKFORCE ORCHESTRATION & COMPLIANCE');
+      await screen.findByRole('heading', { level: 1, name: /Track your people\.\s*Deliver every document\./ });
       expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
       expect(screen.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms');
     });
