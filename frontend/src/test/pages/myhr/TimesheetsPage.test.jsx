@@ -3,7 +3,6 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import EmployeeTodayPanel from '../../../pages/myhr/components/EmployeeTodayPanel';
-import MyHrNavigation from '../../../pages/myhr/components/MyHrNavigation';
 import PayrollReadinessPage from '../../../pages/myhr/features/payrollReadiness/PayrollReadinessPage';
 import TimesheetsPage from '../../../pages/myhr/features/timesheets/TimesheetsPage';
 import timesheetApi from '../../../api/timesheetApi';
@@ -170,14 +169,13 @@ function renderPage(role, userId = 'employee-1', initialPath = '/myhr/timesheets
 
   return render(
     <MemoryRouter initialEntries={[initialPath]}>
-      {withNavigation ? <>
-        <MyHrNavigation role={role} />
+      {withNavigation ? (
         <Routes>
           <Route path="/myhr/admin/payroll-readiness" element={<PayrollReadinessPage role={role} />} />
           <Route path="/myhr/employee/dashboard" element={<EmployeeTodayPanel name="Alex" basePath="/myhr/employee" />} />
           <Route path="*" element={<TimesheetsPage role={role} />} />
         </Routes>
-      </> : <TimesheetsPage role={role} />}
+      ) : <TimesheetsPage role={role} />}
     </MemoryRouter>,
   );
 }
@@ -226,7 +224,7 @@ describe('TimesheetsPage', () => {
     await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
     await user.click(screen.getByRole('button', { name: 'Choose dates for one-tap fill' }));
     await user.click(screen.getByRole('button', { name: 'Fill selected dates and continue' }));
-    expect(await screen.findByRole('button', { name: 'Fill blank weekdays ? 8h' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: 'Fill blank weekdays · 8h' })).toBeEnabled();
     const sliders = screen.getAllByRole('slider', { name: /Hours slider for/ });
     expect(sliders.filter((slider) => !slider.disabled)).toHaveLength(2);
     expect(sliders.filter((slider) => !slider.disabled).every((slider) => slider.value === '8')).toBe(true);
@@ -307,7 +305,7 @@ describe('TimesheetsPage', () => {
     await user.click(await screen.findByRole('link', { name: 'Log hours' }));
     await user.click(await screen.findByRole('button', { name: 'Enter manually' }));
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
-    const preset = await screen.findByRole('button', { name: 'Fill blank weekdays ? 8h' });
+    const preset = await screen.findByRole('button', { name: 'Fill blank weekdays · 8h' });
     const days = screen.getAllByRole('slider', { name: /Hours slider for/ });
     expect(days).toHaveLength(7);
     expect(days.every((day) => day.value === '0')).toBe(true);

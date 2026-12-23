@@ -179,7 +179,7 @@ function formatDateTime(value) {
 }
 
 function submissionTime(value) {
-  if (!value || Number.isNaN(toDate(value).getTime())) return '?';
+  if (!value || Number.isNaN(toDate(value).getTime())) return '—';
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
   return <time dateTime={value}>{dateOnly ? formatDateOnly(value) : formatDateTimeShared(value)}</time>;
 }
