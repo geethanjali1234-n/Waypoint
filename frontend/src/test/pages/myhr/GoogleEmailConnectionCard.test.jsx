@@ -381,7 +381,7 @@ describe('Callback messages', () => {
   });
 });
 
-describe('OrganizationSettingsPage with the Email & Sender section', () => {
+describe('OrganizationSettingsPage without the Email & Sender section', () => {
   const settings = { data: { data: {
     organizationId: 'org-1', organizationCode: 'IT', organizationEmail: 'hr@itap.example', organizationName: 'ITAP',
     payrollPeriod: 'BIWEEKLY',
@@ -399,12 +399,14 @@ describe('OrganizationSettingsPage with the Email & Sender section', () => {
   });
   afterEach(() => localStorage.clear());
 
-  it('shows the section to a Company Admin, with the existing settings intact', async () => {
+  it('keeps Company Admin settings intact without displaying or loading the Google connection', async () => {
     setSession('COMPANY_ADMIN');
     render(<MemoryRouter><OrganizationSettingsPage /></MemoryRouter>);
 
-    expect(await screen.findByRole('heading', { name: 'Email & Sender' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Organization Information' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Organization Information' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Email & Sender' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Connect Google Account' })).not.toBeInTheDocument();
+    expect(myHrGoogleConnectionApi.getStatus).not.toHaveBeenCalled();
     expect(screen.getByRole('heading', { name: 'Authorized Signature' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit Settings' })).toBeInTheDocument();
   });
@@ -418,13 +420,15 @@ describe('OrganizationSettingsPage with the Email & Sender section', () => {
     expect(myHrGoogleConnectionApi.getStatus).not.toHaveBeenCalled();
   });
 
-  it('keeps the settings page when the callback parameters are cleaned', async () => {
+  it('ignores a legacy Google callback without showing a connection confirmation or leaving settings', async () => {
     setSession('COMPANY_ADMIN');
     render(<MemoryRouter initialEntries={['/myhr/admin/organization?google=connected']}><OrganizationSettingsPage /><LocationDisplay /></MemoryRouter>);
 
-    expect(await screen.findByText('Google account connected.')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Organization Information' })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/myhr\/admin\/organization$/));
+    expect(await screen.findByRole('heading', { name: 'Organization Information' })).toBeInTheDocument();
+    expect(screen.getByTestId('location').textContent.split('?')[0]).toBe('/myhr/admin/organization');
+    expect(screen.queryByRole('heading', { name: 'Email & Sender' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Google account connected.')).not.toBeInTheDocument();
+    expect(myHrGoogleConnectionApi.getStatus).not.toHaveBeenCalled();
   });
 });
 
