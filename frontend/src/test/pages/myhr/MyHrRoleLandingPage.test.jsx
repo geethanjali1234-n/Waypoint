@@ -8,8 +8,10 @@ import timesheetApi from '../../../api/timesheetApi';
 import payrollReadinessApi from '../../../api/payrollReadinessApi';
 import myHrDocumentRequestApi from '../../../api/myHrDocumentRequestApi';
 import { saveMyHrAuthentication } from '../../../auth/myHrSession';
+import MyHrNavigation from '../../../pages/myhr/components/MyHrNavigation';
 import MyHrRoleLandingPage from '../../../pages/myhr/MyHrRoleLandingPage';
 
+vi.mock('../../../api/myHrAuditApi');
 vi.mock('../../../api/myHrEmployeeApi');
 vi.mock('../../../api/myHrProfileChangeApi');
 vi.mock('../../../api/timesheetApi');
@@ -21,7 +23,7 @@ vi.mock('../../../pages/myhr/MyHrShell', () => ({
 
 function renderDashboard(role, loginId = 'TD001', activeVariant = 'v1') {
   saveMyHrAuthentication('signed-jwt', { loginId, role });
-  return render(<UiVariantContext.Provider value={{ activeVariant }}><MemoryRouter><MyHrRoleLandingPage role={role} /></MemoryRouter></UiVariantContext.Provider>);
+  return render(<UiVariantContext.Provider value={{ activeVariant }}><MemoryRouter><MyHrNavigation role={role} /><MyHrRoleLandingPage role={role} /></MemoryRouter></UiVariantContext.Provider>);
 }
 
 function hero() {
@@ -49,7 +51,7 @@ describe('MyHrRoleLandingPage hero', () => {
 
     expect(within(hero()).getByRole('heading', { name: 'Welcome' })).toBeInTheDocument();
     expect(await within(hero()).findByRole('heading', { name: 'Welcome, SNR Tech' })).toBeInTheDocument();
-    expect(within(hero()).getByText('Admin workspace')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Documents awaiting approval' })).toHaveAttribute('href', '/myhr/admin/offer-letter-approvals?status=PENDING_APPROVAL');
   });
 
   it('keeps the same professional actions when a legacy visual variant is selected', () => {
@@ -63,7 +65,8 @@ describe('MyHrRoleLandingPage hero', () => {
     renderDashboard('COMPANY_ADMIN', 'TDADMIN', 'v3');
     const actions = () => Array.from(document.querySelectorAll('.myhr-role-landing__actions .wp-action-card')).map((node) => node.textContent);
     expect(actions()).toHaveLength(0);
-    expect(await screen.findByRole('button', { name: 'View Approval History' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Document Approvals' })).toHaveAttribute('href', '/myhr/admin/offer-letter-approvals');
+    expect(await screen.findByRole('link', { name: 'Review documents' })).toHaveAttribute('href', '/myhr/admin/offer-letter-approvals?status=PENDING_APPROVAL');
     expect(myHrDocumentRequestApi.listOfferLetterApprovals).toHaveBeenCalledOnce();
     expect(screen.queryByRole('button', { name: /Mix it up/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/PORTALS/)).not.toBeInTheDocument();
@@ -75,7 +78,7 @@ describe('MyHrRoleLandingPage hero', () => {
 
     expect(within(hero()).getByRole('heading', { name: 'Welcome' })).toBeInTheDocument();
     expect(await within(hero()).findByRole('heading', { name: 'Welcome, Company Admin' })).toBeInTheDocument();
-    expect(within(hero()).getByText('Admin workspace')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Documents awaiting approval' })).toHaveAttribute('href', '/myhr/admin/offer-letter-approvals?status=PENDING_APPROVAL');
     expect(hero().querySelector('.myhr-role-landing__identity')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Needs you today' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Company Admin Dashboard' })).not.toBeInTheDocument();
@@ -117,7 +120,11 @@ describe('MyHrRoleLandingPage hero', () => {
 
     expect(await within(hero()).findByRole('heading', { name: `Welcome, ${firstName}` })).toBeInTheDocument();
     expect(within(hero()).queryByRole('heading', { name: 'Welcome, TD001' })).not.toBeInTheDocument();
-    expect(within(hero()).getByText(role === 'HR' ? 'HR workspace' : /Your week/)).toBeInTheDocument();
+    if (role === 'HR') {
+      expect(await screen.findByRole('link', { name: 'Timesheets awaiting review' })).toHaveAttribute('href', '/myhr/hr/timesheets?view=team&subtab=actions&status=SUBMITTED');
+    } else {
+      expect(within(hero()).getByText(/Your week/)).toBeInTheDocument();
+    }
     expect(hero().querySelector('.myhr-role-landing__identity')).toBeNull();
     expect(screen.getByRole(role === 'EMPLOYEE' ? 'region' : 'heading', { name: actionsHeading })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: `${role === 'HR' ? 'HR' : 'Employee'} Dashboard` })).not.toBeInTheDocument();
@@ -131,7 +138,7 @@ describe('MyHrRoleLandingPage hero', () => {
     await waitFor(() => expect(myHrEmployeeApi.getMine).toHaveBeenCalledOnce());
     expect(await within(hero()).findByRole('heading', { name: 'Welcome, TD001' })).toBeInTheDocument();
     expect(within(hero()).queryByText(/undefined|null/i)).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'View all people' })).toHaveAttribute('href', '/myhr/hr/employees');
+    expect(screen.getByRole('link', { name: 'Employee Management' })).toHaveAttribute('href', '/myhr/hr/employees');
   });
 
   it('falls back to the login ID when the profile has no usable first name', async () => {
@@ -146,12 +153,13 @@ describe('MyHrRoleLandingPage hero', () => {
       .mockResolvedValueOnce({ data: { data: { pending: 2 } } })
       .mockResolvedValueOnce({ data: { data: { pending: 1 } } });
     renderDashboard('COMPANY_ADMIN', 'TDADMIN');
-    expect(await screen.findByText('2 Pending Approval')).toBeInTheDocument();
-    expect(screen.queryByText('Documents awaiting approval')).not.toBeInTheDocument();
+    const approvalQueue = () => screen.getByRole('link', { name: 'Documents awaiting approval' }).closest('li');
+    await waitFor(() => expect(within(approvalQueue()).getByText('2')).toBeInTheDocument());
+    expect(screen.getAllByText('Documents awaiting approval')).toHaveLength(1);
     expect(myHrDocumentRequestApi.listOfferLetterApprovals).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    expect(await screen.findByText('1 Pending Approval')).toBeInTheDocument();
+    await waitFor(() => expect(within(approvalQueue()).getByText('1')).toBeInTheDocument());
     expect(myHrDocumentRequestApi.listOfferLetterApprovals).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('button', { name: 'Review Approvals' })).toBeInTheDocument();
+    expect(within(approvalQueue()).getByRole('link', { name: 'Review documents' })).toHaveAttribute('href', '/myhr/admin/offer-letter-approvals?status=PENDING_APPROVAL');
   });
 });

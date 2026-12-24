@@ -1,4 +1,4 @@
-import { businessCalendarDate, formatDateOnly, formatDateTime as formatDateTimeShared } from '../../../../utils/dateFormat';
+import { businessCalendarDate, formatDateOnly, formatDateTime as formatDateTimeShared, toDate } from '../../../../utils/dateFormat';
 import { MonthFirstInput } from '../../../../components/form/MonthFirstInput';
 import { createPortal } from 'react-dom';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -22,6 +22,7 @@ import { getMyHrHomePath, getMyHrSession } from '../../../../auth/myHrSession';
 import MyHrFeaturePage from '../MyHrFeaturePage';
 import MyHrPagination from '../MyHrPagination';
 import { requiresTimesheetChangeReason } from './timesheetChangeReason';
+import { downloadReportExcel } from '../reports/reportExport';
 import { approveTimesheetBatch } from './timesheetApprovalBatch';
 import { fillBlankWeekdays } from './timesheetQuickFill';
 import { getApprovedDayEntries } from './approvedTimesheetDays';
@@ -176,6 +177,12 @@ function formatPeriod(start, end) {
 
 function formatDateTime(value) {
   return value ? formatDateTimeShared(value) : 'Not submitted';
+}
+
+function submissionTime(value) {
+  if (!value || Number.isNaN(toDate(value).getTime())) return '—';
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  return <time dateTime={value}>{dateOnly ? formatDateOnly(value) : formatDateTimeShared(value)}</time>;
 }
 
 function formatHours(value) { return `${Number(value || 0).toFixed(2)}h`; }
@@ -742,6 +749,7 @@ function consolidatePeriodEntries(history, periodStart, periodEnd, includeDrafts
 
 export default function TimesheetsPage({ role }) {
   const session = getMyHrSession();
+  const [reviewOwner] = useState(getMyHrSession);
   const period = useMemo(() => currentWeek(), []);
   const today = toDateKey(businessCalendarDate());
   const canEditOwn = role === 'EMPLOYEE' || role === 'HR';
@@ -1673,7 +1681,7 @@ entries: entriesToSave.map((entry) => ({ workDate: entry.workDate, hoursWorked: 
     } finally { setSaving(false); }
   }
 
-  async function reviewTimesheet(record, status, comment = '', documentReviewConfirmed = false) {
+  async function reviewTimesheet(record, status, comment = '', documentReviewConfirmed = false, deferRefresh = false) {
     if (!record?.id) {
       setOperationError('This timesheet does not have a server record yet.');
       return false;
@@ -1697,7 +1705,7 @@ entries: entriesToSave.map((entry) => ({ workDate: entry.workDate, hoursWorked: 
       return true;
     } catch (error) {
       setOperationError(errorMessage(error));
-      setReloadKey(current => current + 1);
+      if (!deferRefresh) setReloadKey(current => current + 1);
       return false;
     } finally {
       setReviewingId(null);
@@ -1720,6 +1728,8 @@ entries: entriesToSave.map((entry) => ({ workDate: entry.workDate, hoursWorked: 
       canReview={canReview}
       reviewingId={reviewingId}
       onReview={reviewTimesheet}
+      reviewOwner={reviewOwner}
+      refreshReviews={() => setReloadKey(current => current + 1)}
       onReject={(record) => setRejectingRecord(record)}
       loading={loading}
       teamStats={teamStats}
@@ -2453,7 +2463,6 @@ export function EntryWorkspace({ quickFillRequested = false, onQuickFillChoice, 
             <Button type="button" variant="primary" disabled={uploadingDocument} onClick={onContinue}>{quickFillRequested ? 'Fill selected dates and continue' : 'Continue to hours'}</Button>
           </div>
           {!hasDocument && <FileUpload name="draftSupportingDocument" label="Supporting document (optional for drafts)" helperText="Attach now or add it before submitting." accept=".pdf,.xlsx,.xls,.docx,.csv,.tsv,.txt,.png,.jpg,.jpeg" disabled={uploadingDocument} onUpload={event => onUploadSupportingDocument(event.target.files)} />}
-          {documentError && <p role="alert">{documentError}</p>}
         </div>
       )}
 
@@ -3504,6 +3513,8 @@ export function DateRangePicker({ label, fromDate, toDate, onChange, disabled = 
 
 function TeamWorkspace({
   role,
+  reviewOwner,
+  refreshReviews,
   loading,
   teamStats,
   visibleTeam,
@@ -3541,6 +3552,7 @@ function TeamWorkspace({
   setSelectedEmployee,
 }) {
 
+  const [batchBusy, setBatchBusy] = useState(false);
   const [filterAnchor, setFilterAnchor] = useState(null);
   const combinedEmployees = useMemo(() => {
     const map = new Map();
@@ -3578,6 +3590,9 @@ function TeamWorkspace({
   const teamRows = useMemo(() => {
     return visibleTeam.map((record) => ({
       ...record,
+      attachments: Array.isArray(record.supportingDocuments)
+        ? record.supportingDocuments.length
+        : record.supportingDocumentId ? 1 : '—',
       employee: record.employeeName || 'Unknown employee',
       role: record.employeeRole || 'Employee',
       manager: record.reportingManagerName || record.reportingManagerLoginId || 'Assigned manager',
@@ -3615,7 +3630,7 @@ function TeamWorkspace({
   };
 
   return (
-    <TimesheetFilterAnchor.Provider value={filterAnchor}><div className="timesheets__team-workspace">
+    <TimesheetFilterAnchor.Provider value={filterAnchor}><div className="timesheets__team-workspace" inert={batchBusy || loading || undefined}>
       <div className="timesheets__team-heading">
         <div>
           <span>REVIEW WORKSPACE</span>
@@ -3720,7 +3735,7 @@ function TeamWorkspace({
         <div ref={setFilterAnchor} className="timesheets__filter-anchor" />
       </nav>
 
-      {loading ? (
+      {loading && !(subTab === 'submissions' && teamRecords.length) ? (
         <p role="status">Loading timesheets...</p>
       ) : subTab === 'actions' ? (
         <RequiredActionsWorkspace
@@ -3754,6 +3769,11 @@ function TeamWorkspace({
       ) : (
         <AllSubmissionsWorkspace
           role={role}
+          owner={reviewOwner}
+          busy={batchBusy || loading || Boolean(reviewingId)}
+          setBatchBusy={setBatchBusy}
+          refreshReviews={refreshReviews}
+          onReview={onReview}
           teamRows={teamRows}
           query={query}
           setQuery={setQuery}
@@ -3883,7 +3903,7 @@ function RequiredActionsWorkspace({
       manager: record.reportingManagerName || record.reportingManagerLoginId || 'Assigned manager',
       period: formatPeriod(record.periodStartDate, record.periodEndDate),
       hours: formatHours(record.totalHours),
-      submittedDate: formatDateTime(record.submittedAt),
+      submittedDate: submissionTime(record.submittedAt),
     }));
   }, [sortedSubmitted]);
 
@@ -4727,8 +4747,44 @@ function EmployeeProfileWorkspace({
   );
 }
 
+// The Excel utility constructs a complete workbook in memory. Refuse oversized
+// selections before serialization, without truncating the matching results.
+const exportColumns = [
+  { key: 'employeeId', header: 'Employee ID' },
+  { key: 'employee', header: 'Employee' },
+  { key: 'period', header: 'Period' },
+  { key: 'hours', header: 'Hours' },
+  { key: 'status', header: 'Status' },
+];
+
+function exportSubmissions(records) {
+  if (records.length > 5000) return false;
+  let remaining = 1_000_000;
+  const rows = [];
+  for (const record of records) {
+    const row = {};
+    for (const { key } of exportColumns) {
+      const value = String(record[key] ?? '');
+      remaining -= value.length;
+      if (remaining < 0) return false;
+      row[key] = /^[\s\u0000-\u001f]*[=+@-]/.test(value) ? "'" + value : value;
+    }
+    rows.push(row);
+  }
+  downloadReportExcel({
+    filename: 'Timesheet-submissions.xls', title: 'Timesheet submissions',
+    columns: exportColumns, rows, resolveValue: (column, row) => row[column.key],
+  });
+  return true;
+}
+
 function AllSubmissionsWorkspace({
   role,
+  owner,
+  busy,
+  setBatchBusy,
+  refreshReviews,
+  onReview,
   teamRows,
   query,
   setQuery,
@@ -4752,6 +4808,15 @@ function AllSubmissionsWorkspace({
   onView,
 }) {
   const [page, setPage] = useState(1);
+
+  const [selected, setSelected] = useState([]);
+  const [result, setResult] = useState('');
+  const [exportError, setExportError] = useState('');
+  const isAdmin = role === 'COMPANY_ADMIN' && owner?.role === role && Boolean(owner.userId && owner.organizationId);
+  function sameAdmin() {
+    const current = getMyHrSession();
+    return isAdmin && current?.role === role && current.userId === owner.userId && current.organizationId === owner.organizationId;
+  }
 
   const availableRoles = useMemo(() => {
     const rolesFromRows = teamRows.map((r) => r.role || r.employeeRole).filter(Boolean);
@@ -4787,6 +4852,9 @@ function AllSubmissionsWorkspace({
 
   useEffect(() => {
     setPage(1);
+    setSelected([]);
+    setResult('');
+    setExportError('');
   }, [query, roleFilter, statusFilter, managerFilter, periodFilter, fromDateFilter, toDateFilter, submissionsSort]);
 
   // Period preset and Custom range both drive the same filter, so only one
@@ -4800,6 +4868,31 @@ function AllSubmissionsWorkspace({
   const pagedRows = sortedRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const startItem = sortedRows.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
   const endItem = Math.min(safePage * PAGE_SIZE, sortedRows.length);
+
+  const eligible = isAdmin ? pagedRows.filter(row => typeof row.id === 'string' && row.id && !row.id.startsWith('period-')
+    && row.employeeUserId && row.employeeUserId !== owner.userId && isRecordCleanAndAuditReady(row)) : [];
+  const chosen = eligible.filter(row => selected.includes(row.id));
+  const allChecked = eligible.length > 0 && chosen.length === eligible.length;
+
+  async function approveSelected() {
+    if (busy || !chosen.length || !sameAdmin()) return;
+    setBatchBusy(true);
+    setResult('');
+    const remaining = new Set(chosen.map(row => row.id));
+    try {
+      const { approved, failed } = await approveTimesheetBatch(chosen, async row => {
+        if (!sameAdmin() || !remaining.has(row.id)) return false;
+        const confirmed = await onReview(row, 'APPROVED', '', false, true);
+        if (confirmed === true) remaining.delete(row.id);
+        return confirmed;
+      });
+      setSelected([...remaining]);
+      setResult(failed ? `${approved} approved. ${failed} could not be approved.` : `${approved} approved.`);
+      if (failed && sameAdmin()) refreshReviews();
+    } finally {
+      setBatchBusy(false);
+    }
+  }
 
   return (
     <div className="timesheets__all-submissions">
@@ -4905,21 +4998,41 @@ function AllSubmissionsWorkspace({
       </div>
 </TimesheetFilterPopover>
 
+      {isAdmin && <div className="timesheets__entry-actions">
+        <Button variant="secondary" disabled={busy || !sortedRows.length} onClick={() => {
+          if (!busy && sameAdmin()) setExportError(exportSubmissions(sortedRows) ? '' : 'Export too large. Narrow the filters and try again.');
+        }}>Export Excel</Button>
+        {chosen.length > 0 && <Button disabled={busy} onClick={approveSelected}>Approve {chosen.length} selected</Button>}
+        {result && !busy && <span role="status">{result}</span>}
+        {exportError && <span role="alert">{exportError}</span>}
+      </div>}
       <Table
+        aria-label="Team timesheet submissions"
         className="timesheets__team-table timesheets__submissions-table"
         columns={[
+          ...(isAdmin ? [{ key: 'select', width: '48px', header: (
+            <input type="checkbox" aria-label="Select this page" checked={allChecked}
+              disabled={busy || !eligible.length} onChange={() => setSelected(allChecked ? [] : eligible.map(row => row.id))} />
+          ) }] : []),
           { key: 'employeeId', header: 'Employee ID', width: '120px' },
           { key: 'employee', header: 'Employee', width: '160px' },
           { key: 'role', header: 'Role', width: '110px' },
           { key: 'manager', header: 'Reporting manager', width: '160px' },
           { key: 'period', header: 'Period', width: '150px' },
           { key: 'hours', header: 'Hours', width: '100px' },
+          { key: 'attachments', header: 'Attachments', width: '120px' },
           { key: 'status', header: 'Status', width: '120px' },
           { key: 'action', header: 'Action', width: '140px' },
         ]}
         rows={pagedRows}
         emptyMessage={role === 'HR' ? 'No direct-report timesheets found.' : 'No organization timesheets found.'}
         renderCell={(column, row) => {
+          if (column.key === 'select') return (
+            <input type="checkbox" aria-label={`Select ${row.employee} ${row.period}`}
+              disabled={busy || !eligible.includes(row)} checked={chosen.includes(row)}
+              onChange={event => setSelected(event.target.checked
+                ? [...selected, row.id] : selected.filter(id => id !== row.id))} />
+          );
           if (column.key === 'status') return <StatusTag status={row.status} tone={toneForStatus(row.status)} />;
           if (column.key !== 'action') return row[column.key];
           return (
@@ -4940,7 +5053,7 @@ function AllSubmissionsWorkspace({
             <MyHrPagination
               currentPage={safePage}
               totalPages={totalPages}
-              onPageChange={setPage}
+              onPageChange={next => { setSelected([]); setResult(''); setPage(next); }}
             />
           )}
         </div>

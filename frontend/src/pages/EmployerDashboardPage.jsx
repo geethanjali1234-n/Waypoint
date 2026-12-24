@@ -40,7 +40,11 @@ export default function EmployerDashboardPage() {
   const navigate = useNavigate();
   const dashboard = useOutletContext();
   const { refreshDashboard } = dashboard;
-  const count = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
+  const count = (value) => {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+    const number = Number(value);
+    return Number.isInteger(number) && number >= 0 ? number : null;
+  };
 
   useEffect(() => {
     refreshDashboard();
@@ -51,7 +55,7 @@ export default function EmployerDashboardPage() {
     { label: 'Total Applications', value: count(dashboard.totalApplicationsCount) },
     { label: 'Upcoming Events', value: count(dashboard.upcomingEventsCount) },
     { label: 'Event Registrants', value: count(dashboard.totalRegistrationsCount) },
-  ];
+  ].filter((stat) => stat.value !== null);
 
   return (
     <div className="employer-dashboard__container">
@@ -72,11 +76,13 @@ export default function EmployerDashboardPage() {
       />
 
       <section className="employer-dashboard__section" aria-label="Hiring summary">
-        <DashboardGrid columns={4}>
-          {primarySummary.map((stat) => (
-            <StatCard key={stat.label} value={stat.value} label={stat.label} />
-          ))}
-        </DashboardGrid>
+        {primarySummary.length ? (
+          <DashboardGrid columns={4}>
+            {primarySummary.map((stat) => (
+              <StatCard key={stat.label} value={stat.value} label={stat.label} />
+            ))}
+          </DashboardGrid>
+        ) : <p>Hiring activity will appear when it is available.</p>}
       </section>
 
       <section className="employer-dashboard__feature-grid" aria-label="Employer guidance">

@@ -2,12 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import EmployeeTodayPanel from '../../../pages/myhr/components/EmployeeTodayPanel';
+import PayrollReadinessPage from '../../../pages/myhr/features/payrollReadiness/PayrollReadinessPage';
 import TimesheetsPage from '../../../pages/myhr/features/timesheets/TimesheetsPage';
 import timesheetApi from '../../../api/timesheetApi';
 import documentApi from '../../../api/documentApi';
 import myHrEmployeeApi from '../../../api/myHrEmployeeApi';
 import payrollReadinessApi from '../../../api/payrollReadinessApi';
 import * as reportExport from '../../../pages/myhr/features/reports/reportExport';
+
+vi.mock('../../../api/myHrProfileChangeApi', () => ({
+  default: { listMine: vi.fn().mockResolvedValue({ data: { data: [] } }) },
+}));
+vi.mock('../../../api/myHrDocumentRequestApi', () => ({
+  default: { list: vi.fn().mockResolvedValue({ data: { data: { items: [] } } }) },
+}));
 
 vi.mock('../../../api/timesheetApi', () => ({
   default: {
@@ -150,7 +159,7 @@ function record(overrides = {}) {
   };
 }
 
-function renderPage(role, userId = 'employee-1', initialPath = '/myhr/timesheets') {
+function renderPage(role, userId = 'employee-1', initialPath = '/myhr/timesheets', withNavigation = false) {
   localStorage.setItem('myHrAuthenticatedUser', JSON.stringify({
     userId,
     loginId: userId === 'hr-1' ? 'TD002' : userId === 'admin-1' ? 'TDADMIN' : 'TD003',
@@ -160,7 +169,13 @@ function renderPage(role, userId = 'employee-1', initialPath = '/myhr/timesheets
 
   return render(
     <MemoryRouter initialEntries={[initialPath]}>
-      <TimesheetsPage role={role} />
+      {withNavigation ? (
+        <Routes>
+          <Route path="/myhr/admin/payroll-readiness" element={<PayrollReadinessPage role={role} />} />
+          <Route path="/myhr/employee/dashboard" element={<EmployeeTodayPanel name="Alex" basePath="/myhr/employee" />} />
+          <Route path="*" element={<TimesheetsPage role={role} />} />
+        </Routes>
+      ) : <TimesheetsPage role={role} />}
     </MemoryRouter>,
   );
 }
@@ -190,69 +205,80 @@ describe('TimesheetsPage', () => {
       periodStartDate: '2026-09-14', periodEndDate: '2026-09-18', status: 'SUBMITTED',
       entries: [{ workDate: '2026-09-14', hoursWorked: 7.5 }], totalHours: 7.5,
     })] } });
-    renderPage('EMPLOYEE');
+    renderPage('EMPLOYEE', 'employee-1', '/myhr/employee/dashboard', true);
     expect(await screen.findByRole('heading', { name: "You're 1 of 5 days in." })).toBeInTheDocument();
-    const route = screen.getByRole('list', { name: "This week's recorded hours" });
+    const route = screen.getByRole('list', { name: 'Monday to Friday progress' });
     expect(within(route).getAllByRole('listitem')).toHaveLength(5);
-    expect(within(route).getByText('7.50h')).toBeInTheDocument();
+    expect(screen.getByText(/7\.50 submitted hours/)).toBeInTheDocument();
+    expect(within(route).getByText('Hours recorded').closest('li')).toHaveTextContent('Mon, Sep 14');
     expect(within(route).getByText('Not logged').closest('li')).toHaveAttribute('aria-current', 'step');
+    expect(route.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
     expect(within(route).queryByText('0.00h')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Enter Timesheet/ })).toHaveTextContent('Log hours');
+    expect(screen.getByRole('link', { name: 'Log hours' })).toHaveAttribute('href', '/myhr/employee/timesheets?mode=enter');
   });
 
   it('opens the standard-week action through the existing entry flow without saving or filling future days', async () => {
     timesheetApi.list.mockResolvedValue({ data: { data: [] } });
     const user = userEvent.setup();
     renderPage('EMPLOYEE');
-    await user.click(await screen.findByRole('button', { name: 'Log standard week' }));
-    await screen.findByRole('button', { name: 'Standard 40h' });
+    await user.click(await screen.findByRole('button', { name: /Enter Timesheet/ }));
+    await user.click(screen.getByRole('button', { name: 'Choose dates for one-tap fill' }));
+    await user.click(screen.getByRole('button', { name: 'Fill selected dates and continue' }));
+    expect(await screen.findByRole('button', { name: 'Fill blank weekdays · 8h' })).toBeEnabled();
     const sliders = screen.getAllByRole('slider', { name: /Hours slider for/ });
     expect(sliders.filter((slider) => !slider.disabled)).toHaveLength(2);
     expect(sliders.filter((slider) => !slider.disabled).every((slider) => slider.value === '8')).toBe(true);
     expect(sliders.filter((slider) => slider.disabled).every((slider) => slider.value === '0')).toBe(true);
-    expect(screen.getByText('Total recorded hours')).toBeInTheDocument();
-    expect(screen.queryByText('CAPACITY SCORE')).not.toBeInTheDocument();
+    expect(sliders.filter((slider) => slider.disabled)).toHaveLength(5);
+    expect(screen.getByText('TOTAL HOURS').parentElement).toHaveTextContent('16.0h');
+    expect(screen.getByText('CAPACITY SCORE').parentElement).toHaveTextContent('40%');
     expect(timesheetApi.create).not.toHaveBeenCalled();
     expect(timesheetApi.update).not.toHaveBeenCalled();
   });
 
   it('bulk approves only selected pending submissions and retains failed decisions for retry', async () => {
-    const first = record({ id: 'bulk-first', status: 'SUBMITTED', employeeName: 'First Pending' });
-    const second = record({ id: 'bulk-second', status: 'SUBMITTED', employeeName: 'Second Pending' });
-    const approved = record({ id: 'bulk-approved', status: 'APPROVED', employeeName: 'Already Approved' });
-    timesheetApi.list.mockResolvedValue({ data: { data: [first, second, approved] } });
+    const matched = id => [{ id, identityValidationStatus: 'MATCHED' }];
+    const first = record({ id: 'bulk-first', status: 'SUBMITTED', employeeName: 'First Pending', supportingDocuments: matched('doc-1') });
+    const second = record({ id: 'bulk-second', status: 'SUBMITTED', employeeName: 'Second Pending', supportingDocuments: matched('doc-2') });
+    const approved = record({ id: 'bulk-approved', status: 'APPROVED', employeeName: 'Already Approved', supportingDocuments: matched('doc-3') });
+    const manual = record({ id: 'bulk-manual', status: 'SUBMITTED', employeeName: 'Manual Review', supportingDocuments: [{ id: 'doc-4', identityValidationStatus: 'UNVERIFIED' }] });
+    timesheetApi.list.mockResolvedValueOnce({ data: { data: [first, second, approved, manual] } })
+      .mockResolvedValue({ data: { data: [{ ...first, status: 'APPROVED' }, second, approved, manual] } });
     timesheetApi.review.mockResolvedValueOnce({ data: { data: { ...first, status: 'APPROVED' } } }).mockRejectedValueOnce({ response: { data: { message: 'Decision refused' } } });
     const user = userEvent.setup();
     renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets');
     await screen.findByText('First Pending');
     expect(screen.getByRole('checkbox', { name: /Select Already Approved/ })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: /Select Manual Review/ })).toBeDisabled();
     await user.click(screen.getByRole('checkbox', { name: 'Select this page' }));
     await user.click(screen.getByRole('button', { name: 'Approve 2 selected' }));
     expect(await screen.findByText(/1 approved\. 1 could not be approved/)).toBeInTheDocument();
-    expect(timesheetApi.review).toHaveBeenNthCalledWith(1, 'bulk-first', { status: 'APPROVED', comment: null });
-    expect(timesheetApi.review).toHaveBeenNthCalledWith(2, 'bulk-second', { status: 'APPROVED', comment: null });
+    expect(timesheetApi.review).toHaveBeenNthCalledWith(1, 'bulk-first', { status: 'APPROVED', comment: null, documentReviewConfirmed: false });
+    expect(timesheetApi.review).toHaveBeenNthCalledWith(2, 'bulk-second', { status: 'APPROVED', comment: null, documentReviewConfirmed: false });
     expect(screen.getByRole('button', { name: 'Approve 1 selected' })).toBeEnabled();
     expect(screen.getByRole('checkbox', { name: /Select Second Pending/ })).toBeChecked();
     timesheetApi.review.mockResolvedValueOnce({ data: { data: { ...second, status: 'APPROVED' } } });
     await user.click(screen.getByRole('button', { name: 'Approve 1 selected' }));
     expect(await screen.findByText('1 approved.')).toBeInTheDocument();
     expect(timesheetApi.review).toHaveBeenCalledTimes(3);
+    expect(timesheetApi.review).toHaveBeenNthCalledWith(3, 'bulk-second', { status: 'APPROVED', comment: null, documentReviewConfirmed: false });
   });
 
   it('switches review weeks without changing the records and restores all dates', async () => {
-    const current = record({ id: 'week-current', status: 'SUBMITTED', employeeName: 'Current Week', periodStartDate: '2026-09-14', periodEndDate: '2026-09-18', entries: [{ workDate: '2026-09-14', hoursWorked: 7 }] });
+    const current = record({ id: 'week-current', status: 'SUBMITTED', employeeName: 'Current Week', totalHours: 7, periodStartDate: '2026-09-14', periodEndDate: '2026-09-18', entries: [{ workDate: '2026-09-14', hoursWorked: 7 }] });
     const previous = record({ id: 'week-previous', status: 'SUBMITTED', employeeName: 'Previous Week', periodStartDate: '2026-09-07', periodEndDate: '2026-09-11', entries: [{ workDate: '2026-09-07', hoursWorked: 8 }] });
     timesheetApi.list.mockResolvedValue({ data: { data: [current, previous] } });
     const user = userEvent.setup();
     renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets');
     await screen.findByText('Current Week');
-    await user.click(screen.getByRole('button', { name: 'This week' }));
+    await pickDateRange(user, 'Custom range', { startKey: current.periodStartDate, endKey: current.periodEndDate });
     expect(screen.queryByText('Previous Week')).not.toBeInTheDocument();
-    expect(screen.getByText('7h')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Previous week' }));
+    expect(screen.getByText('Current Week').closest('tr')).toHaveTextContent('7.00h');
+    await pickDateRange(user, 'Custom range', { startKey: previous.periodStartDate, endKey: previous.periodEndDate });
     expect(screen.getByText('Previous Week')).toBeInTheDocument();
     expect(screen.queryByText('Current Week')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'All dates' }));
+    await openTimesheetFilters();
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }));
     expect(screen.getByText('Current Week')).toBeInTheDocument();
     expect(screen.getByText('Previous Week')).toBeInTheDocument();
     expect(timesheetApi.review).not.toHaveBeenCalled();
@@ -276,10 +302,19 @@ describe('TimesheetsPage', () => {
     }
   });
 
-  it('uses the dashboard standard-week shortcut without saving, submitting or filling future days', async () => {
+  it('requires explicit quick fill after entering from the dashboard and leaves future days locked', async () => {
     timesheetApi.list.mockResolvedValue({ data: { data: [] } });
-    renderPage('EMPLOYEE', 'employee-1', { pathname: '/myhr/employee/timesheets', search: '?mode=enter', state: { timesheetEntryMethod: 'standard' } });
-    expect(await screen.findByRole('button', { name: 'Standard 40h' })).toBeInTheDocument();
+    const user = userEvent.setup();
+    renderPage('EMPLOYEE', 'employee-1', '/myhr/employee/dashboard', true);
+    expect(screen.queryByRole('link', { name: 'Log standard week' })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('link', { name: 'Log hours' }));
+    await user.click(await screen.findByRole('button', { name: 'Enter manually' }));
+    await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
+    const preset = await screen.findByRole('button', { name: 'Fill blank weekdays · 8h' });
+    const days = screen.getAllByRole('slider', { name: /Hours slider for/ });
+    expect(days).toHaveLength(7);
+    expect(days.every((day) => day.value === '0')).toBe(true);
+    await user.click(preset);
     const sliders = screen.getAllByRole('slider', { name: /Hours slider for/ });
     expect(sliders.filter((slider) => !slider.disabled)).toHaveLength(2);
     expect(sliders.filter((slider) => !slider.disabled).every((slider) => slider.value === '8')).toBe(true);
@@ -374,7 +409,7 @@ describe('TimesheetsPage', () => {
     expect(await screen.findByRole('heading', { name: 'Add daily hours' })).toBeInTheDocument();
     // Combined range spans both documents, not just the first or last.
     expect(screen.getByText('Sep 1 - 15, 2026')).toBeInTheDocument();
-    expect(screen.getByText('Hours pre-filled from 2 documents')).toBeInTheDocument();
+    expect(screen.getByText('Extracted 2 days. Extracted 2 days.')).toBeInTheDocument();
     expect(screen.getByText('Attached timesheet: week1.csv')).toBeInTheDocument();
     expect(screen.getByText('Attached timesheet: week2.csv')).toBeInTheDocument();
 
@@ -419,7 +454,7 @@ describe('TimesheetsPage', () => {
     // Lands on the date-range step (not silently on hours with a misleading default range)
     // with a clear, per-file explanation of what went wrong.
     expect(await screen.findByRole('heading', { name: 'Choose your date range' })).toBeInTheDocument();
-    expect(screen.getByText(/Could not read scan1\.pdf:.*Could not read scan2\.pdf:/)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Could not read scan1\.pdf:.*Could not read scan2\.pdf:/);
 
     await user.click(screen.getByRole('button', { name: 'Continue to hours' }));
     // Both documents are still attached as evidence despite failing extraction.
@@ -534,7 +569,7 @@ describe('TimesheetsPage', () => {
       status: 'DRAFT',
       entries: [expect.objectContaining({ hoursWorked: 7.5 })],
     }));
-    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+    expect(await screen.findByText('Draft saved. Resume it from Saved drafts whenever you are ready.')).toBeInTheDocument();
   });
 
   it('records a described zero-hour day (e.g. sick leave) as a covered entry, but leaves an untouched zero-hour day out', async () => {
@@ -639,7 +674,7 @@ describe('TimesheetsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Review timesheet' }));
 
     const file = new File(['pdf-bytes'], 'evidence.pdf', { type: 'application/pdf' });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), file);
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), file);
 
     expect(documentApi.upload).toHaveBeenCalledWith(file);
     expect(await screen.findByText('Attached timesheet: evidence.pdf')).toBeInTheDocument();
@@ -705,7 +740,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-hist-1', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     expect(await screen.findByRole('heading', { name: 'Timesheet submitted' })).toBeInTheDocument();
@@ -800,7 +835,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-week-2', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     await screen.findByRole('heading', { name: 'Timesheet submitted' });
@@ -829,7 +864,7 @@ describe('TimesheetsPage', () => {
     expect(screen.queryByText('No direct-report timesheets found.')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^(View details|Review)$/ })).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('tab', { name: 'My Timesheets' }));
-    expect(screen.getByRole('heading', { name: /You're \d of 5 days in\./ })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'What would you like to do?' })).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
@@ -885,6 +920,7 @@ describe('TimesheetsPage', () => {
 
   it('shows recorded hours across the selected month and supports period navigation', async () => {
     timesheetApi.list.mockResolvedValue({ data: { data: [record({
+      status: 'SUBMITTED',
       entries: [
         { workDate: '2026-09-01', dayOfWeek: 'TUESDAY', hoursWorked: 8, description: 'Feature development' },
         { workDate: '2026-09-02', dayOfWeek: 'WEDNESDAY', hoursWorked: 7.5, description: 'Testing' },
@@ -896,7 +932,7 @@ describe('TimesheetsPage', () => {
 
     await userEvent.setup().click(await screen.findByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
-    expect(screen.getByText('15.50h')).toBeInTheDocument();
+    expect(screen.getByText('Recorded & pending in place').closest('article')).toHaveTextContent('15.50h');
     expect(screen.getByRole('button', { name: 'Next period' })).toBeEnabled();
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'Previous period' }));
@@ -1021,7 +1057,7 @@ describe('TimesheetsPage', () => {
 
   it('lets Company Admin approve a submitted organization timesheet from its details', async () => {
     const user = userEvent.setup();
-    timesheetApi.list.mockResolvedValue({ data: { data: [record({ status: 'SUBMITTED' })] } });
+    timesheetApi.list.mockResolvedValue({ data: { data: [record({ supportingDocuments: [{ id: 'evidence', fileName: 'hours.pdf', identityValidationStatus: 'MATCHED' }], status: 'SUBMITTED' })] } });
     timesheetApi.review.mockResolvedValue({ data: { data: record({ status: 'APPROVED', reviewedByUserId: 'admin-1', reviewedAt: '2026-09-09T14:00:00' }) } });
 
     renderPage('COMPANY_ADMIN', 'admin-1');
@@ -1032,7 +1068,7 @@ describe('TimesheetsPage', () => {
     await user.click(within(table).getByRole('button', { name: /^(View details|Review)$/ }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Approve' }));
 
-    expect(timesheetApi.review).toHaveBeenCalledWith('timesheet-1', { status: 'APPROVED', comment: null });
+    expect(timesheetApi.review).toHaveBeenCalledWith('timesheet-1', { status: 'APPROVED', comment: null, documentReviewConfirmed: false });
     expect(await screen.findByText('Timesheet approved.')).toBeInTheDocument();
     expect(within(table).getByText('Approved')).toBeInTheDocument();
   });
@@ -1082,7 +1118,7 @@ describe('TimesheetsPage', () => {
       status: 'DRAFT',
       entries: [expect.objectContaining({ workDate: '2026-09-01', hoursWorked: 6 })],
     }));
-    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+    expect(await screen.findByText('Draft saved. Resume it from Saved drafts whenever you are ready.')).toBeInTheDocument();
   });
 
   it('View Hours excludes saved drafts instead of showing them as recorded hours', async () => {
@@ -1112,7 +1148,7 @@ describe('TimesheetsPage', () => {
 
     await user.click(await screen.findByRole('button', { name: /View Hours/ }));
     expect(screen.getByRole('heading', { name: 'Hours overview' })).toBeInTheDocument();
-    expect(screen.getByText('0.00h')).toBeInTheDocument();
+    expect(screen.getByText('Recorded & pending in place').closest('article')).toHaveTextContent('0.00h');
     expect(screen.queryByText('6.00h')).not.toBeInTheDocument();
     expect(screen.queryByText('14.00h')).not.toBeInTheDocument();
   });
@@ -1193,7 +1229,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-chg-1', fileName: 'amended.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (Approved changed timesheet mandatory)'), new File(['pdf'], 'amended.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit corrections)'), new File(['pdf'], 'amended.pdf', { type: 'application/pdf' }));
 
     // Submit
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
@@ -1556,7 +1592,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-view-sub', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     // Verify success view
@@ -1602,7 +1638,7 @@ describe('TimesheetsPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Back' }));
 
-    expect(await screen.findByRole('heading', { name: /You're \d of 5 days in\./ })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'What would you like to do?' })).toBeInTheDocument();
   });
 
   it('closing a detail modal opened from history returns to history, not the overview or dashboard', async () => {
@@ -1622,7 +1658,7 @@ describe('TimesheetsPage', () => {
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Submitted timesheets' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: /You're \d of 5 days in\./ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'What would you like to do?' })).not.toBeInTheDocument();
   });
 
   it('navigates directly to Submitted Timesheets from the submission success screen', async () => {
@@ -1656,7 +1692,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-sub-nav', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     expect(await screen.findByRole('heading', { name: 'Timesheet submitted' })).toBeInTheDocument();
@@ -1922,6 +1958,7 @@ describe('TimesheetsPage', () => {
     expect(timesheetApi.review).toHaveBeenCalledWith('ts-to-reject', {
       status: 'REJECTED',
       comment: 'Missing documentation for Friday overtime.',
+      documentReviewConfirmed: false,
     });
     expect(await screen.findByText('Timesheet rejected.')).toBeInTheDocument();
   });
@@ -2023,7 +2060,7 @@ describe('TimesheetsPage', () => {
     documentApi.upload.mockResolvedValue({
       data: { data: { id: 'doc-mgr-1', fileName: 'timesheet.pdf' } },
     });
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'timesheet.pdf', { type: 'application/pdf' }));
 
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
@@ -2046,7 +2083,7 @@ describe('TimesheetsPage', () => {
       reportingManagerUserId: 'hr-1',
       reportingManagerLoginId: 'TD002',
       reportingManagerName: 'Bob Manager',
-      status: 'SUBMITTED',
+      supportingDocuments: [{ id: 'evidence', fileName: 'hours.pdf', identityValidationStatus: 'MATCHED' }], status: 'SUBMITTED',
       totalHours: 40,
     });
     timesheetApi.list.mockResolvedValue({ data: { data: [submittedRecord] } });
@@ -2064,7 +2101,7 @@ describe('TimesheetsPage', () => {
 
     // Admin should see Organization timesheets heading
     expect(await screen.findByRole('heading', { name: 'Timesheets' })).toBeInTheDocument();
-    expect(screen.queryByText('Review and approve or reject timesheets across your organization.')).not.toBeInTheDocument();
+    expect(screen.getByText('Review and approve or reject timesheets across your organization.')).toBeInTheDocument();
 
     // Table displays employee and reporting manager name
     const table = screen.getByRole('table');
@@ -2127,7 +2164,7 @@ describe('TimesheetsPage', () => {
   it('strictly forces Organization timesheets for COMPANY_ADMIN even if view=mine is in URL', async () => {
     timesheetApi.list.mockResolvedValue({ data: { data: [] } });
 
-    renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/timesheets?view=mine');
+    renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/timesheets?view=mine', true);
 
     expect(await screen.findByRole('heading', { name: 'Timesheets' })).toBeInTheDocument();
     expect(screen.queryByText('Enter Timesheet')).not.toBeInTheDocument();
@@ -2136,11 +2173,11 @@ describe('TimesheetsPage', () => {
     // view=mine falls back to Team Timesheets. Payroll Readiness is its own
     // page, reached from the sidebar.
     expect(screen.queryByRole('tab', { name: 'My Timesheets' })).not.toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'View' })).toHaveValue('submissions');
-    expect(screen.getByRole('link', { name: 'Payroll Readiness' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /All Submissions/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('link', { name: 'Payroll Readiness' })).toHaveAttribute('href', '/myhr/admin/payroll-readiness');
   });
 
-  it('filters using status pills and clears all filters with Clear filters', async () => {
+  it('filters submissions by status and clears all filters with Clear filters', async () => {
     const user = userEvent.setup();
     const r1 = record({ id: 'ts-sub', employeeName: 'Anna Sub', status: 'SUBMITTED' });
     const r2 = record({ id: 'ts-app', employeeName: 'Ben App', status: 'APPROVED' });
@@ -2153,18 +2190,14 @@ describe('TimesheetsPage', () => {
     expect(screen.getByText('Ben App')).toBeInTheDocument();
 
     await openTimesheetFilters();
-    expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
-    let clearBtn;
-
-    // Click "Submitted" stat card
-    const submittedCard = screen.getByRole('button', { name: /^Pending 1$/ });
-    await user.click(submittedCard);
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText('Status'), 'SUBMITTED');
 
     // Only Anna Sub should be visible
     expect(screen.getByText('Anna Sub')).toBeInTheDocument();
     expect(screen.queryByText('Ben App')).not.toBeInTheDocument();
     await openTimesheetFilters();
-    clearBtn = screen.getByRole('button', { name: 'Clear filters' });
+    const clearBtn = screen.getByRole('button', { name: 'Clear filters' });
     expect(clearBtn).not.toBeDisabled();
 
     // Click Clear filters
@@ -2173,7 +2206,9 @@ describe('TimesheetsPage', () => {
     // Both should be visible again
     expect(screen.getByText('Anna Sub')).toBeInTheDocument();
     expect(screen.getByText('Ben App')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
+    await openTimesheetFilters();
+    expect(screen.getByLabelText('Status')).toHaveValue('ALL');
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeDisabled();
   });
 
   it('allows choosing manual entry card directly from the entry method options', async () => {
@@ -2220,7 +2255,7 @@ describe('TimesheetsPage', () => {
     await user.upload(screen.getByLabelText('Timesheet document'), fakeImage);
 
     expect(await screen.findByRole('heading', { name: 'Add daily hours' })).toBeInTheDocument();
-    expect(screen.getByText('Hours pre-filled from timesheet_scan.png')).toBeInTheDocument();
+    expect(screen.getByText('Extracted 3 days totaling 23.50 hours.')).toBeInTheDocument();
     expect(screen.getByText('Attached timesheet: timesheet_scan.png')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Review timesheet' }));
@@ -2251,15 +2286,15 @@ describe('TimesheetsPage', () => {
     await user.type(hoursInput, '8');
     await user.click(screen.getByRole('button', { name: 'Review timesheet' }));
 
-    expect(screen.getByLabelText('Supporting document (mandatory)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Supporting document (required to submit)')).toBeInTheDocument();
 
     // Click submit without uploading a document
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
 
     // Must be blocked with error messages
     expect(timesheetApi.create).not.toHaveBeenCalled();
-    expect(await screen.findByText('A supporting document is mandatory to submit your timesheet.')).toBeInTheDocument();
-    expect(await screen.findByText('Please upload a supporting timesheet document before submitting.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit timesheet' })).toBeDisabled();
+    expect(screen.getByText(/A supporting document is mandatory before submitting\./)).toBeInTheDocument();
 
     // Once a document is uploaded, clicking submit succeeds
     documentApi.upload.mockResolvedValue({
@@ -2269,9 +2304,10 @@ describe('TimesheetsPage', () => {
       data: { data: record({ status: 'SUBMITTED', supportingDocumentId: 'doc-uploaded-1' }) },
     });
 
-    await user.upload(screen.getByLabelText('Supporting document (mandatory)'), new File(['pdf'], 'signed_card.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('Supporting document (required to submit)'), new File(['pdf'], 'signed_card.pdf', { type: 'application/pdf' }));
     expect(await screen.findByText('Attached timesheet: signed_card.pdf')).toBeInTheDocument();
-    expect(screen.queryByText('A supporting document is mandatory to submit your timesheet.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/A supporting document is mandatory before submitting\./)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit timesheet' })).toBeEnabled();
 
     await user.click(screen.getByRole('button', { name: 'Submit timesheet' }));
     expect(timesheetApi.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -2301,7 +2337,7 @@ describe('TimesheetsPage', () => {
       status: 'DRAFT',
       supportingDocumentIds: [],
     }));
-    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+    expect(await screen.findByText('Draft saved. Resume it from Saved drafts whenever you are ready.')).toBeInTheDocument();
   });
 
   it('extracts and populates calendar format timesheet with 168 hours and project description', async () => {
@@ -2381,7 +2417,7 @@ describe('TimesheetsPage', () => {
     renderPage('HR', 'hr-1');
     expect(await screen.findByRole('heading', { name: 'Direct-report timesheets' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /filter by draft/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'My team 2' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Filter by total: 2' })).toBeInTheDocument();
     expect(screen.getByText('Sub User')).toBeInTheDocument();
     expect(screen.getByText('App User')).toBeInTheDocument();
     expect(screen.queryByText('Draft User')).not.toBeInTheDocument();
@@ -2402,15 +2438,15 @@ describe('TimesheetsPage', () => {
     renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/timesheets');
     expect(await screen.findByRole('heading', { name: 'Timesheets' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /filter by draft/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'My team 2' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Filter by total: 2' })).toBeInTheDocument();
     expect(screen.getByText('Sub User')).toBeInTheDocument();
     expect(screen.getByText('App User')).toBeInTheDocument();
     expect(screen.queryByText('Draft User')).not.toBeInTheDocument();
 
     await openTimesheetFilters();
-    expect(screen.queryByLabelText('Status')).not.toBeInTheDocument();
-    const statusButtons = within(screen.getByRole('group', { name: 'Submission status shortcuts' })).getAllByRole('button');
-    expect(statusButtons.map((button) => button.textContent)).toEqual(['Pending 1', 'My team 2', 'Approved 1', 'Rejected 0']);
+    expect(Array.from(screen.getByLabelText('Status').options, (option) => option.value)).toEqual(hrOptions);
+    const statusButtons = within(screen.getByRole('group', { name: 'Filter by status' })).getAllByRole('button');
+    expect(statusButtons.map((button) => button.getAttribute('aria-label'))).toEqual(['Filter by total: 2', 'Filter by submitted: 1', 'Filter by approved: 1', 'Filter by rejected: 0']);
   });
 
   it('splits direct report timesheets into Required Actions, By Employee directory with profile, and All Submissions', async () => {
@@ -2423,7 +2459,7 @@ describe('TimesheetsPage', () => {
       employeeRole: 'EMPLOYEE',
       reportingManagerUserId: 'hr-1',
       reportingManagerName: 'Sarah Williams',
-      status: 'SUBMITTED',
+      supportingDocuments: [{ id: 'evidence', fileName: 'hours.pdf', identityValidationStatus: 'MATCHED' }], status: 'SUBMITTED',
       totalHours: 40,
       periodStartDate: '2026-09-01',
       periodEndDate: '2026-09-07',
@@ -2681,7 +2717,7 @@ describe('TimesheetsPage', () => {
     expect(screen.getByText('Page 1 of 2')).toBeInTheDocument();
 
     // Click Next
-    const nextBtn = screen.getByRole('button', { name: 'Next page' });
+    const nextBtn = within(screen.getByRole('navigation', { name: 'Pagination' })).getByRole('button', { name: 'Next' });
     await user.click(nextBtn);
 
     // Page 2 shows items 02 and 01
@@ -2692,7 +2728,7 @@ describe('TimesheetsPage', () => {
     expect(screen.getByText('Page 2 of 2')).toBeInTheDocument();
 
     // Click Previous
-    const prevBtn = screen.getByRole('button', { name: 'Previous page' });
+    const prevBtn = within(screen.getByRole('navigation', { name: 'Pagination' })).getByRole('button', { name: 'Previous' });
     await user.click(prevBtn);
     expect(screen.getByText('Page 1 of 2')).toBeInTheDocument();
 
@@ -3180,28 +3216,40 @@ describe('Admin timesheet refinements', () => {
 it('keeps the admin review controls compact and preserves employee and review tool views', async () => {
   timesheetApi.list.mockResolvedValue({ data: { data: [record({ id: 'compact-sub', employeeName: 'Compact Reviewer', status: 'SUBMITTED' })] } });
   const user = userEvent.setup();
-  renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets');
+  renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets', true);
   await screen.findByText('Compact Reviewer');
-  expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('Dashboard/Timesheets');
-  expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('heading', { name: 'Organization timesheets' })).not.toBeInTheDocument();
+  const tools = screen.getByRole('navigation', { name: 'Dashboard tools' });
+  expect(within(tools).getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/myhr/admin/dashboard');
+  expect(within(tools).getByRole('link', { name: 'Timesheets' })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Organization timesheets' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
-  expect(screen.getByLabelText('Sort')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Pending 1' }));
-  expect(screen.getByRole('button', { name: 'Clear filters' })).toBeInTheDocument();
-  await user.selectOptions(screen.getByLabelText('View'), 'employees');
+  await openTimesheetFilters();
+  expect(screen.getByLabelText('Sort by')).toHaveValue('NEWEST_SUBMITTED');
+  await user.selectOptions(screen.getByLabelText('Status'), 'SUBMITTED');
+  expect(screen.getByRole('button', { name: 'Clear filters' })).toBeEnabled();
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+  await user.click(screen.getByRole('button', { name: /By Employee/ }));
   expect(await screen.findByText('Compact Reviewer')).toBeInTheDocument();
-  await user.selectOptions(screen.getByLabelText('View'), 'actions');
+  await user.click(screen.getByRole('button', { name: 'Filter by submitted: 1' }));
   expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'My team 1' }));
-  expect(screen.getByLabelText('View')).toHaveValue('submissions');
+  await user.click(screen.getByRole('button', { name: 'Filter by total: 1' }));
+  expect(screen.getByRole('button', { name: /All Submissions/ })).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByRole('link', { name: 'Payroll Readiness' })).toHaveAttribute('href', '/myhr/admin/payroll-readiness');
 });
 
 
+it('keeps selection and Excel export out of the HR review workspace', async () => {
+  timesheetApi.list.mockResolvedValue({ data: { data: [record({ status: 'SUBMITTED', employeeName: 'Direct Report' })] } });
+  renderPage('HR', 'hr-1', '/myhr/hr/timesheets?view=team');
+  await screen.findByText('Direct Report');
+  expect(screen.queryByRole('checkbox', { name: 'Select this page' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Export Excel' })).not.toBeInTheDocument();
+});
+
 it('sorts and exports all matching admin submissions rather than only the visible page', async () => {
   const rows = Array.from({ length: 12 }, (_, index) => record({
-    id: `export-${index}`, employeeName: `Export Employee ${index}`, employeeId: `EMP-${index}`,
+    id: `export-${index}`, employeeName: `Export Employee ${index}`, employeeId: index === 0 ? '=1+2' : `EMP-${index}`,
     status: 'SUBMITTED', totalHours: index + 1,
   }));
   timesheetApi.list.mockResolvedValue({ data: { data: rows } });
@@ -3210,16 +3258,22 @@ it('sorts and exports all matching admin submissions rather than only the visibl
     const user = userEvent.setup();
     renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets');
     await screen.findByText('Export Employee 0');
-    await user.selectOptions(screen.getByLabelText('Sort'), 'HOURS_DESC');
+    await openTimesheetFilters();
+    await user.selectOptions(screen.getByLabelText('Sort by'), 'HOURS_DESC');
     const table = screen.getByRole('table');
     expect(within(table).getAllByRole('row')).toHaveLength(11);
     expect(within(table).getAllByRole('row')[1]).toHaveTextContent('Export Employee 11');
     await user.click(screen.getByRole('button', { name: 'Export Excel' }));
     expect(exportSpy.mock.calls.at(-1)[0].rows).toHaveLength(12);
-    await user.type(screen.getByLabelText('Search submissions'), 'Export Employee 11');
+    expect(exportSpy.mock.calls.at(-1)[0].rows[11].employeeId).toBe("'=1+2");
+    expect(exportSpy.mock.calls.at(-1)[0].rows.map(row => row.employee)).toEqual(rows.map(row => row.employeeName).reverse());
+    expect(exportSpy.mock.calls.at(-1)[0].rows[0]).not.toHaveProperty('employeeUserId');
+    await openTimesheetFilters();
+    await user.type(screen.getByPlaceholderText('Search employee or ID'), 'Export Employee 11');
     await user.click(screen.getByRole('button', { name: 'Export Excel' }));
     expect(exportSpy.mock.calls.at(-1)[0].rows).toHaveLength(1);
-    expect(screen.getByRole('button', { name: 'My team 12' })).toBeInTheDocument();
+    expect(exportSpy.mock.calls.at(-1)[0].rows[0].employee).toBe('Export Employee 11');
+    expect(screen.getByRole('button', { name: /All Submissions.*12/ })).toBeInTheDocument();
   } finally { exportSpy.mockRestore(); }
 });
 
@@ -3233,8 +3287,10 @@ it('shows submission timestamps without sending them through the date-only parse
   ] } });
   renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets');
   await screen.findByText('Valid timestamp');
+  await userEvent.setup().click(screen.getByRole('button', { name: /Required Actions/ }));
   const table = screen.getByRole('table');
-  const submittedColumn = within(table).getAllByRole('columnheader').findIndex((header) => header.textContent === 'Submitted On');
+  const submittedColumn = within(table).getAllByRole('columnheader').findIndex((header) => header.textContent === 'Submitted on');
+  expect(submittedColumn).toBeGreaterThanOrEqual(0);
   const submittedCell = (name) => within(within(table).getByText(name).closest('tr')).getAllByRole('cell')[submittedColumn];
   expect(submittedCell('Valid timestamp')).toHaveTextContent(/09-16-2026, 9:05\sAM/);
   expect(within(submittedCell('Valid timestamp')).getByText(/09-16-2026/)).toHaveAttribute('datetime', '2026-09-16T09:05:00');
@@ -3245,7 +3301,7 @@ it('shows submission timestamps without sending them through the date-only parse
   expect(within(table).queryByText('Invalid Date')).not.toBeInTheDocument();
 });
 
-it('filters admin submissions by the heading period selector and opens reminders in Payroll Readiness', async () => {
+it('filters admin submissions by period and opens Payroll Readiness from the sidebar', async () => {
   const now = new Date();
   const current = toDateKey(new Date(now.getFullYear(), now.getMonth(), 1));
   const previous = toDateKey(new Date(now.getFullYear(), now.getMonth() - 1, 1));
@@ -3254,18 +3310,23 @@ it('filters admin submissions by the heading period selector and opens reminders
     record({ id: 'period-previous', employeeName: 'Previous Period Employee', periodStartDate: previous, periodEndDate: addDaysKey(previous, 6), status: 'APPROVED' }),
   ] } });
   const user = userEvent.setup();
-  renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets');
+  renderPage('COMPANY_ADMIN', 'admin-1', '/myhr/admin/timesheets', true);
   await screen.findByText('Current Period Employee');
-  await user.selectOptions(screen.getByLabelText('Timesheet period'), 'CURRENT_MONTH');
+  await openTimesheetFilters();
+  await user.selectOptions(screen.getByLabelText('Period'), 'CURRENT_MONTH');
   const table = screen.getByRole('table');
   expect(within(table).getByText('Current Period Employee')).toBeInTheDocument();
   expect(within(table).queryByText('Previous Period Employee')).not.toBeInTheDocument();
-  expect(within(table).getByRole('button', { name: /^(View details|Review)$/ })).toHaveTextContent('Review');
-  await user.selectOptions(screen.getByLabelText('Timesheet period'), 'PREVIOUS_MONTH');
+  expect(within(table).getByRole('button', { name: 'View details' })).toBeEnabled();
+  await openTimesheetFilters();
+  await user.selectOptions(screen.getByLabelText('Period'), 'PREVIOUS_MONTH');
   expect(within(table).getByText('Previous Period Employee')).toBeInTheDocument();
   expect(within(table).queryByText('Current Period Employee')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('link', { name: 'Reminders' }));
-  expect(await screen.findByRole('heading', { name: 'Payroll Readiness' })).toBeInTheDocument();
+  await user.click(screen.getByRole('link', { name: 'Payroll Readiness' }));
+  expect(await screen.findByRole('heading', { level: 2, name: 'Payroll Readiness' })).toBeInTheDocument();
+  expect(payrollReadinessApi.getReadiness).toHaveBeenCalled();
+  expect(payrollReadinessApi.sendReminder).not.toHaveBeenCalled();
+  expect(payrollReadinessApi.sendBulkReminders).not.toHaveBeenCalled();
 });
 
 });
