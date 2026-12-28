@@ -258,7 +258,14 @@ public class ClaudeDocumentExtractionService {
         try {
             parsed = JSON.readTree(cleaned);
         } catch (Exception exception) {
-            return Optional.empty();
+            int start = cleaned.indexOf('[');
+            int end = cleaned.lastIndexOf(']');
+            if (start < 0 || end <= start) return Optional.empty();
+            try {
+                parsed = JSON.readTree(cleaned.substring(start, end + 1));
+            } catch (Exception ignored) {
+                return Optional.empty();
+            }
         }
         if (!parsed.isArray() || parsed.isEmpty()) return Optional.empty();
 
