@@ -126,7 +126,7 @@ public class ClaudeDocumentExtractionService {
                     if (cells.stream().anyMatch(value -> !value.isBlank())) text.append(String.join(" | ", cells)).append('\n');
                 }
             }
-            if (text.isEmpty()) return Optional.empty();
+            if (text.length() == 0) return Optional.empty();
             String reply = requestTextExtraction(text.toString(), dateOrder);
             return reply == null ? Optional.empty() : toResponse(reply, fileName, documentId);
         } catch (Exception exception) {
