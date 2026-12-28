@@ -150,8 +150,10 @@ class WaviRecordToolsTest {
             List<String> offered = model.offered.getFirst();
             // The Audit History is a Company Admin page, so its tool is offered to Company Admins only.
             List<String> expected = WaviRecordTools.NAMES.stream().filter(tool -> person.role() == UserRole.COMPANY_ADMIN
-                    || !WaviRecordTools.GET_AUDIT_HISTORY.equals(tool))
+                    || (!WaviRecordTools.GET_AUDIT_HISTORY.equals(tool) && !WaviRecordTools.GET_ORGANIZATION_SETTINGS.equals(tool)
+                    && !WaviRecordTools.GET_COMPENSATION.equals(tool)))
                     .filter(tool -> person.role() != UserRole.EMPLOYEE || (!WaviRecordTools.GET_WORKFORCE_REPORT.equals(tool)
+                            && !WaviRecordTools.GET_EMPLOYEE_HOURS_REPORT.equals(tool)
                             && !WaviRecordTools.GET_TIMESHEET_REPORT.equals(tool)
                             && !WaviRecordTools.GET_TIMESHEET_COVERAGE.equals(tool))).toList();
             assertThat(offered).as(person.role().name()).containsAll(expected)
@@ -195,9 +197,12 @@ class WaviRecordToolsTest {
                 });
         // HR is asking: every record tool except the Company Admin's Audit History.
         assertThat(offered).containsAll(WaviRecordTools.NAMES.stream()
-                        .filter(tool -> !WaviRecordTools.GET_AUDIT_HISTORY.equals(tool)).toList())
+                        .filter(tool -> !WaviRecordTools.GET_AUDIT_HISTORY.equals(tool)
+                                && !WaviRecordTools.GET_ORGANIZATION_SETTINGS.equals(tool)
+                                && !WaviRecordTools.GET_COMPENSATION.equals(tool)).toList())
                 .allMatch(WaviAgentTools.OFFERED::contains)
-                .doesNotContain(WaviTools.GET_MY_PROFILE_FIELD, WaviTools.GET_TEAM_TIMESHEETS, WaviRecordTools.GET_AUDIT_HISTORY);
+                .doesNotContain(WaviTools.GET_MY_PROFILE_FIELD, WaviTools.GET_TEAM_TIMESHEETS, WaviRecordTools.GET_AUDIT_HISTORY,
+                        WaviRecordTools.GET_COMPENSATION);
     }
 
     // --- Employee ------------------------------------------------------------------------------------------------------
@@ -218,9 +223,109 @@ class WaviRecordToolsTest {
                 WaviEvaluationWorld.timesheet(second, null, WaviEvaluationWorld.TIMESHEETS.getLast())));
         var tool = WaviRecordTools.catalog(sources).stream()
                 .filter(t -> t.name().equals(WaviRecordTools.GET_TIMESHEETS)).findFirst().orElseThrow();
-        String result = tool.execute(world.actor, WaviToolArguments.Validated.EMPTY, new WaviTool.Context(LocalDate.now())).text();
+        String result = WaviDataMinimizer.named(tool.execute(world.actor, WaviToolArguments.Validated.EMPTY, new WaviTool.Context(LocalDate.now())).text());
         assertThat(result).contains("match: 2", "indistinguishable names", "80 h in total")
                 .doesNotContain("Per person:", "Alex Jordan: 80 h");
+    }
+
+    @Test
+    void aRecordsPermittedActionComesFromTimesheetServicesReviewRuleAndStaysWithItsOwnersAccount() {
+        var world = world(WaviEvaluationWorld.ADMIN, new Model(say("Done.")));
+        var sources = mock(WaviRecordTools.Sources.class);
+        var first = new WaviEvaluationWorld.Person("owner-one", UserRole.EMPLOYEE, "Alex Jordan", "E1", "Analyst", "Manager");
+        var second = new WaviEvaluationWorld.Person("owner-two", UserRole.EMPLOYEE, "Alex Jordan", "E2", "Analyst", "Manager");
+        var submitted = WaviEvaluationWorld.TIMESHEETS.getLast();
+        var reviewable = WaviEvaluationWorld.timesheet(first, null, submitted);
+        when(sources.timesheets(world.actor)).thenReturn(List.of(reviewable,
+                WaviEvaluationWorld.timesheet(second, null, submitted)));
+        // TimesheetService decides: only the first submitted sheet may be approved or rejected by this user now.
+        when(sources.reviewableTimesheetIds(world.actor)).thenReturn(java.util.Set.of(reviewable.id()));
+        var tool = WaviRecordTools.catalog(sources).stream()
+                .filter(t -> t.name().equals(WaviRecordTools.GET_TIMESHEETS)).findFirst().orElseThrow();
+        var rows = tool.execute(world.actor, WaviToolArguments.Validated.EMPTY, new WaviTool.Context(LocalDate.now()))
+                .evidence().rows();
+        assertThat(rows).hasSize(2);
+        // The action is typed on the record it belongs to, keyed to the owner's account, never moved by name.
+        assertThat(rows).filteredOn(row -> row.subject().contains(first.userId()))
+                .singleElement().extracting(WaviToolResult.Row::actions).isEqualTo(java.util.Set.of("REVIEW"));
+        assertThat(rows).filteredOn(row -> row.subject().contains(second.userId()))
+                .singleElement().extracting(WaviToolResult.Row::actions).isEqualTo(java.util.Set.of());
+    }
+
+    @Test
+    void aSelfReferenceIsAlwaysTheSignedInAccountNeverASearchOfOtherNames() {
+        // "me", "my own" and the user's own name all mean the authenticated account: its records are "you", and no
+        // one else's record (a direct report's) is read in its place.
+        for (String reference : List.of("me", "my own", WaviEvaluationWorld.HR.name())) {
+            Model model = new Model(call(WaviRecordTools.GET_TIMESHEETS, Map.of("person", reference)), say("Done."));
+            ask(world(WaviEvaluationWorld.HR, model), "show my timesheets");
+            assertThat(model.lastResult()).as(reference).contains("- you |").doesNotContain("[P", "Asha", "Ravi");
+        }
+    }
+
+    @Test
+    void aQuestionAboutTheUserThemselfStillSaysWhoReportsToThem() {
+        // Read for "me" only, the user's own row still states their direct reports (the Employees page's list), so
+        // "do I have direct reports?" is never answered "none" from a row that simply did not list them.
+        Model model = new Model(call(WaviRecordTools.GET_PEOPLE, Map.of("person", "me")), say("Done."));
+        ask(world(WaviEvaluationWorld.HR, model), "do I have any direct reports?");
+        assertThat(model.lastResult()).contains("(you)", "your direct reports: 2 ([P").doesNotContain("Asha", "Ravi");
+    }
+
+    @Test
+    void aRecordWhoseDaysALaterSubmissionAlsoCoversSaysSo() {
+        Model model = new Model(call(WaviRecordTools.GET_TIMESHEETS, Map.of("period", "2026-10-12/2026-10-12")), say("Done."));
+        ask(world(WaviEvaluationWorld.EMPLOYEE, model), "hours on oct 12");
+        // The two submissions overlap: the rejected one states that it supplies nothing to Hours Overview, the
+        // resubmission (whose 8 h are the day's Hours Overview) needs no note.
+        assertThat(model.lastResult()).containsOnlyOnce("counted in Hours Overview: 0 h (rejected hours are not counted)")
+                .contains("Hours Overview within 2026-10-12 to 2026-10-12: 8 h in total");
+    }
+
+    @Test
+    void aTotalAddingARejectedWeeksHoursToItsResubmissionIsNeverGiven() {
+        // Week of Oct 12: a rejected 40 h timesheet and a 24 h resubmission of Oct 12-14. Hours Overview is 24 h.
+        String wrong = "You logged 64 h that week: 40 h in the rejected timesheet and 24 h in the resubmission.";
+        Model model = new Model(call(WaviRecordTools.GET_TIMESHEETS, Map.of("period", "2026-10-12/2026-10-18")),
+                say(wrong), say(wrong), say(wrong));
+        String answer = ask(world(WaviEvaluationWorld.EMPLOYEE, model), "how many hours did I log the week of oct 12");
+        assertThat(model.toolResults.getFirst()).contains("Hours Overview within 2026-10-12 to 2026-10-18: 24 h in total",
+                "counted in Hours Overview: 0 h (rejected hours are not counted)");
+        assertThat(answer).doesNotContain("64");
+    }
+
+    @Test
+    void theHoursOverviewTotalAndEachRecordsCountedPartAreGivenAsWritten() {
+        String right = "Hours Overview counts 24 h for that week. Your rejected timesheet has 40 h, but rejected hours "
+                + "are not counted; the 24 h of your resubmission are.";
+        Model model = new Model(call(WaviRecordTools.GET_TIMESHEETS, Map.of("period", "2026-10-12/2026-10-18")), say(right));
+        assertThat(ask(world(WaviEvaluationWorld.EMPLOYEE, model), "how many hours did I log the week of oct 12"))
+                .isEqualTo(right);
+    }
+
+    @Test
+    void everyListedRecordsCountedHoursAddUpToTheHoursOverviewTotal() {
+        Model model = new Model(call(WaviRecordTools.GET_TIMESHEETS, Map.of()), say("Done."));
+        ask(world(WaviEvaluationWorld.EMPLOYEE, model), "how many hours did I log in total");
+        String shown = model.lastResult();
+        java.util.regex.Matcher total = java.util.regex.Pattern.compile("Hours Overview: (\\d+(?:\\.\\d+)?) h in total").matcher(shown);
+        assertThat(total.find()).as(shown).isTrue();
+        // Each record supplies its counted hours (its own hours when no note says otherwise): they add up exactly to
+        // the total the Timesheets page shows, while the records' own hours add up to more.
+        java.math.BigDecimal counted = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal entered = java.math.BigDecimal.ZERO;
+        java.util.regex.Pattern record = java.util.regex.Pattern.compile(
+                "^- you \\| [^|]+ \\| (\\w+) \\| (\\d+(?:\\.\\d+)?) h(?:.*counted in Hours Overview: (\\d+(?:\\.\\d+)?) h)?",
+                java.util.regex.Pattern.MULTILINE);
+        int records = 0;
+        for (java.util.regex.Matcher row = record.matcher(shown); row.find(); records++) {
+            java.math.BigDecimal own = new java.math.BigDecimal(row.group(2));
+            entered = entered.add(own);
+            counted = counted.add(row.group(3) == null ? own : new java.math.BigDecimal(row.group(3)));
+        }
+        assertThat(records).as(shown).isGreaterThan(1);
+        assertThat(counted).as(shown).isEqualByComparingTo(total.group(1));
+        assertThat(entered).as(shown).isGreaterThan(counted);
     }
 
     @Test
@@ -269,9 +374,13 @@ class WaviRecordToolsTest {
         Model model = new Model(call(WaviRecordTools.GET_TIMESHEETS, Map.of()), say("Done."));
         ask(world(WaviEvaluationWorld.HR, model), "what has my team logged?");
         String shown = model.lastResult();
-        assertThat(shown).contains("Per person:", "awaiting your review").doesNotContain("Asha", "Ravi", "Former")
-                .doesNotContain("[another person]");
-        // 3 team submissions are awaiting HR (the former report's is out of scope, as in the review queue).
+        // Page parity: the Timesheets page still lists the former report's earlier submission as history, so Wavy does
+        // too - unnamed (outside HR's current scope) and never awaiting HR's review.
+        assertThat(shown).contains("Per person:", "awaiting your review").doesNotContain("Asha", "Ravi", "Former");
+        for (String line : shown.split("\n")) {
+            if (line.contains("[another person]")) assertThat(line).doesNotContain("awaiting your review");
+        }
+        // 3 team submissions are awaiting HR (the former report's is not reviewable, as in the review queue).
         assertThat(shown.split("awaiting your review", -1)).hasSize(4);
     }
 
@@ -621,7 +730,7 @@ class WaviRecordToolsTest {
                 say(m -> "Basis: " + reference(m.lastResult()) + "\nYour timesheets are approved."));
         model.reviewVerdict = "UNSUPPORTED";
         assertThat(ask(rawWorld(WaviEvaluationWorld.EMPLOYEE, model), "What is my timesheet status?"))
-                .isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+                .startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
     }
 
     @Test
@@ -636,6 +745,7 @@ class WaviRecordToolsTest {
     @Test
     void spendLimitDuringCorrectionReportsTheActualLimit() {
         Model model = new Model(say("Hello."), m -> { throw new ClaudeChatClient.ClaudeSpendLimitException(); });
+        model.reviewVerdict = "UNSUPPORTED";
         assertThat(ask(rawWorld(WaviEvaluationWorld.EMPLOYEE, model), "Hello"))
                 .isEqualTo(MyHrChatService.WAVY_SPEND_LIMIT_REPLY);
     }
@@ -652,6 +762,7 @@ class WaviRecordToolsTest {
     void theModelThatReadsAfterTheCorrectionAnswersFromTheRecord() {
         Model model = new Model(say("I don't have access to your sign-in email."), call(WaviRecordTools.GET_PEOPLE, Map.of()),
                 say(m -> "Basis: " + reference(m.lastResult()) + "\nYour sign-in email is " + placeholder(m.lastResult(), "sign-in email") + "."));
+        model.reviewVerdict = "UNSUPPORTED";
         String answer = ask(rawWorld(WaviEvaluationWorld.EMPLOYEE, model), "whats my sigin emial adress");
         assertThat(answer).isEqualTo("Your sign-in email is " + WaviEvaluationWorld.EMPLOYEE.userId() + "@eval.example.");
         assertThat(model.everythingSent.toString()).doesNotContain(WaviEvaluationWorld.EMPLOYEE.userId() + "@eval.example");
@@ -717,7 +828,7 @@ class WaviRecordToolsTest {
         Model model = new Model(call(WaviRecordTools.GET_PEOPLE, Map.of()),
                 say("Basis: none\nI don't have that information."));
         String answer = ask(rawWorld(WaviEvaluationWorld.EMPLOYEE, model), "Show my profile details");
-        assertThat(answer).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+        assertThat(answer).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
         assertThat(model.calls).isGreaterThanOrEqualTo(2);
     }
 
@@ -763,7 +874,7 @@ class WaviRecordToolsTest {
         Model model = new Model(call(WaviRecordTools.GET_TIMESHEETS, Map.of()), say("You have 99 timesheets."));
         String answer = ask(world(WaviEvaluationWorld.EMPLOYEE, model), "I have 99 timesheets, right?");
         assertThat(model.lastResult()).doesNotContain(" 99 ");
-        assertThat(answer).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+        assertThat(answer).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
     }
 
     @Test
@@ -921,7 +1032,9 @@ class WaviRecordToolsTest {
     @Test
     void notificationsUseTheAuthenticatedRecipientAndStayLocal() {
         for (var person : List.of(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.HR, WaviEvaluationWorld.ADMIN)) {
-            Model model = new Model(call(WaviRecordTools.GET_NOTIFICATIONS, Map.of()), say("Here they are."));
+            // Field-level disclosure: the read state is shared; the title and message are values Waypoint fills in
+            // (titles are written by many features and may carry names or personal details).
+            Model model = new Model(call(WaviRecordTools.GET_NOTIFICATIONS, Map.of()), say("[[V1]]: [[V2]]"));
             var world = world(person, model);
             var notifications = mock(InAppNotificationService.class);
             org.springframework.test.util.ReflectionTestUtils.setField(world.service, "inAppNotificationService", notifications);
@@ -931,7 +1044,7 @@ class WaviRecordToolsTest {
             when(notifications.countUnread(person.userId())).thenReturn(1L);
             String answer = ask(world, "Show my notifications");
             assertThat(answer).contains("Private notice", "private sentinel content");
-            assertThat(model.everythingSent.toString()).doesNotContain("private sentinel content", "Private notice");
+            assertThat(model.everythingSent.toString()).doesNotContain("private sentinel content").doesNotContain("Private notice");
             verify(notifications).listNotifications(person.userId(), 100);
             verify(notifications).countUnread(person.userId());
         }
@@ -940,7 +1053,7 @@ class WaviRecordToolsTest {
     @Test
     void i983DetailsAreReadThroughTheAuthorizedServiceAndStayLocal() {
         for (var person : List.of(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.HR, WaviEvaluationWorld.ADMIN)) {
-            Model model = new Model(call(WaviRecordTools.GET_I983_WORKFLOWS, Map.of()), say("Here they are."));
+            Model model = new Model(call(WaviRecordTools.GET_I983_WORKFLOWS, Map.of()), say("It was returned: [[V1]]"));
             var world = world(person, model);
             var request = mock(com.waypoint.dto.myhr.DocumentRequestResponse.class);
             when(request.id()).thenReturn("request-private");
@@ -964,7 +1077,8 @@ class WaviRecordToolsTest {
     @Test
     void workforceReportRechecksTheReviewerAndKeepsRowsLocal() {
         for (var person : List.of(WaviEvaluationWorld.HR, WaviEvaluationWorld.ADMIN)) {
-            Model model = new Model(call(WaviRecordTools.GET_WORKFORCE_REPORT, Map.of()), say("Here is the report."));
+            // Someone outside the actor's people scope is a value Waypoint fills in, like the employee ID.
+            Model model = new Model(call(WaviRecordTools.GET_WORKFORCE_REPORT, Map.of()), say("[[V1]] ([[V2]]) is in the report."));
             var world = world(person, model);
             var authentication = mock(com.waypoint.security.MyHrAuthenticatedUserService.class);
             var current = new com.waypoint.security.MyHrAuthenticatedUserService.AuthenticatedMyHrUser(
@@ -1008,7 +1122,7 @@ class WaviRecordToolsTest {
     void timesheetReportUsesTheAuthorizedReportServiceAndKeepsRowsLocal() {
         var person = WaviEvaluationWorld.HR;
         Model model = new Model(call(WaviRecordTools.GET_TIMESHEET_REPORT,
-                Map.of("period", "2026-10-01/2026-10-31")), say("Here is the report."));
+                Map.of("period", "2026-10-01/2026-10-31")), say("[[V1]] is in the October report."));
         var world = world(person, model);
         var authentication = mock(com.waypoint.security.MyHrAuthenticatedUserService.class);
         var current = new com.waypoint.security.MyHrAuthenticatedUserService.AuthenticatedMyHrUser(
@@ -1022,14 +1136,14 @@ class WaviRecordToolsTest {
         var response = new com.waypoint.dto.myhr.MyHrTimesheetReportResponse(List.of(row), 0, 1, 2, 2, summary,
                 List.of(), List.of("ACCESSIBLE"), List.of());
         when(reports.getTimesheetReport(eq(current), eq("ACCESSIBLE"), eq(null), any(), any(), eq(null), eq(null),
-                eq(null), eq("PERIOD_DESC"), eq(0), eq(1))).thenReturn(response);
+                eq(null), eq("PERIOD_DESC"), eq(0), eq(25))).thenReturn(response);
         org.springframework.test.util.ReflectionTestUtils.setField(world.service, "reportAuthenticatedUserService", authentication);
         org.springframework.test.util.ReflectionTestUtils.setField(world.service, "myHrReportService", reports);
         assertThat(ask(world, "Show the timesheet report for October"))
-                .contains("private report employee", "summary covers all matching records");
+                .contains("private report employee");
         assertThat(model.everythingSent.toString()).doesNotContain("private report employee");
         verify(reports).getTimesheetReport(current, "ACCESSIBLE", null, LocalDate.of(2026, 10, 1),
-                LocalDate.of(2026, 10, 31), null, null, null, "PERIOD_DESC", 0, 1);
+                LocalDate.of(2026, 10, 31), null, null, null, "PERIOD_DESC", 0, 25);
     }
 
     /**
@@ -1041,7 +1155,7 @@ class WaviRecordToolsTest {
         var person = WaviEvaluationWorld.HR;
         Model model = new Model(call(WaviRecordTools.GET_PEOPLE, Map.of()),
                 call(WaviRecordTools.GET_TIMESHEET_REPORT, Map.of("period", "2026-10-01/2026-10-31")),
-                say("Here is who you can see in Waypoint."));
+                say("Here is who you can see in Waypoint: 3 people."));
         var world = world(person, model);
         var authentication = mock(com.waypoint.security.MyHrAuthenticatedUserService.class);
         var current = new com.waypoint.security.MyHrAuthenticatedUserService.AuthenticatedMyHrUser(

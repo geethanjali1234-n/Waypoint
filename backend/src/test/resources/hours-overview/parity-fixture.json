@@ -1,0 +1,113 @@
+{
+  "description": "Shared Hours Overview fixture. The SAME records and expected results are run through TimesheetsPage.jsx consolidatePeriodEntries (frontend) and TimesheetEffectiveHours.computeViewHours (Wavy). Expected values are derived from the documented rule, not from either implementation.",
+  "cases": [
+    {
+      "name": "single approved record",
+      "from": "2026-11-02", "to": "2026-11-08",
+      "records": [
+        {"id": "a", "status": "APPROVED", "updatedAt": "2026-11-09T09:00:00",
+         "entries": [{"workDate": "2026-11-02", "hoursWorked": 8}, {"workDate": "2026-11-03", "hoursWorked": 8}]}
+      ],
+      "expect": {"total": 16, "workedDays": 2, "days": {"2026-11-02": 8, "2026-11-03": 8, "2026-11-04": 0}}
+    },
+    {
+      "name": "resubmission replaces the earlier entry instead of adding to it",
+      "from": "2026-11-02", "to": "2026-11-08",
+      "records": [
+        {"id": "old", "status": "SUBMITTED", "updatedAt": "2026-11-09T09:00:00",
+         "entries": [{"workDate": "2026-11-02", "hoursWorked": 8}, {"workDate": "2026-11-03", "hoursWorked": 8}]},
+        {"id": "new", "status": "SUBMITTED", "updatedAt": "2026-11-10T09:00:00",
+         "entries": [{"workDate": "2026-11-02", "hoursWorked": 6}]}
+      ],
+      "expect": {"total": 14, "workedDays": 2, "days": {"2026-11-02": 6, "2026-11-03": 8}}
+    },
+    {
+      "name": "rejected latest falls back to the earlier approved hours",
+      "from": "2026-11-02", "to": "2026-11-08",
+      "records": [
+        {"id": "ok", "status": "APPROVED", "updatedAt": "2026-11-09T09:00:00",
+         "entries": [{"workDate": "2026-11-04", "hoursWorked": 8}]},
+        {"id": "no", "status": "REJECTED", "updatedAt": "2026-11-10T09:00:00",
+         "entries": [{"workDate": "2026-11-04", "hoursWorked": 10}]}
+      ],
+      "expect": {"total": 8, "workedDays": 1, "days": {"2026-11-04": 8}}
+    },
+    {
+      "name": "rejected latest without an approved entry counts nothing",
+      "from": "2026-11-02", "to": "2026-11-08",
+      "records": [
+        {"id": "no", "status": "REJECTED", "updatedAt": "2026-11-10T09:00:00",
+         "entries": [{"workDate": "2026-11-05", "hoursWorked": 9}]}
+      ],
+      "expect": {"total": 0, "workedDays": 0, "days": {"2026-11-05": 0}}
+    },
+    {
+      "name": "a rejection falls back to an approved zero-hour entry",
+      "from": "2026-11-02", "to": "2026-11-08",
+      "records": [
+        {"id": "zero", "status": "APPROVED", "updatedAt": "2026-11-09T09:00:00",
+         "entries": [{"workDate": "2026-11-06", "hoursWorked": 0}]},
+        {"id": "no", "status": "REJECTED", "updatedAt": "2026-11-10T09:00:00",
+         "entries": [{"workDate": "2026-11-06", "hoursWorked": 5}]}
+      ],
+      "expect": {"total": 0, "workedDays": 0, "days": {"2026-11-06": 0}}
+    },
+    {
+      "name": "a rejection falls back to the latest approved entry, also when that one is zero hours",
+      "from": "2026-11-02", "to": "2026-11-08",
+      "records": [
+        {"id": "eight", "status": "APPROVED", "updatedAt": "2026-11-09T09:00:00",
+         "entries": [{"workDate": "2026-11-06", "hoursWorked": 8}]},
+        {"id": "zero", "status": "APPROVED", "updatedAt": "2026-11-10T09:00:00",
+         "entries": [{"workDate": "2026-11-06", "hoursWorked": 0}]},
+        {"id": "no", "status": "REJECTED", "updatedAt": "2026-11-11T09:00:00",
+         "entries": [{"workDate": "2026-11-06", "hoursWorked": 5}]}
+      ],
+      "expect": {"total": 0, "workedDays": 0, "days": {"2026-11-06": 0}}
+    },
+    {
+      "name": "drafts are excluded from Hours Overview",
+      "from": "2026-11-02", "to": "2026-11-08",
+      "records": [
+        {"id": "ok", "status": "APPROVED", "updatedAt": "2026-11-09T09:00:00",
+         "entries": [{"workDate": "2026-11-02", "hoursWorked": 8}]},
+        {"id": "draft", "status": "DRAFT", "updatedAt": "2026-11-11T09:00:00",
+         "entries": [{"workDate": "2026-11-02", "hoursWorked": 12}, {"workDate": "2026-11-03", "hoursWorked": 4}]}
+      ],
+      "expect": {"total": 8, "workedDays": 1, "days": {"2026-11-02": 8, "2026-11-03": 0}}
+    },
+    {
+      "name": "entries outside the range are ignored at both boundaries",
+      "from": "2026-11-02", "to": "2026-11-03",
+      "records": [
+        {"id": "wide", "status": "APPROVED", "updatedAt": "2026-11-09T09:00:00",
+         "entries": [{"workDate": "2026-11-01", "hoursWorked": 8}, {"workDate": "2026-11-02", "hoursWorked": 7},
+                     {"workDate": "2026-11-03", "hoursWorked": 6}, {"workDate": "2026-11-04", "hoursWorked": 5}]}
+      ],
+      "expect": {"total": 13, "workedDays": 2, "days": {"2026-11-02": 7, "2026-11-03": 6}}
+    },
+    {
+      "name": "ordering uses updatedAt, else submittedAt, else createdAt",
+      "from": "2026-11-02", "to": "2026-11-08",
+      "records": [
+        {"id": "later-created", "status": "SUBMITTED", "createdAt": "2026-11-12T09:00:00",
+         "entries": [{"workDate": "2026-11-07", "hoursWorked": 3}]},
+        {"id": "updated", "status": "APPROVED", "updatedAt": "2026-11-10T09:00:00", "createdAt": "2026-11-13T09:00:00",
+         "entries": [{"workDate": "2026-11-07", "hoursWorked": 9}]},
+        {"id": "submitted", "status": "SUBMITTED", "submittedAt": "2026-11-11T09:00:00",
+         "entries": [{"workDate": "2026-11-07", "hoursWorked": 5}]}
+      ],
+      "expect": {"total": 3, "workedDays": 1, "days": {"2026-11-07": 3}}
+    },
+    {
+      "name": "fractional hours and a record without entries",
+      "from": "2026-11-02", "to": "2026-11-08",
+      "records": [
+        {"id": "empty", "status": "SUBMITTED", "updatedAt": "2026-11-12T09:00:00", "entries": []},
+        {"id": "frac", "status": "SUBMITTED", "updatedAt": "2026-11-09T09:00:00",
+         "entries": [{"workDate": "2026-11-02", "hoursWorked": 7.5}, {"workDate": "2026-11-03", "hoursWorked": 0.25}]}
+      ],
+      "expect": {"total": 7.75, "workedDays": 2, "days": {"2026-11-02": 7.5, "2026-11-03": 0.25}}
+    }
+  ]
+}

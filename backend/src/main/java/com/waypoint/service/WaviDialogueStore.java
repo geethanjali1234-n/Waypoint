@@ -30,23 +30,44 @@ class WaviDialogueStore {
     /** A source displayed in the prior answer. The document is reauthorized and retrieved again before use. */
     record CitationRef(int number, String documentId, String ingestionId) { }
 
+    /** Minimized, handle-only prior exchange for restart/multi-instance continuity (no raw names or PII values). */
+    record ReplayExchange(String key, String question, String answer, java.util.Set<String> peopleScope, String readContext) {
+        ReplayExchange {
+            peopleScope = peopleScope == null ? java.util.Set.of() : java.util.Set.copyOf(peopleScope);
+        }
+    }
+
+    /** Opaque handle map + minimized recent exchanges, revalidated against current scope before replay. */
+    record ReplaySnapshot(Map<String, String> keyToHandle, int nextHandle, int nextRead,
+                          java.util.List<ReplayExchange> exchanges) {
+        ReplaySnapshot {
+            keyToHandle = keyToHandle == null ? Map.of() : Map.copyOf(keyToHandle);
+            exchanges = exchanges == null ? java.util.List.of() : java.util.List.copyOf(exchanges);
+        }
+    }
+
     /** The last answered request. {@code arguments} passed the tool's schema: enums, ISO dates, small integers. */
     record State(String turnId, String tool, Map<String, Object> arguments, Instant recordedAt,
                  WaviClarification pending, java.time.LocalDate referenceDate, WaviQuestionUnderstanding understanding,
-                 java.util.List<CitationRef> citations) {
+                 java.util.List<CitationRef> citations, ReplaySnapshot replay) {
+        State(String turnId, String tool, Map<String, Object> arguments, Instant recordedAt,
+              WaviClarification pending, java.time.LocalDate referenceDate, WaviQuestionUnderstanding understanding,
+              java.util.List<CitationRef> citations) {
+            this(turnId, tool, arguments, recordedAt, pending, referenceDate, understanding, citations, null);
+        }
         State(String turnId, String tool, Map<String, Object> arguments, Instant recordedAt,
               WaviClarification pending, java.time.LocalDate referenceDate, WaviQuestionUnderstanding understanding) {
-            this(turnId, tool, arguments, recordedAt, pending, referenceDate, understanding, null);
+            this(turnId, tool, arguments, recordedAt, pending, referenceDate, understanding, null, null);
         }
         State(String turnId, String tool, Map<String, Object> arguments, Instant recordedAt,
               WaviClarification pending, java.time.LocalDate referenceDate) {
-            this(turnId, tool, arguments, recordedAt, pending, referenceDate, null);
+            this(turnId, tool, arguments, recordedAt, pending, referenceDate, null, null, null);
         }
         State(String turnId, String tool, Map<String, Object> arguments, Instant recordedAt, WaviClarification pending) {
-            this(turnId, tool, arguments, recordedAt, pending, null, null);
+            this(turnId, tool, arguments, recordedAt, pending, null, null, null, null);
         }
         State(String turnId, String tool, Map<String, Object> arguments, Instant recordedAt) {
-            this(turnId, tool, arguments, recordedAt, null, null, null);
+            this(turnId, tool, arguments, recordedAt, null, null, null, null, null);
         }
         State {
             arguments = arguments == null ? Map.of() : Map.copyOf(arguments);

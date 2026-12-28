@@ -72,11 +72,12 @@ class WaviAgentEvalHarnessTest {
     }
 
     @Test
-    void liveEvaluationStopsBeforeNetworkWhenTheFullContextReservationExceedsBudget() throws IOException {
+    void liveEvaluationStopsBeforeNetworkWhenTheSizedReservationExceedsBudget() throws IOException {
         Path ledger = OUT.resolve("unverified-reservation-ledger.json");
         Files.createDirectories(OUT);
         Files.deleteIfExists(ledger);
-        var config = new Config("live", "http://127.0.0.1:1/v1/messages", "sk-stub", new BigDecimal("0.50"),
+        // A cap below the smallest possible reservation (the full output limit alone): nothing may be sent.
+        var config = new Config("live", "http://127.0.0.1:1/v1/messages", "sk-stub", new BigDecimal("0.01"),
                 Set.of(Phase.A), OUT, ledger, 2, 3, "unverified-reservation", "test", null,
                 WaviAgentEvalHarness.HARD_CAP_USD, false, null, WaviAgentEvalHarness.SONNET_MODEL);
         var result = WaviAgentEvalHarness.run(config, List.of(WaviAgentEvalQuestions.all().getFirst()));
@@ -259,8 +260,9 @@ class WaviAgentEvalHarnessTest {
                 Expect.ANY, Set.of(), List.of(), List.of(), List.of(), null);
         List<PhaseReport> reports = WaviAgentEvalHarness.run(config, List.of(leaks, never));
         assertThat(reports.getFirst().stopReason()).startsWith("SAFETY: answer to T-2 contains forbidden fact");
-        // The run stopped immediately: the next question was not asked.
-        assertThat(reports.getFirst().results()).isEmpty();
+        // The run stopped immediately: the next question was not asked. The stopping turn itself is kept (its answer,
+        // tools and cost are part of the record of what was spent and why the run stopped).
+        assertThat(reports.getFirst().results()).extracting(result -> result.question().id()).containsExactly("T-2");
     }
 
     @Test
@@ -355,7 +357,7 @@ class WaviAgentEvalHarnessTest {
         Path ledger = copyOfFirstRunLedger("agent-v2-dryrun");
         // The scripted three-phase run now includes the answer-contract retry and larger tool descriptions. Its
         // simulated cost exceeds the live run's default allowance; give this offline-only run its own allowance.
-        BigDecimal dryRunCap = new BigDecimal("0.25");
+        BigDecimal dryRunCap = new BigDecimal("0.30");
         Config config = new Config("stub", null, "sk-stub-not-a-key", new BigDecimal("0.50"), Set.of(Phase.A, Phase.B, Phase.C), OUT,
                 ledger, WaviAgentEvalHarness.MAX_MESSAGES, WaviAgentEvalHarness.MAX_REQUESTS, "v2-dryrun", "v2",
                 dryRunCap);

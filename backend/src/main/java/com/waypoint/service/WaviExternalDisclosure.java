@@ -49,7 +49,9 @@ final class WaviExternalDisclosure {
             WaviTools.GET_MY_REVIEW_HISTORY, WaviTools.FIND_PEOPLE, WaviTools.GET_PAYROLL_READINESS,
             WaviTools.ANALYZE_TEAM_HOURS, WaviTools.GET_ORGANIZATION_OVERVIEW, WaviRecordTools.GET_PEOPLE,
             WaviRecordTools.GET_TIMESHEETS, WaviRecordTools.GET_PROFILE_CHANGE_REQUESTS, WaviRecordTools.GET_DOCUMENT_REQUESTS,
-            WaviRecordTools.GET_PAYROLL, WaviRecordTools.GET_AUDIT_HISTORY, WaviRecordTools.GET_TIMESHEET_COVERAGE);
+            WaviRecordTools.GET_PAYROLL, WaviRecordTools.GET_AUDIT_HISTORY, WaviRecordTools.GET_TIMESHEET_COVERAGE,
+            WaviRecordTools.GET_ORGANIZATION_ACCESS, WaviRecordTools.GET_ORGANIZATION_SETTINGS,
+            WaviRecordTools.GET_COMPENSATION, WaviRecordTools.GET_EMPLOYEE_HOURS_REPORT);
 
     /**
      * Per tool, the argument values (of its "field" argument) that put the answer in a stricter level. Work facts (job
@@ -78,9 +80,11 @@ final class WaviExternalDisclosure {
      */
     static Level classify(String tool, Map<String, Object> arguments, UserRole role) {
         if (tool == null) return Level.LOCAL_ONLY;
-        // Notification messages may contain arbitrary personal information; keep their entire result in Waypoint.
+        // Field-level disclosure: notifications, I-983 workflows and the two reports carry their free text (messages,
+        // reasons, details, file names) and identifiers only as values Waypoint fills in, and people as handles, so their
+        // structured facts are NAMED records like every other record tool's.
         if (WaviRecordTools.GET_NOTIFICATIONS.equals(tool) || WaviRecordTools.GET_I983_WORKFLOWS.equals(tool)
-                || WaviRecordTools.GET_WORKFORCE_REPORT.equals(tool) || WaviRecordTools.GET_TIMESHEET_REPORT.equals(tool)) return Level.LOCAL_ONLY;
+                || WaviRecordTools.GET_WORKFORCE_REPORT.equals(tool) || WaviRecordTools.GET_TIMESHEET_REPORT.equals(tool)) return Level.NAMED;
         if (PUBLIC_TOOLS.contains(tool)) return Level.PUBLIC;
         if (RECORD_TOOLS.contains(tool)) return Level.RECORDS;
         if (NAMED_TOOLS.contains(tool)) return Level.NAMED;

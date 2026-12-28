@@ -463,7 +463,7 @@ final class MyHrConversationIntents {
 
     /** Terms Wavi defines from what Waypoint actually does; the longest name is listed first. */
     /** TIMESHEET_PERIOD is reached through the router only; the anchored definition form covers the payroll terms. */
-    enum Term { PAYROLL_READINESS, PAYROLL, TIMESHEET_PERIOD }
+    enum Term { PAYROLL_READINESS, PAYROLL, TIMESHEET_PERIOD, HOURS_OVERVIEW }
 
     /**
      * "Payroll means?", "What does payroll readiness mean?", "Explain payroll readiness": the whole message asks
@@ -482,7 +482,8 @@ final class MyHrConversationIntents {
     }
 
     /**
-     * From the code: PayrollReadinessService serves HR and Company Admin only, judges each employee's timesheets for
+     * From the code: PayrollReadinessService serves HR, Company Admin and employees with delegated payroll readiness
+     * access, judges each employee's timesheets for
      * a payroll month (READY when every dated entry in the month is approved; AWAITING_APPROVAL, PARTIALLY_APPROVED,
      * MISSING_TIMESHEET, INCOMPLETE_TIMESHEET, CORRECTION_REQUIRED otherwise) and sends timesheet reminders.
      */
@@ -500,10 +501,10 @@ final class MyHrConversationIntents {
                     + "reviewed), Partially approved, Missing timesheet, Incomplete timesheet (a draft, or no entries in "
                     + "the month) or Correction required (a rejected entry). From the page you can send an employee a "
                     + "reminder to complete their timesheets."
-                    : "Payroll Readiness is a Waypoint page for HR and Company Admin accounts. It checks, for each "
-                    + "payroll month, whether employees' timesheets cover the month and are approved, so payroll can be "
-                    + "run. You don't have that page, but you help by submitting your timesheets on time and correcting "
-                    + "any that are rejected.";
+                    : "Payroll Readiness is a Waypoint page for HR and Company Admin accounts, and for employees a "
+                    + "Company Admin has given payroll readiness access. It checks, for each payroll month, whether "
+                    + "employees' timesheets cover the month and are approved, so payroll can be run. Whether or not you "
+                    + "have that page, you help by submitting your timesheets on time and correcting any that are rejected.";
             // From TimesheetService: a period is the date range chosen when the timesheet is entered (at most 31 days);
             // a later submission covering already-recorded days becomes its own record.
             case TIMESHEET_PERIOD -> "A Waypoint timesheet covers the date range chosen when it is entered, up to 31 "
@@ -511,6 +512,22 @@ final class MyHrConversationIntents {
                     + "longer period, and days without hours simply have none recorded. If you submit hours for days that "
                     + "an earlier timesheet already covers, the new submission is kept as its own timesheet, so two of "
                     + "your timesheets can overlap. Open Timesheets to see each one's exact dates.";
+            // TimesheetEffectiveHours, the same rule as Hours Overview on the Timesheets page (consolidatePeriodEntries),
+            // and the page's date filter (isWithinCustomRange) and weekly view (Monday-Sunday weeks).
+            case HOURS_OVERVIEW -> "Waypoint counts hours in Hours Overview on the Timesheets page date by date. Every "
+                    + "submission or resubmission is kept as its own timesheet, so two timesheets can cover the same date. "
+                    + "For each date, the most recently updated timesheet that has an entry for it decides that date's "
+                    + "hours, so a date covered by overlapping timesheets is counted once, never added twice. If that "
+                    + "latest entry was rejected, the latest approved entry for the date counts instead, or 0 if there "
+                    + "is none. A corrected timesheet counts as soon as it is resubmitted, without waiting for approval. "
+                    + "Drafts are not counted. A rejected timesheet still shows the hours it recorded, but "
+                    + "those hours are not counted in Hours Overview. A date's hours count whatever its entry type: hours "
+                    + "entered as sick, planned or unplanned leave, comp off or a holiday are included in the total, and "
+                    + "a day marked as leave, a holiday or a non-working day without hours adds nothing. "
+                    + "The weekly view groups dates into Monday to Sunday "
+                    + "weeks and the monthly view into calendar months. When you filter the Timesheets list by dates, a "
+                    + "timesheet is listed when its period starts within them. Hours Overview shows recorded hours; it "
+                    + "is not a payroll total.";
         };
     }
 
@@ -519,6 +536,7 @@ final class MyHrConversationIntents {
     private static final Set<UserRole> ALL_ROLES = EnumSet.of(UserRole.EMPLOYEE, UserRole.HR, UserRole.COMPANY_ADMIN);
     private static final Set<UserRole> REVIEWERS = EnumSet.of(UserRole.HR, UserRole.COMPANY_ADMIN);
     private static final Set<UserRole> ADMIN_ONLY = EnumSet.of(UserRole.COMPANY_ADMIN);
+    private static final Set<UserRole> DELEGATED_ROLES = EnumSet.of(UserRole.HR, UserRole.EMPLOYEE);
 
     /**
      * MyHR pages, with the label the chat UI shows on the matching button, the roles that have them (from the
@@ -527,7 +545,8 @@ final class MyHrConversationIntents {
     enum Page {
         DOCUMENT_REQUESTS("Document Requests", ALL_ROLES), TIMESHEETS("Timesheets", ALL_ROLES),
         MY_PROFILE("My Profile", ALL_ROLES), PROFILE_CHANGE_REQUESTS("Profile Change Requests", ALL_ROLES),
-        DASHBOARD("Dashboard", ALL_ROLES), EMPLOYEES("Employees", REVIEWERS), REPORTS("Reports", REVIEWERS),
+        DASHBOARD("Dashboard", ALL_ROLES), DELEGATED_ACCESS("Delegated Access", DELEGATED_ROLES),
+        EMPLOYEES("Employees", REVIEWERS), REPORTS("Reports", REVIEWERS),
         KNOWLEDGE_BASE("Knowledge Base", REVIEWERS), PAYROLL_READINESS("Payroll Readiness", REVIEWERS),
         DOCUMENT_APPROVALS("Document Approvals", ADMIN_ONLY), AUDIT_LOG("Audit Log", ADMIN_ONLY),
         ORGANIZATION_SETTINGS("Organization Settings", ADMIN_ONLY);
@@ -542,6 +561,16 @@ final class MyHrConversationIntents {
 
         boolean availableTo(UserRole role) {
             return roles.contains(role);
+        }
+
+        /** As the My HR menu shows it: an employee has Payroll Readiness with either payroll readiness permission. */
+        boolean availableTo(UserRole role, Set<OrganizationAccessService.Permission> capabilities) {
+            if (this == PAYROLL_READINESS && role == UserRole.EMPLOYEE) {
+                return capabilities != null
+                        && (capabilities.contains(OrganizationAccessService.Permission.PAYROLL_READINESS_VIEW)
+                        || capabilities.contains(OrganizationAccessService.Permission.PAYROLL_READINESS_SEND_REMINDERS));
+            }
+            return availableTo(role);
         }
     }
 
@@ -629,6 +658,9 @@ final class MyHrConversationIntents {
 
     /** A page the verified role does not have: said plainly, with no button. */
     static String unavailablePageReply(Page page, UserRole role) {
-        return "The " + page.label + " page isn't available to " + roleName(role) + " accounts in Waypoint.";
+        String reply = "The " + page.label + " page isn't available to " + roleName(role) + " accounts in Waypoint";
+        // Production's My HR menu shows it to an employee with either payroll readiness permission.
+        return page == Page.PAYROLL_READINESS && role == UserRole.EMPLOYEE
+                ? reply + " unless a Company Admin has given them payroll readiness access." : reply + ".";
     }
 }

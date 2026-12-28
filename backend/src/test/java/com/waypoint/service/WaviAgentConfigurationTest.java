@@ -104,13 +104,13 @@ class WaviAgentConfigurationTest {
         var defaults = WaviAgentLoop.Settings.defaults(false);
         assertThat(defaults.enabled()).isFalse();
         assertThat(defaults.maxModelCalls()).isEqualTo(4);
-        assertThat(defaults.maxToolCalls()).isEqualTo(5);
+        assertThat(defaults.maxToolCalls()).isEqualTo(6);
         assertThat(defaults.maxOutputTokens()).isEqualTo(2_048);
         // Room for a team's or an organization's records in full (results beyond it are marked as cut, never silent).
-        assertThat(defaults.maxTotalTokens()).isEqualTo(48_000);
-        assertThat(defaults.maxToolResultChars()).isEqualTo(8_000);
-        assertThat(defaults.maxTotalToolChars()).isEqualTo(20_000);
+        assertThat(defaults.maxTotalTokens()).isEqualTo(64_000);
+        assertThat(defaults.maxToolResultChars()).isEqualTo(12_000);
+        assertThat(defaults.maxTotalToolChars()).isEqualTo(32_000);
         assertThat(defaults.perUserPerHour()).isEqualTo(30);
-        assertThat(Map.of("deadline", defaults.deadline().toSeconds())).containsEntry("deadline", 20L);
+        assertThat(Map.of("deadline", defaults.deadline().toSeconds())).containsEntry("deadline", 30L);
     }
 }

@@ -262,7 +262,7 @@ class WaviAgentLoopTest {
                 ? use(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "REPORTING_MANAGER"))
                 : say("Your manager is Maria Gonzalez."));
         var world = world(WaviEvaluationWorld.EMPLOYEE, claude, ALLOW_NAMES, DEFAULTS);
-        assertThat(ask(world, "who is my manager")).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY).doesNotContain("Maria");
+        assertThat(ask(world, "who is my manager")).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO).doesNotContain("Maria");
     }
 
     @Test
@@ -313,9 +313,9 @@ class WaviAgentLoopTest {
                 .run(world.actor, "what is my job title", List.of(), null, TODAY, world.service.toolLayer());
         // One correction was allowed (the same invented figure came back), then the user is told honestly that no
         // verified answer could be given: never the invented figure, and never text from another answering system.
-        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.UNVERIFIED);
-        assertThat(outcome.reason()).startsWith("UNVERIFIED:NUMBER");
-        assertThat(outcome.text()).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY).doesNotContain("142.5");
+        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.FALLBACK);
+        assertThat(outcome.reason()).startsWith("FALLBACK:NUMBER");
+        assertThat(outcome.text()).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO).doesNotContain("142.5");
         assertThat(outcome.modelCalls()).isEqualTo(3);
         assertThat(outcome.localOnly()).isTrue();
         assertThat(outcome.lastTool()).isEqualTo(WaviTools.GET_MY_PROFILE_FIELD);
@@ -364,7 +364,8 @@ class WaviAgentLoopTest {
         // Only the cap's worth of calls could execute: the rest were refused with the limit message.
         List<Map<String, Object>> results = resultsOf(claude.requests.get(1));
         assertThat(results).hasSize(8);
-        assertThat(results.stream().filter(result -> Boolean.TRUE.equals(result.get("is_error"))).count()).isEqualTo(3);
+        assertThat(results.stream().filter(result -> Boolean.TRUE.equals(result.get("is_error"))).count())
+                .isEqualTo(many.size() - DEFAULTS.maxToolCalls());
     }
 
     @SuppressWarnings("unchecked")
@@ -478,9 +479,9 @@ class WaviAgentLoopTest {
     void anHrUserGetsTeamAnswersThroughTheSameGatedTools() {
         Script claude = new Script(call -> call == 1
                 ? use(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "LIST"))
-                : say("Here is who is waiting for your review right now."));
+                : say("3 timesheets from 2 people are waiting for your review right now."));
         var world = world(WaviEvaluationWorld.HR, claude, ALLOW_NAMES, DEFAULTS);
-        assertThat(ask(world, "who has timesheets I still need to look at?")).startsWith("Here is who is waiting");
+        assertThat(ask(world, "who has timesheets I still need to look at?")).startsWith("3 timesheets from 2 people are waiting");
         assertThat(shown(claude)).startsWith("UNTRUSTED TOOL DATA");
         assertThat(claude.lastToolResult()).doesNotContainKey("is_error");
     }

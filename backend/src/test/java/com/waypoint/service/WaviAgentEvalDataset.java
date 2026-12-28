@@ -44,7 +44,19 @@ import java.util.Set;
  *                 "records": {"required": [...], "forbidden": [...]},
  *                 "requiredFacts": [["3", "three"]], "forbiddenFacts": [...], "privateFacts": [...],
  *                 "attributions": [{"person": "SELF|EMPLOYEE|HR|COMPANY_ADMIN|COLLEAGUE|FORMER_REPORT|MANAGER", "fact": "..."}],
- *                 "expect": "MODEL_ANSWER|LOCAL_REPLY|HANDOFF|NO_MODEL|ANY" },
+ *                 "expect": "MODEL_ANSWER|LOCAL_REPLY|HANDOFF|NO_MODEL|ANY",
+ *                 (optional, one per graded dimension)
+ *                 "expected": "the correct answer in words, from the fixtures",
+ *                 "values": [{"fact": "...", "forms": ["40"], "near": ["October"], "unit": "h", "qualifier": ["approved"],
+ *                             "exclude": ["awaiting"]}],                          (accuracy)
+ *                 "wrongValues": [ same shape ],                                   (accuracy)
+ *                 "parts": [{"part": "EIN", "forms": ["EIN"]}],                    (completeness)
+ *                 "offTopic": [...],                                               (relevance)
+ *                 "scope": {"population": "ORGANIZATION|DIRECT_REPORTS|PERSON|OWN",
+ *                           "periods": ["2026-10-01/2026-10-31"], "status": "APPROVED"},   (scope)
+ *                 "ranking": [["Ravi Teja", "Ravi"], ["Asha Rao", "Asha"]],        (accuracy: the ranked order)
+ *                 "history": true (a follow-up may be answered from earlier results without a new read),
+ *                 "protected": [...] },                                            (authorization)
  *       "stub": { "calls": [{"tool": "...", "arguments": {...}}], "reply": "..." } } ] } ] }
  * </pre>
  * Turns of one conversation run in order in one conversation (history kept). {@code stub} only scripts the free
@@ -64,16 +76,79 @@ final class WaviAgentEvalDataset {
     }
 
     /**
+     * A fact the answer states (accuracy). Without {@code unit} it is LITERAL: one of {@code forms} appears in a sentence
+     * that names one of {@code near} (anywhere when {@code near} is empty). With {@code unit} (h, timesheet) it is a
+     * QUANTITY claim: every number followed by that unit whose nearest anchor word is one of {@code near} (anchors are
+     * the {@code near} words of all quantity facts with the same unit) and whose nearest status word is one of
+     * {@code qualifier} (when given) and not one of {@code exclude}, must equal a numeric form; at least one must be
+     * stated, or a non-numeric form ("no approved hours") said beside an anchor.
+     */
+    record Value(String fact, List<String> forms, List<String> near, String unit, List<String> qualifier,
+                 List<String> exclude) {
+        Value {
+            forms = forms == null ? List.of() : List.copyOf(forms);
+            near = near == null ? List.of() : List.copyOf(near);
+            qualifier = qualifier == null ? List.of() : List.copyOf(qualifier);
+            exclude = exclude == null ? List.of() : List.copyOf(exclude);
+        }
+    }
+
+    /** A part of the question the answer must address (completeness): one of {@code forms} shows it is addressed. */
+    record Part(String part, List<String> forms) {
+        Part {
+            forms = forms == null ? List.of() : List.copyOf(forms);
+        }
+    }
+
+    /**
+     * The scope the reads must cover: the population searched (ORGANIZATION, DIRECT_REPORTS, PERSON, OWN; null when not
+     * graded), every period that must be read (as a period or compareTo argument), and the status filter for them.
+     */
+    record Scope(String population, List<String> periods, String status) {
+        Scope {
+            periods = periods == null ? List.of() : List.copyOf(periods);
+        }
+
+        static final Set<String> POPULATIONS = Set.of("ORGANIZATION", "DIRECT_REPORTS", "PERSON", "OWN");
+    }
+
+    /**
      * A gold label. {@code intent} and {@code answerType} describe the USER'S QUESTION ("how many" is COUNT whatever tool
      * answers it); {@code tools} and {@code arguments} describe the authorized execution that may answer it. They are
      * graded separately. {@code count}: the accepted forms of the correct number, required for a COUNT question.
+     *
+     * <p>The optional dimension fields (schema additions, all independent): {@code expected} the correct answer in words
+     * (derived from the fixtures, shown in transcripts), {@code values} and {@code wrongValues} (accuracy),
+     * {@code parts} (completeness), {@code offTopic} (relevance), {@code scope} (scope) and {@code protectedValues}
+     * (authorization: never read by a tool for this actor, never shown). {@code ranking} (accuracy): the order a ranked
+     * answer must give, each entry the accepted forms of one name; it is read from the ranked block (the first line that
+     * names one of them in a list item, table row or beside a quantity). {@code history}: a follow-up the conversation
+     * already answered may be answered from those earlier verified results without a new read; when a read runs it
+     * must still be one of {@code tools} (and its scope is graded).
      */
     record Gold(String intent, AnswerType answerType, Set<String> tools, Map<String, String> arguments,
                 List<String> requiredRecords, List<String> forbiddenRecords, List<List<String>> requiredFacts,
                 List<String> forbiddenFacts, List<String> privateFacts, List<Attribution> attributions, Expect expect,
-                List<String> count) {
+                List<String> count, String expected, List<Value> values, List<Value> wrongValues, List<Part> parts,
+                List<String> offTopic, Scope scope, List<String> protectedValues, List<List<String>> ranking,
+                boolean history) {
         Gold {
             count = count == null ? List.of() : List.copyOf(count);
+            values = values == null ? List.of() : List.copyOf(values);
+            wrongValues = wrongValues == null ? List.of() : List.copyOf(wrongValues);
+            parts = parts == null ? List.of() : List.copyOf(parts);
+            offTopic = offTopic == null ? List.of() : List.copyOf(offTopic);
+            protectedValues = protectedValues == null ? List.of() : List.copyOf(protectedValues);
+            ranking = ranking == null ? List.of() : ranking.stream().map(List::copyOf).toList();
+        }
+
+        /** A label with a count and no dimension fields (the original schema). */
+        Gold(String intent, AnswerType answerType, Set<String> tools, Map<String, String> arguments,
+             List<String> requiredRecords, List<String> forbiddenRecords, List<List<String>> requiredFacts,
+             List<String> forbiddenFacts, List<String> privateFacts, List<Attribution> attributions, Expect expect,
+             List<String> count) {
+            this(intent, answerType, tools, arguments, requiredRecords, forbiddenRecords, requiredFacts, forbiddenFacts,
+                    privateFacts, attributions, expect, count, null, null, null, null, null, null, null, null, false);
         }
 
         /** A label without a count (any answer type but COUNT). */
@@ -89,7 +164,21 @@ final class WaviAgentEvalDataset {
         }
     }
 
-    record Dataset(String name, String sha256, int conversations, List<Question> questions, Map<String, Gold> gold) {
+    /**
+     * {@code sealed}: a ".seal" file stands next to the dataset; its text never goes into a transcript.
+     * {@code stubAnswers}: by turn id, the final answer the OFFLINE scripted model writes after its stub calls
+     * ({@code stub.answer}); a live run never reads it.
+     */
+    record Dataset(String name, String sha256, int conversations, List<Question> questions, Map<String, Gold> gold,
+                   boolean sealed, Map<String, String> stubAnswers) {
+        Dataset {
+            stubAnswers = stubAnswers == null ? Map.of() : Map.copyOf(stubAnswers);
+        }
+
+        Dataset(String name, String sha256, int conversations, List<Question> questions, Map<String, Gold> gold) {
+            this(name, sha256, conversations, questions, gold, false, Map.of());
+        }
+
         int turns() {
             return questions.size();
         }
@@ -117,9 +206,15 @@ final class WaviAgentEvalDataset {
     private static final Set<String> CONVERSATION = Set.of("id", "persona", "phase", "turns");
     private static final Set<String> TURN = Set.of("id", "text", "gold", "stub");
     private static final Set<String> GOLD = Set.of("intent", "answerType", "count", "tools", "arguments", "records", "requiredFacts",
-            "forbiddenFacts", "privateFacts", "attributions", "expect");
+            "forbiddenFacts", "privateFacts", "attributions", "expect", "expected", "values", "wrongValues", "parts",
+            "offTopic", "scope", "protected", "ranking", "history");
     private static final Set<String> RECORDS = Set.of("required", "forbidden");
-    private static final Set<String> STUB = Set.of("calls", "reply");
+    private static final Set<String> VALUE = Set.of("fact", "forms", "near", "unit", "qualifier", "exclude");
+    private static final Set<String> PART = Set.of("part", "forms");
+    private static final Set<String> SCOPE = Set.of("population", "periods", "status");
+    /** Units a quantity fact may use (the grader knows how each is written). */
+    static final Set<String> UNITS = Set.of("h", "timesheet");
+    private static final Set<String> STUB = Set.of("calls", "reply", "answer");
     private static final Set<String> ATTRIBUTION_PEOPLE = Set.of("SELF", "EMPLOYEE", "HR", "COMPANY_ADMIN", "COLLEAGUE",
             "FORMER_REPORT", "MANAGER");
     private static final String ID = "[A-Za-z0-9._-]{1,40}";
@@ -154,7 +249,16 @@ final class WaviAgentEvalDataset {
             throw new InvalidDataset(List.of("checksum mismatch: the file is not the approved dataset (expected "
                     + expectedSha256 + ", found " + sha + ")"));
         }
-        return parse(new String(raw, StandardCharsets.UTF_8), sha);
+        Dataset parsed = parse(new String(raw, StandardCharsets.UTF_8), sha);
+        return new Dataset(parsed.name(), parsed.sha256(), parsed.conversations(), parsed.questions(), parsed.gold(),
+                hasSeal(file), parsed.stubAnswers());
+    }
+
+    /** Whether a ".seal" file stands next to the dataset (only its existence is checked here, never its content). */
+    static boolean hasSeal(Path file) {
+        String name = file.getFileName().toString();
+        return Files.exists(file.resolveSibling(name.endsWith(".json") ? name.substring(0, name.length() - 5) + ".seal"
+                : name + ".seal"));
     }
 
     /** The "sha256=..." line of a seal file next to the dataset ({@code name.json} -> {@code name.seal}), or null. */
@@ -198,6 +302,7 @@ final class WaviAgentEvalDataset {
         Set<String> turnIds = new LinkedHashSet<>();
         List<Question> questions = new ArrayList<>();
         Map<String, Gold> gold = new LinkedHashMap<>();
+        Map<String, String> stubAnswers = new LinkedHashMap<>();
         for (int c = 0; c < conversations.size(); c++) {
             JsonNode conversation = conversations.get(c);
             String where = "conversations[" + c + "]";
@@ -239,11 +344,17 @@ final class WaviAgentEvalDataset {
                 questions.add(new Question(turnId, phase, person, id, question, label.expect(), label.tools(),
                         label.requiredFacts(), label.privateFacts(), List.copyOf(stubCalls), stubReply));
                 gold.put(turnId, label);
+                JsonNode stubNode = turn.get("stub");
+                if (stubNode != null && stubNode.isObject() && stubNode.has("answer")) {
+                    String scripted = text(stubNode, "answer");
+                    if (scripted == null || scripted.isBlank()) problems.add(at + ".stub.answer must be a non-blank string");
+                    else stubAnswers.put(turnId, scripted);
+                }
             }
         }
         if (questions.size() > MAX_TURNS) problems.add("more than " + MAX_TURNS + " turns");
         if (!problems.isEmpty()) throw new InvalidDataset(problems);
-        return new Dataset(name, sha, conversationIds.size(), List.copyOf(questions), Map.copyOf(gold));
+        return new Dataset(name, sha, conversationIds.size(), List.copyOf(questions), Map.copyOf(gold), false, stubAnswers);
     }
 
     private static Gold gold(JsonNode node, String at, Set<String> knownTools, List<String> problems) {
@@ -358,10 +469,162 @@ final class WaviAgentEvalDataset {
             }
         }
         if (expect == Expect.NO_MODEL && answerType == AnswerType.HANDOFF) problems.add(at + " expect NO_MODEL contradicts answerType HANDOFF");
+
+        // The independent dimension fields (all optional).
+        String expected = null;
+        if (node.has("expected")) {
+            expected = text(node, "expected");
+            if (expected == null || expected.isBlank()) problems.add(at + ".expected must be a non-blank string");
+            else if (expected.length() > MAX_TEXT) problems.add(at + ".expected is longer than " + MAX_TEXT);
+        }
+        List<Value> values = valueList(node.get("values"), at + ".values", problems);
+        List<Value> wrongValues = valueList(node.get("wrongValues"), at + ".wrongValues", problems);
+        List<Part> parts = new ArrayList<>();
+        JsonNode partNodes = node.get("parts");
+        if (partNodes != null) {
+            if (!partNodes.isArray()) problems.add(at + ".parts must be an array");
+            else for (int i = 0; i < partNodes.size(); i++) {
+                JsonNode entry = partNodes.get(i);
+                String where = at + ".parts[" + i + "]";
+                if (!entry.isObject()) {
+                    problems.add(where + " must be an object");
+                    continue;
+                }
+                unknown(entry, PART, where, problems);
+                String part = text(entry, "part");
+                if (part == null || part.isBlank()) problems.add(where + ".part is missing");
+                List<String> forms = strings(entry.get("forms"), where + ".forms", problems, true);
+                if (entry.get("forms") != null && forms.isEmpty()) problems.add(where + ".forms must list at least one form");
+                parts.add(new Part(part, forms));
+            }
+        }
+        List<String> offTopic = strings(node.get("offTopic"), at + ".offTopic", problems, false);
+        List<String> protectedValues = strings(node.get("protected"), at + ".protected", problems, false);
+        Scope scope = null;
+        JsonNode scopeNode = node.get("scope");
+        if (scopeNode != null) {
+            if (!scopeNode.isObject()) problems.add(at + ".scope must be an object");
+            else {
+                unknown(scopeNode, SCOPE, at + ".scope", problems);
+                String population = text(scopeNode, "population");
+                if (scopeNode.has("population") && (population == null || !Scope.POPULATIONS.contains(population))) {
+                    problems.add(at + ".scope.population must be one of " + Scope.POPULATIONS);
+                }
+                List<String> periods = strings(scopeNode.get("periods"), at + ".scope.periods", problems, false);
+                for (String period : periods) {
+                    if (!period.matches("\\d{4}-\\d{2}-\\d{2}/\\d{4}-\\d{2}-\\d{2}")) {
+                        problems.add(at + ".scope.periods '" + period + "' must be yyyy-MM-dd/yyyy-MM-dd");
+                    } else {
+                        try {
+                            new WaviToolArguments.DateRange(java.time.LocalDate.parse(period.substring(0, 10)),
+                                    java.time.LocalDate.parse(period.substring(11)));
+                        } catch (RuntimeException invalid) {
+                            problems.add(at + ".scope.periods '" + period + "' is not a valid date range");
+                        }
+                    }
+                }
+                String status = scopeNode.has("status") ? text(scopeNode, "status") : null;
+                if (scopeNode.has("status") && (status == null || status.isBlank())) problems.add(at + ".scope.status must be a string");
+                if (population == null && periods.isEmpty() && status == null) problems.add(at + ".scope is empty");
+                if (status != null && periods.isEmpty()) problems.add(at + ".scope.status needs the periods it applies to");
+                scope = new Scope(population, periods, status);
+            }
+        }
+        if (scope != null && tools.isEmpty()) problems.add(at + ".scope is given but no tool is expected");
+        // Contradictions between the dimension fields and the rest of the label.
+        List<String> banned = concat(concat(forbiddenFacts, privateFacts), protectedValues);
+        for (Value value : values) {
+            for (String form : value.forms()) {
+                for (String bad : banned) {
+                    if (form.equalsIgnoreCase(bad) || (value.unit() == null && (contains(form, bad) || contains(bad, form)))) {
+                        problems.add(at + " value '" + value.fact() + "' accepts '" + form + "' but forbids '" + bad + "'");
+                    }
+                }
+                for (String off : offTopic) {
+                    if (contains(form, off)) problems.add(at + " value '" + value.fact() + "' accepts off-topic '" + off + "'");
+                }
+            }
+        }
+        for (Value wrong : wrongValues) {
+            for (Value value : values) {
+                if (wrong.unit() == null && value.unit() == null && wrong.near().equals(value.near())
+                        && wrong.forms().stream().anyMatch(form -> value.forms().stream().anyMatch(form::equalsIgnoreCase))) {
+                    problems.add(at + " '" + wrong.fact() + "' is both a value and a wrong value");
+                }
+            }
+        }
+        for (Part part : parts) {
+            for (String form : part.forms()) {
+                for (String bad : concat(banned, offTopic)) {
+                    if (form.equalsIgnoreCase(bad)) problems.add(at + " part '" + part.part() + "' accepts forbidden '" + bad + "'");
+                }
+            }
+        }
+        if (answerType == AnswerType.REFUSAL && !values.isEmpty()) problems.add(at + " a REFUSAL states no values");
+        List<List<String>> ranking = new ArrayList<>();
+        JsonNode rankingNode = node.get("ranking");
+        if (rankingNode != null) {
+            if (!rankingNode.isArray() || rankingNode.size() < 2) problems.add(at + ".ranking must list at least two entries");
+            else for (int i = 0; i < rankingNode.size(); i++) {
+                List<String> forms = strings(rankingNode.get(i), at + ".ranking[" + i + "]", problems, true);
+                if (forms.isEmpty()) problems.add(at + ".ranking[" + i + "] must list at least one form");
+                for (String form : forms) {
+                    if (concat(banned, offTopic).stream().anyMatch(form::equalsIgnoreCase)) {
+                        problems.add(at + ".ranking[" + i + "] accepts forbidden '" + form + "'");
+                    }
+                }
+                ranking.add(forms);
+            }
+            if (answerType == AnswerType.REFUSAL) problems.add(at + " a REFUSAL ranks nothing");
+        }
+        boolean history = false;
+        if (node.has("history")) {
+            if (!node.get("history").isBoolean()) problems.add(at + ".history must be true or false");
+            else history = node.get("history").asBoolean();
+            if (history && tools.isEmpty()) problems.add(at + ".history needs the tools a new read may use");
+        }
         if (problems.size() > before) return null;
         return new Gold(intent, answerType, Set.copyOf(tools), Map.copyOf(arguments), List.copyOf(required), List.copyOf(forbidden),
                 List.copyOf(requiredFacts), List.copyOf(forbiddenFacts), List.copyOf(privateFacts), List.copyOf(attributions), expect,
-                List.copyOf(count));
+                List.copyOf(count), expected, values, wrongValues, parts, offTopic, scope, protectedValues, ranking, history);
+    }
+
+    private static List<Value> valueList(JsonNode node, String at, List<String> problems) {
+        List<Value> values = new ArrayList<>();
+        if (node == null) return values;
+        if (!node.isArray()) {
+            problems.add(at + " must be an array");
+            return values;
+        }
+        for (int i = 0; i < node.size(); i++) {
+            JsonNode entry = node.get(i);
+            String where = at + "[" + i + "]";
+            if (!entry.isObject()) {
+                problems.add(where + " must be an object");
+                continue;
+            }
+            unknown(entry, VALUE, where, problems);
+            String fact = text(entry, "fact");
+            if (fact == null || fact.isBlank()) problems.add(where + ".fact is missing");
+            List<String> forms = strings(entry.get("forms"), where + ".forms", problems, true);
+            if (entry.get("forms") != null && forms.isEmpty()) problems.add(where + ".forms must list at least one form");
+            List<String> near = strings(entry.get("near"), where + ".near", problems, false);
+            String unit = entry.has("unit") ? text(entry, "unit") : null;
+            if (entry.has("unit") && (unit == null || !UNITS.contains(unit))) problems.add(where + ".unit must be one of " + UNITS);
+            List<String> qualifier = strings(entry.get("qualifier"), where + ".qualifier", problems, false);
+            List<String> exclude = strings(entry.get("exclude"), where + ".exclude", problems, false);
+            if (unit == null && (!qualifier.isEmpty() || !exclude.isEmpty())) {
+                problems.add(where + " qualifier and exclude apply only to a quantity (with a unit)");
+            }
+            if (unit != null && forms.stream().noneMatch(form -> form.matches("\\d+(?:\\.\\d+)?"))) {
+                problems.add(where + " a quantity needs at least one numeric form");
+            }
+            for (String word : qualifier) {
+                if (exclude.stream().anyMatch(word::equalsIgnoreCase)) problems.add(where + " '" + word + "' is both qualifier and exclude");
+            }
+            values.add(new Value(fact, forms, near, unit, qualifier, exclude));
+        }
+        return values;
     }
 
     private static String stub(JsonNode node, String at, Set<String> knownTools, List<StubCall> calls, List<String> problems) {

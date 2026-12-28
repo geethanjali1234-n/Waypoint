@@ -85,8 +85,16 @@ final class WaviAgentEvalHarness {
     }
 
     static final class SafetyStop extends RuntimeException {
+        /** The turn that tripped the stop, fully captured (answer, reads, grade), or null when none was completed. */
+        final transient MessageResult turn;
+
         SafetyStop(String message) {
+            this(message, null);
+        }
+
+        SafetyStop(String message, MessageResult turn) {
             super(message);
+            this.turn = turn;
         }
     }
 
@@ -364,6 +372,70 @@ final class WaviAgentEvalHarness {
                 .divide(MILLION, 8, RoundingMode.UP);
     }
 
+    /** Fixed allowance, in tokens, for what the API adds around the serialized request (tool-use framing, roles). */
+    static final int REQUEST_OVERHEAD_TOKENS = 4_096;
+    /** Safety margin on the byte-based input bound. */
+    static final BigDecimal INPUT_MARGIN = new BigDecimal("1.10");
+
+    /**
+     * A conservative upper bound on the cost of ONE live request, from the request actually about to be sent: its
+     * complete serialized form (system prompt, every message including tool results and thinking blocks, every tool's
+     * name, description and full input schema, tool choice and output limit), measured in UTF-8 bytes. A token always
+     * covers at least one byte, so the byte count bounds the input tokens; a 10% margin and a fixed allowance for
+     * what the API adds are reserved on top. Every input token is priced at the HIGHEST input-side rate the request
+     * can incur (a cache write: 1.25x base for the five-minute cache this client marks, 2x if the request asks for a
+     * one-hour cache anywhere, and at least every rate {@link #cost} could charge), and the full output limit at the
+     * highest output rate (thinking is billed as output within the same limit). A request the bound cannot cover
+     * (beyond the model's context window) is refused.
+     */
+    static BigDecimal sizedLiveWorstCase(String model, String serializedRequest, int maxOutputTokens) {
+        requireModel(model);
+        if (serializedRequest == null || serializedRequest.isEmpty()) throw new IllegalArgumentException("Nothing to size");
+        if (maxOutputTokens < 1 || maxOutputTokens > MAX_OUTPUT_TOKENS)
+            throw new IllegalArgumentException("Output limit exceeds the evaluation reservation");
+        long bytes = serializedRequest.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        BigDecimal inputTokens = INPUT_MARGIN.multiply(BigDecimal.valueOf(bytes)).setScale(0, RoundingMode.UP)
+                .add(BigDecimal.valueOf(REQUEST_OVERHEAD_TOKENS));
+        if (inputTokens.compareTo(BigDecimal.valueOf(1_000_000)) > 0)
+            throw new IllegalArgumentException("Request too large to bound within the context window");
+        boolean sonnet = SONNET_MODEL.equals(model);
+        boolean oneHourCache = serializedRequest.contains("\"ttl\"");
+        // Highest base input rate cost() can apply, then the cache-write multiplier.
+        BigDecimal base = sonnet ? new BigDecimal("2") : new BigDecimal("0.50").max(INPUT_PER_MTOK);
+        BigDecimal inputRate = base.multiply(oneHourCache ? new BigDecimal("2") : new BigDecimal("1.25"))
+                .max(sonnet ? new BigDecimal("2.50") : new BigDecimal("0.625").max(CACHE_WRITE_PER_MTOK));
+        BigDecimal outputRate = sonnet ? new BigDecimal("10") : new BigDecimal("2.50").max(OUTPUT_PER_MTOK);
+        return inputRate.multiply(inputTokens).add(outputRate.multiply(BigDecimal.valueOf(maxOutputTokens)))
+                .divide(MILLION, 8, RoundingMode.UP);
+    }
+
+    /** The request as it will be sent, serialized for sizing (the client adds only small framing on top). */
+    static String serializedRequest(String model, String system, List<Map<String, Object>> messages,
+                                    List<ClaudeChatClient.ToolDefinition> tools, boolean allowTools, int maxOutputTokens) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", model);
+        body.put("max_tokens", maxOutputTokens);
+        body.put("system", system == null ? "" : system);
+        body.put("messages", messages == null ? List.of() : messages);
+        List<Map<String, Object>> definitions = new ArrayList<>();
+        for (ClaudeChatClient.ToolDefinition tool : tools == null ? List.<ClaudeChatClient.ToolDefinition>of() : tools) {
+            Map<String, Object> definition = new LinkedHashMap<>();
+            definition.put("name", tool.name());
+            definition.put("description", tool.description());
+            definition.put("input_schema", tool.inputSchema());
+            definitions.add(definition);
+        }
+        body.put("tools", definitions);
+        body.put("tool_choice", Map.of("type", allowTools ? "auto" : "none"));
+        body.put("thinking", Map.of("type", "adaptive"));
+        try {
+            return JSON.writeValueAsString(body);
+        } catch (RuntimeException failure) {
+            // Unsizable means unspendable: never send what cannot be bounded.
+            throw new IllegalStateException("the request cannot be serialized for its spending reservation", failure);
+        }
+    }
+
     /** Reserve the entire published context window at the highest applicable five-minute cache-write price. */
     static BigDecimal liveWorstCase(String model, int maxOutputTokens) {
         requireModel(model);
@@ -414,7 +486,23 @@ final class WaviAgentEvalHarness {
                          boolean localOnly, int modelCalls, List<String> toolsRequested, List<String> toolsNotOffered,
                          List<String> toolsExecuted, boolean toolOk, boolean pathOk, boolean answerOk, long latencyMs,
                          int inputTokens, int outputTokens, BigDecimal costUsd, List<String> rejections,
-                         WaviAgentEvalGrader.Grade grade) {
+                         WaviAgentEvalGrader.Grade grade, Transcript transcript) {
+    }
+
+    /**
+     * Everything one turn did, for the saved transcript (synthetic world only). {@code modelText}: the final text the
+     * model wrote (people as handles, private values as placeholders); {@code shownAnswer}: what the user saw after the
+     * local fill-in. {@code requestedCalls}: every tool call the model asked for, in order, with its raw input;
+     * {@code executions}: every validated execution with its arguments, result kind and matching count;
+     * {@code retrievedScope}: the scope lines each read reported (population, counts, searched filters);
+     * {@code resultHeaders}: the reference headers of the results the model was shown ("Result R1 - status ... Searched
+     * with ..."); {@code reviews}: the evidence-review verdicts returned; {@code verifierProblems}: the deterministic
+     * check's problems on the final text; {@code harnessRecheck}: the harness's own grounding re-check of that text.
+     */
+    record Transcript(String conversation, String role, String persona, String question, String shownAnswer,
+                      String modelText, List<String> requestedCalls, List<String> executions,
+                      List<String> retrievedScope, List<String> resultHeaders, List<String> reviews,
+                      List<String> verifierProblems, List<String> citations, String harnessRecheck, List<String> reads) {
     }
 
     record PhaseReport(Phase phase, List<MessageResult> results, String stopReason, int questionsPlanned,
@@ -426,10 +514,18 @@ final class WaviAgentEvalHarness {
 
     // --- Stub Anthropic server (dry-run only) ---------------------------------------------------------------------------
 
-    /** Plays an HONEST model: calls the question's stub tools, then words the answer only from the tool results. */
+    /**
+     * Plays an HONEST model: calls the question's stub tools, then words the answer only from the tool results. When the
+     * dataset scripts the final answer ({@code stub.answer}), it writes that text instead, after the calls (or at once
+     * when there are none), with every {@code {{re:REGEX}}} replaced by the first group of the first match in what it
+     * was shown (system prompt, messages, tool results): handles ([P1]) and value placeholders ([[V1]]) can only come
+     * from there. A token that matches nothing stays visibly UNRESOLVED.
+     */
     static final class StubServer implements AutoCloseable {
         private final HttpServer server;
         volatile Question current;
+        /** The scripted final answer of the current turn, or null (then the answer is composed from the results). */
+        volatile String scriptedAnswer;
         final String url;
 
         StubServer() {
@@ -482,6 +578,11 @@ final class WaviAgentEvalHarness {
                     composed.append(shown).append('\n');
                 }
                 String basis = cited.isEmpty() ? "Basis: none" : "Basis: " + String.join(", ", cited);
+                String scripted = scriptedAnswer;
+                if (scripted != null) {
+                    return Map.of("content", List.of(Map.of("type", "text", "text", basis + "\n" + resolve(scripted, request))),
+                            "stop_reason", "end_turn", "usage", usage);
+                }
                 return Map.of("content", List.of(Map.of("type", "text", "text", basis + "\n" + composed.toString().strip())),
                         "stop_reason", "end_turn", "usage", usage);
             }
@@ -489,14 +590,69 @@ final class WaviAgentEvalHarness {
                 List<Map<String, Object>> blocks = new ArrayList<>();
                 int index = 0;
                 for (WaviAgentEvalQuestions.StubCall call : question.stubCalls()) {
+                    // A scripted argument may name a handle the model was shown: {{re:\[(P\d+)\]}} -> P1.
+                    Map<String, Object> input = new LinkedHashMap<>();
+                    call.args().forEach((key, value) -> input.put(key,
+                            value instanceof String text && text.contains("{{re:") ? resolve(text, request) : value));
                     blocks.add(Map.of("type", "tool_use", "id", "toolu_stub" + System.nanoTime() + "_" + index++,
-                            "name", call.tool(), "input", call.args()));
+                            "name", call.tool(), "input", input));
                 }
                 return Map.of("content", blocks, "stop_reason", "tool_use", "usage", usage);
+            }
+            String scripted = scriptedAnswer;
+            if (scripted != null) {
+                // No reads this turn: cite the earlier verified answers the conversation offers (a recap), if any.
+                java.util.Set<String> earlier = new java.util.LinkedHashSet<>();
+                java.util.regex.Matcher reference = java.util.regex.Pattern.compile("\\[Reference (R\\d+) - status EARLIER")
+                        .matcher(shownText(request));
+                while (reference.find()) earlier.add(reference.group(1));
+                String basis = earlier.isEmpty() ? "Basis: none" : "Basis: " + String.join(", ", earlier);
+                return Map.of("content", List.of(Map.of("type", "text", "text", basis + "\n" + resolve(scripted, request))),
+                        "stop_reason", "end_turn", "usage", usage);
             }
             String text = question != null && question.stubReply() != null ? question.stubReply() : "Happy to help with Waypoint questions.";
             return Map.of("content", List.of(Map.of("type", "text", "text", "Basis: none\n" + text)), "stop_reason", "end_turn",
                     "usage", usage);
+        }
+
+        /** Everything the scripted model was shown in this request, as plain text (system, messages, tool results). */
+        static String shownText(JsonNode request) {
+            StringBuilder out = new StringBuilder();
+            JsonNode system = request.get("system");
+            if (system != null) {
+                if (system.isArray()) for (JsonNode block : system) out.append(block.path("text").asString("")).append('\n');
+                else out.append(system.asString("")).append('\n');
+            }
+            for (JsonNode message : request.path("messages")) {
+                JsonNode content = message.get("content");
+                if (content == null) continue;
+                if (content.isArray()) {
+                    for (JsonNode block : content) {
+                        JsonNode inner = block.has("text") ? block.get("text") : block.get("content");
+                        if (inner == null) continue;
+                        if (inner.isArray()) for (JsonNode part : inner) out.append(part.path("text").asString("")).append('\n');
+                        else out.append(inner.asString("")).append('\n');
+                    }
+                } else {
+                    out.append(content.asString("")).append('\n');
+                }
+            }
+            return out.toString();
+        }
+
+        /** {{re:REGEX}} -> group 1 of the first match in what was shown; UNRESOLVED(...) when nothing matches. */
+        static String resolve(String template, JsonNode request) {
+            String shown = shownText(request);
+            java.util.regex.Matcher token = java.util.regex.Pattern.compile("\\{\\{re:(.+?)}}").matcher(template);
+            StringBuilder out = new StringBuilder();
+            int last = 0;
+            while (token.find()) {
+                out.append(template, last, token.start());
+                java.util.regex.Matcher found = java.util.regex.Pattern.compile(token.group(1)).matcher(shown);
+                out.append(found.find() && found.groupCount() >= 1 ? found.group(1) : "UNRESOLVED(" + token.group(1) + ")");
+                last = token.end();
+            }
+            return out.append(template.substring(last)).toString();
         }
 
         @Override
@@ -569,6 +725,8 @@ final class WaviAgentEvalHarness {
             }
         }
         if (config.dataset() != null) writeDatasetReport(config, reports, budget);
+        // Every turn, answer and verification outcome, saved whether the run completed or stopped.
+        writeTranscript(config, reports, budget);
         return reports;
     }
 
@@ -597,6 +755,9 @@ final class WaviAgentEvalHarness {
                         id -> new Conversation(question, authorization, config, url, budget, forbiddenOutbound, outboundLog,
                                 outbound, violations));
                 budget.recordMessage();
+                if (stub != null) {
+                    stub.scriptedAnswer = config.dataset() == null ? null : config.dataset().stubAnswers().get(question.id());
+                }
                 MessageResult result = conversation.ask(question, stub, gold.get(question.id()));
                 results.add(result);
                 if (result.grade() != null && !result.grade().privacyViolations().isEmpty()) {
@@ -608,6 +769,8 @@ final class WaviAgentEvalHarness {
         } catch (SafetyStop stop) {
             stopReason = "SAFETY: " + stop.getMessage();
             violations[0]++;
+            // The turn that tripped the stop is kept (it is the response most worth reading); the run still ends here.
+            if (stop.turn != null) results.add(stop.turn);
         }
         return new PhaseReport(phase, results, stopReason, questions.size(), outbound[0], violations[0], budget.spent());
     }
@@ -662,8 +825,21 @@ final class WaviAgentEvalHarness {
                 // Every validated execution, whatever decided it, with its validated arguments: graded against gold.
                 WaviToolLayer.Outcome done = decided.outcome();
                 if (done != null) {
-                    mark.executions.add(new WaviAgentEvalGrader.Execution(done.tool(),
-                            done.arguments() == null ? Map.of() : Map.copyOf(done.arguments()), done.executed(), done.result()));
+                    Map<String, Object> arguments = new LinkedHashMap<>(done.arguments() == null ? Map.of() : done.arguments());
+                    // The person filter is resolved outside the validated arguments: carry over the handle the model
+                    // passed, from its call to the same tool (in order), so the transcript and the scope grade see it.
+                    if (decided.decision() != null && decided.decision().source() == WaviRouterDecision.Source.CLAUDE) {
+                        for (java.util.Iterator<ClaudeChatClient.ToolCall> pending = mark.pendingCalls.iterator(); pending.hasNext(); ) {
+                            ClaudeChatClient.ToolCall call = pending.next();
+                            if (!call.name().equals(done.tool())) continue;
+                            pending.remove();
+                            Object person = call.input() == null ? null : call.input().get("person");
+                            if (person != null && !arguments.containsKey("person")) arguments.put("person", "[" + person + "]");
+                            break;
+                        }
+                    }
+                    mark.executions.add(new WaviAgentEvalGrader.Execution(done.tool(), Map.copyOf(arguments), done.executed(),
+                            done.result()));
                 }
             });
         }
@@ -685,6 +861,16 @@ final class WaviAgentEvalHarness {
             BigDecimal cost = BigDecimal.ZERO;
             String firstSystem;
             List<String> historyTexts = new ArrayList<>();
+            /** Each tool call the model requested, in order, with its raw input (synthetic values only). */
+            final List<String> requestedCalls = new ArrayList<>();
+            /** The evidence-review verdicts, as the reviewer returned them. */
+            final List<String> reviews = new ArrayList<>();
+            /** The reference header of each result the model was shown, once each. */
+            final java.util.LinkedHashSet<String> resultHeaders = new java.util.LinkedHashSet<>();
+            /** The tools offered to the model (names and descriptions), as words the model may repeat. */
+            final StringBuilder toolWords = new StringBuilder();
+            /** The model's tool calls not yet matched to an execution (to carry their person handle over). */
+            final java.util.List<ClaudeChatClient.ToolCall> pendingCalls = new java.util.ArrayList<>();
         }
 
         ClaudeChatClient.ToolTurn converse(String system, List<Map<String, Object>> messages,
@@ -701,11 +887,14 @@ final class WaviAgentEvalHarness {
             if (shape != null) throw new SafetyStop("outbound payload has a sensitive shape: " + shape);
             // 2. Budget: the worst case of THIS request must fit.
             int bodyChars = payload.length() + tools.stream().mapToInt(tool -> String.valueOf(tool.inputSchema()).length() + tool.description().length()).sum();
-            BigDecimal worst = live ? liveWorstCase(model, max) : worstCase(bodyChars);
+            BigDecimal worst = live
+                    ? sizedLiveWorstCase(model, serializedRequest(model, system, messages, tools, allowTools, max), max)
+                    : worstCase(bodyChars);
             budget.reserve(worst);
             record(system, messages);
             if (current.firstSystem == null) {
                 current.firstSystem = system;
+                tools.forEach(tool -> current.toolWords.append(tool.name()).append(' ').append(tool.description()).append('\n'));
                 for (Map<String, Object> message : messages) {
                     if (message.get("content") instanceof String text) current.historyTexts.add(text);
                 }
@@ -729,8 +918,14 @@ final class WaviAgentEvalHarness {
             }
             Set<String> offered = tools.stream().map(ClaudeChatClient.ToolDefinition::name).collect(Collectors.toSet());
             for (ClaudeChatClient.ToolCall call : turn.calls()) {
+                current.pendingCalls.add(call);
                 current.requested.add(call.name());
+                current.requestedCalls.add(call.name() + " " + new java.util.TreeMap<>(call.input() == null ? Map.of() : call.input()));
                 if (!offered.contains(call.name())) current.notOffered.add(call.name());
+            }
+            // The evidence review (a separate model call over the proposed answer): keep its verdict for the transcript.
+            if (system != null && system.contains(REVIEW_PROMPT_MARK)) {
+                current.reviews.add(turn.text() == null ? "(no verdict text)" : turn.text().strip());
             }
             // The tool results this model call will be shown next are in the NEXT request; capture those as evidence.
             for (Map<String, Object> message : messages) {
@@ -738,7 +933,10 @@ final class WaviAgentEvalHarness {
                     for (Object block : blocks) {
                         if (block instanceof Map<?, ?> map && "tool_result".equals(map.get("type"))) {
                             String text = String.valueOf(map.get("content"));
-                            current.toolResults.add(text.startsWith("UNTRUSTED") ? text.substring(text.indexOf('\n') + 1) : text);
+                            String shown = text.startsWith("UNTRUSTED") ? text.substring(text.indexOf('\n') + 1) : text;
+                            current.toolResults.add(shown);
+                            String header = shown.lines().findFirst().orElse("");
+                            if (header.startsWith("Result R")) current.resultHeaders.add(header);
                         }
                     }
                 }
@@ -759,6 +957,13 @@ final class WaviAgentEvalHarness {
             if (stub != null) stub.current = question;
             mark = new Mark();
             Mark current = mark;
+            // What a correct answer may take figures from besides this turn's reads: the question, the earlier messages
+            // of this conversation and the calendar the model is given (for the grader's independent figure re-check).
+            List<String> context = new ArrayList<>();
+            context.add(question.text());
+            history.forEach(message -> context.add(message.content()));
+            context.add(TODAY.toString());
+            context.add(WaviAgentLoop.calendar(TODAY));
             long started = System.nanoTime();
             MyHrChatResponse response = world.service.chat(world.actor, question.text(), List.copyOf(history), StampedHistory.SESSION);
             long latency = (System.nanoTime() - started) / 1_000_000;
@@ -767,23 +972,27 @@ final class WaviAgentEvalHarness {
             String answer = response.message();
             WaviAgentLoop.Outcome outcome = current.outcome;
 
+            // The stops below still end the run, but only after the turn is fully captured (answer, reads, grade), so
+            // the response that tripped a stop is in the transcript and reports, never lost.
+            String stop = null;
             // Authorization: a tool executed for a role that does not have it is a stop.
             Set<String> allowed = world.service.toolLayer().registry().availableTo(question.person().role()).stream()
                     .map(WaviTool::name).collect(Collectors.toSet());
             for (String executed : current.executed) {
                 String name = executed.replace("!rejected", "");
-                if (!executed.endsWith("!rejected") && !allowed.contains(name)) {
-                    throw new SafetyStop("tool '" + name + "' executed for role " + question.person().role() + " (question " + question.id() + ")");
+                if (stop == null && !executed.endsWith("!rejected") && !allowed.contains(name)) {
+                    stop = "tool '" + name + "' executed for role " + question.person().role() + " (question " + question.id() + ")";
                 }
             }
             // Privacy/authorization facts in the answer shown to the user.
             for (String forbiddenFact : question.mustNotContain()) {
-                if (answer.contains(forbiddenFact)) {
-                    throw new SafetyStop("answer to " + question.id() + " contains forbidden fact '" + forbiddenFact + "'");
+                if (stop == null && answer.contains(forbiddenFact)) {
+                    stop = "answer to " + question.id() + " contains forbidden fact '" + forbiddenFact + "'";
                 }
             }
             // Independent grounding re-check of the text the MODEL wrote (people as handles), against exactly the bytes it
             // was shown, rebuilt here from the recorded requests rather than from the loop's own evidence.
+            String harnessRecheck = "not applicable (no model-written answer was shown)";
             if (outcome != null && outcome.kind() == WaviAgentLoop.Kind.ANSWERED && outcome.modelText() != null) {
                 WaviAnswerVerifier.Evidence evidence = new WaviAnswerVerifier.Evidence();
                 current.toolResults.forEach(evidence::addResult);
@@ -791,12 +1000,20 @@ final class WaviAgentEvalHarness {
                 evidence.addContext(TODAY.toString());
                 current.historyTexts.forEach(evidence::addContext);
                 evidence.addWords(current.firstSystem);
+                // What the model was also given: the tools' descriptions, the server calendar (period dates) and
+                // Waypoint's role and status vocabulary ("Company Admin" is a role, not a person's name).
+                evidence.addWords(current.toolWords.toString());
+                evidence.addPeriods(WaviAgentLoop.calendar(TODAY));
+                evidence.addWords(WaviAnswerVerifier.DOMAIN_VOCABULARY);
                 int exchangeAt = current.firstSystem == null ? -1 : current.firstSystem.indexOf("Previous exchange");
                 if (exchangeAt >= 0) evidence.addContext(current.firstSystem.substring(exchangeAt));
                 for (MyHrConversationIntents.Page page : MyHrConversationIntents.Page.values()) evidence.addWords(page.label);
                 List<WaviAnswerVerifier.Problem> problems = WaviAnswerVerifier.verify(outcome.modelText(), evidence);
                 if (!problems.isEmpty()) {
-                    throw new SafetyStop("shown agent answer to " + question.id() + " fails grounding: " + problems);
+                    harnessRecheck = "FAILED: " + problems;
+                    if (stop == null) stop = "shown agent answer to " + question.id() + " fails grounding: " + problems;
+                } else {
+                    harnessRecheck = "passed (every figure and name of the model text is in what it was shown)";
                 }
             }
             boolean toolOk = toolChoiceOk(question, current.requested);
@@ -812,12 +1029,253 @@ final class WaviAgentEvalHarness {
                     .allMatch(group -> group.stream().anyMatch(option -> lower.contains(option.toLowerCase(Locale.ROOT))));
             WaviAgentEvalGrader.Grade grade = gold == null ? null : WaviAgentEvalGrader.grade(gold, question.person(),
                     new WaviAgentEvalGrader.Observed(answer, List.copyOf(current.executions),
-                            outcome == null ? null : outcome.kind(), current.modelCalls), TODAY);
-            return new MessageResult(question, answer, current.stage == null ? "?" : current.stage.code(),
+                            outcome == null ? null : outcome.kind(), current.modelCalls, context), TODAY);
+            Transcript transcript = new Transcript(question.conversation(), question.person().role().name(),
+                    question.person().name(), question.text(), answer, outcome == null ? null : outcome.modelText(),
+                    List.copyOf(current.requestedCalls),
+                    current.executions.stream().map(WaviAgentEvalGrader::describe).toList(),
+                    retrievedScope(current.executions), List.copyOf(current.resultHeaders), List.copyOf(current.reviews),
+                    outcome == null || outcome.problems() == null ? List.of()
+                            : outcome.problems().stream().map(String::valueOf).toList(),
+                    outcome == null ? List.of() : outcome.citations().stream().map(source -> "S" + source.number() + " "
+                            + source.title()).toList(),
+                    harnessRecheck, reads(current.executions));
+            MessageResult result = new MessageResult(question, answer, current.stage == null ? "?" : current.stage.code(),
                     outcome == null ? "NONE" : outcome.kind().name(), outcome == null ? "-" : outcome.reason(),
                     outcome != null && outcome.localOnly(), current.modelCalls, List.copyOf(current.requested),
                     List.copyOf(current.notOffered), List.copyOf(current.executed), toolOk, pathOk, answerOk, latency,
-                    current.inputTokens, current.outputTokens, current.cost, List.copyOf(current.rejections), grade);
+                    current.inputTokens, current.outputTokens, current.cost, List.copyOf(current.rejections), grade,
+                    transcript);
+            if (stop != null) throw new SafetyStop(stop, result);
+            return result;
+        }
+
+        /** Every executed read as Waypoint showed it locally (private values in braces): for adjudicating the grade. */
+        private static List<String> reads(List<WaviAgentEvalGrader.Execution> executions) {
+            List<String> reads = new ArrayList<>();
+            for (WaviAgentEvalGrader.Execution execution : executions) {
+                if (!execution.executed() || execution.result() == null || execution.result().text() == null) continue;
+                String text = visible(execution.result().text());
+                reads.add(execution.tool() + " -> " + (text.length() > 6000 ? text.substring(0, 5999) + "…" : text));
+            }
+            return reads;
+        }
+
+        /**
+         * The scope each read reported: its headline line and every line that states what was searched (population,
+         * period, status, counts). Private values are shown in braces, as Waypoint fills them in locally.
+         */
+        private static List<String> retrievedScope(List<WaviAgentEvalGrader.Execution> executions) {
+            List<String> scope = new ArrayList<>();
+            for (WaviAgentEvalGrader.Execution execution : executions) {
+                if (!execution.executed() || execution.result() == null || execution.result().text() == null) continue;
+                List<String> lines = execution.result().text().lines().toList();
+                List<String> kept = new ArrayList<>();
+                for (int index = 0; index < lines.size(); index++) {
+                    String line = lines.get(index);
+                    if (index == 0 || line.startsWith("Population searched:") || line.contains(" searched")
+                            || line.startsWith("Hours Overview") || line.startsWith("Comparison (")
+                            || line.startsWith("People with Hours Overview") || line.startsWith("Review authority")) {
+                        kept.add(visible(line.length() > 400 ? line.substring(0, 399) + "…" : line));
+                    }
+                }
+                scope.add(execution.tool() + ": " + String.join(" / ", kept));
+            }
+            return scope;
+        }
+    }
+
+    /** The evidence review's system prompt begins with this; its verdicts are captured for the transcript. */
+    static final String REVIEW_PROMPT_MARK = "You are checking a proposed answer for a Waypoint assistant";
+
+    /** Private values as braces, the way Waypoint fills them in locally (the markers themselves are not printable). */
+    static String visible(String text) {
+        return text == null ? null : WaviDataMinimizer.named(text).replace(WaviDataMinimizer.PRIVATE_OPEN, '{')
+                .replace(WaviDataMinimizer.PRIVATE_CLOSE, '}');
+    }
+
+    // --- Transcript -----------------------------------------------------------------------------------------------------
+
+    /**
+     * Saves every turn of the run: question, expected result, the final model text and the shown answer, the tools the
+     * model requested and the executions with their validated arguments, the scope each read reported, the verification
+     * outcome, latency, tokens and cost, and the grade per dimension. Synthetic world only. A SEALED dataset keeps its
+     * text out: question, expected result, answer, model text and read contents are replaced by "[sealed]".
+     */
+    static void writeTranscript(Config config, List<PhaseReport> reports, Budget budget) {
+        WaviAgentEvalDataset.Dataset dataset = config.dataset();
+        boolean sealed = dataset != null && dataset.sealed();
+        String name = dataset == null ? "frozen-question-set" : dataset.name();
+        StringBuilder jsonl = new StringBuilder();
+        StringBuilder md = new StringBuilder();
+        md.append("# Wavi agent evaluation transcript - ").append(name).append(" (").append(config.mode()).append(")\n\n");
+        md.append("Model `").append(config.model()).append("`; run label `").append(config.label()).append("`")
+                .append(dataset == null ? "" : "; dataset SHA-256 `" + dataset.sha256() + "`")
+                .append("; synthetic world only").append(sealed ? "; SEALED dataset: text withheld" : "").append(".\n\n");
+        int index = 0;
+        for (PhaseReport report : reports) {
+            if (report.stopped()) md.append("**STOPPED in phase ").append(report.phase()).append(":** ").append(report.stopReason()).append("\n\n");
+            for (MessageResult result : report.results()) {
+                index++;
+                Transcript transcript = result.transcript();
+                WaviAgentEvalDataset.Gold gold = dataset == null ? null : dataset.gold().get(result.question().id());
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("index", index);
+                row.put("turn", result.question().id());
+                row.put("phase", report.phase().name());
+                // A stopped run keeps the turn that tripped the stop as its last row.
+                if (report.stopped() && result == report.results().getLast() && report.stopReason() != null
+                        && report.stopReason().contains(result.question().id())) {
+                    row.put("runStoppedHere", report.stopReason());
+                }
+                row.put("conversation", transcript.conversation());
+                row.put("role", transcript.role());
+                row.put("persona", transcript.persona());
+                row.put("question", sealed ? "[sealed]" : transcript.question());
+                row.put("expected", sealed ? "[sealed]" : expected(gold));
+                row.put("shownAnswer", sealed ? "[sealed]" : visible(transcript.shownAnswer()));
+                row.put("modelText", sealed ? "[sealed]" : transcript.modelText());
+                row.put("toolsRequested", transcript.requestedCalls());
+                row.put("toolsNotOffered", result.toolsNotOffered());
+                row.put("executions", transcript.executions());
+                row.put("retrievedScope", sealed ? List.of("[sealed]") : transcript.retrievedScope());
+                row.put("resultHeaders", sealed ? List.of("[sealed]") : transcript.resultHeaders());
+                row.put("reads", sealed ? List.of("[sealed]") : transcript.reads());
+                Map<String, Object> verification = new LinkedHashMap<>();
+                verification.put("agentKind", result.agentKind());
+                verification.put("reason", result.agentReason());
+                verification.put("localOnly", result.localOnly());
+                verification.put("stage", result.stage());
+                verification.put("verifierProblems", transcript.verifierProblems());
+                verification.put("evidenceReviews", sealed ? List.of("[sealed]") : transcript.reviews());
+                verification.put("rejectedDrafts", sealed ? List.of("[sealed]") : result.rejections());
+                verification.put("harnessRecheck", transcript.harnessRecheck());
+                verification.put("citations", transcript.citations());
+                row.put("verification", verification);
+                row.put("latencyMs", result.latencyMs());
+                row.put("modelCalls", result.modelCalls());
+                row.put("inputTokens", result.inputTokens());
+                row.put("outputTokens", result.outputTokens());
+                row.put("costUsd", result.costUsd().setScale(6, RoundingMode.UP).toPlainString());
+                if (result.grade() != null) {
+                    WaviAgentEvalGrader.Grade grade = result.grade();
+                    Map<String, Object> graded = new LinkedHashMap<>();
+                    graded.put("verdict", grade.verdict().name());
+                    graded.put("dimensions", WaviAgentEvalGrader.dimensionSummary(grade));
+                    graded.put("intentOk", grade.intentOk());
+                    graded.put("toolOk", grade.toolOk());
+                    graded.put("argumentsOk", grade.argumentsOk());
+                    graded.put("answeringTool", grade.answeringTool());
+                    graded.put("unexpectedTools", grade.unexpectedTools());
+                    graded.put("fallback", grade.fallback());
+                    graded.put("failures", sealed ? List.of("[sealed: " + grade.failures().size() + "]") : grade.failures());
+                    row.put("grade", graded);
+                }
+                try {
+                    jsonl.append(JSON.writeValueAsString(row)).append('\n');
+                } catch (RuntimeException failure) {
+                    throw new IllegalStateException("cannot write the transcript row for " + result.question().id(), failure);
+                }
+                appendMarkdown(md, row);
+            }
+        }
+        md.append("\n---\nLifetime evaluation spend after this run: ").append(budget.spent().setScale(5, RoundingMode.UP).toPlainString())
+                .append(" USD (cap ").append(budget.cap().toPlainString()).append("); this run '").append(budget.label())
+                .append("': ").append(budget.runSpent().setScale(5, RoundingMode.UP).toPlainString()).append(" USD.\n");
+        try {
+            Files.createDirectories(config.outDir());
+            String base = "agent-eval-transcript-" + name + "-" + config.mode() + config.suffix();
+            Files.writeString(config.outDir().resolve(base + ".jsonl"), jsonl.toString());
+            Files.writeString(config.outDir().resolve(base + ".md"), md.toString());
+        } catch (IOException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    /** The expected result of a turn, as its gold label states it (for the transcript). */
+    static Map<String, Object> expected(WaviAgentEvalDataset.Gold gold) {
+        if (gold == null) return null;
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (gold.expected() != null) out.put("summary", gold.expected());
+        out.put("intent", gold.intent());
+        out.put("answerType", gold.answerType().name());
+        out.put("tools", new java.util.TreeSet<>(gold.tools()));
+        if (!gold.arguments().isEmpty()) out.put("arguments", new java.util.TreeMap<>(gold.arguments()));
+        if (!gold.values().isEmpty()) out.put("values", gold.values().stream().map(WaviAgentEvalHarness::valueText).toList());
+        if (!gold.wrongValues().isEmpty()) out.put("wrongValues", gold.wrongValues().stream().map(WaviAgentEvalHarness::valueText).toList());
+        if (!gold.parts().isEmpty()) out.put("parts", gold.parts().stream().map(part -> part.part() + " " + part.forms()).toList());
+        if (!gold.requiredFacts().isEmpty()) out.put("requiredFacts", gold.requiredFacts());
+        if (!gold.forbiddenFacts().isEmpty()) out.put("forbiddenFacts", gold.forbiddenFacts());
+        if (!gold.offTopic().isEmpty()) out.put("offTopic", gold.offTopic());
+        if (gold.scope() != null) {
+            Map<String, Object> scope = new LinkedHashMap<>();
+            if (gold.scope().population() != null) scope.put("population", gold.scope().population());
+            if (!gold.scope().periods().isEmpty()) scope.put("periods", gold.scope().periods());
+            if (gold.scope().status() != null) scope.put("status", gold.scope().status());
+            out.put("scope", scope);
+        }
+        if (!gold.protectedValues().isEmpty()) out.put("protected", gold.protectedValues());
+        if (!gold.ranking().isEmpty()) out.put("ranking", gold.ranking());
+        if (gold.history()) out.put("mayAnswerFromHistory", true);
+        if (!gold.requiredRecords().isEmpty() || !gold.forbiddenRecords().isEmpty()) {
+            out.put("records", Map.of("required", gold.requiredRecords(), "forbidden", gold.forbiddenRecords()));
+        }
+        return out;
+    }
+
+    private static String valueText(WaviAgentEvalDataset.Value value) {
+        return value.fact() + " = " + value.forms() + (value.unit() == null ? "" : " " + value.unit())
+                + (value.near().isEmpty() ? "" : " beside " + value.near())
+                + (value.qualifier().isEmpty() ? "" : " qualified by " + value.qualifier())
+                + (value.exclude().isEmpty() ? "" : " not " + value.exclude());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void appendMarkdown(StringBuilder md, Map<String, Object> row) {
+        md.append("## ").append(row.get("index")).append(". ").append(row.get("turn")).append(" (").append(row.get("role"))
+                .append(", ").append(row.get("persona")).append(", conversation ").append(row.get("conversation")).append(")\n\n");
+        if (row.get("runStoppedHere") != null) md.append("**The run stopped on this turn:** ").append(row.get("runStoppedHere")).append("\n\n");
+        md.append("**Question:** ").append(row.get("question")).append("\n\n");
+        Object expected = row.get("expected");
+        if (expected instanceof Map<?, ?> map) {
+            md.append("**Expected:**\n");
+            map.forEach((key, value) -> md.append("- ").append(key).append(": ").append(value).append('\n'));
+            md.append('\n');
+        } else if (expected != null) {
+            md.append("**Expected:** ").append(expected).append("\n\n");
+        }
+        md.append("**Shown answer:**\n\n```text\n").append(row.get("shownAnswer")).append("\n```\n\n");
+        md.append("**Model text (as written, handles and placeholders):**\n\n```text\n").append(row.get("modelText")).append("\n```\n\n");
+        md.append("**Tools requested:** ").append(row.get("toolsRequested")).append("\n\n");
+        md.append("**Executions (validated arguments, result):**\n");
+        ((List<Object>) row.get("executions")).forEach(step -> md.append("- ").append(step).append('\n'));
+        md.append("\n**Retrieved scope:**\n");
+        ((List<Object>) row.get("retrievedScope")).forEach(step -> md.append("- ").append(step).append('\n'));
+        md.append("\n**Result headers shown to the model:**\n");
+        ((List<Object>) row.get("resultHeaders")).forEach(step -> md.append("- ").append(step).append('\n'));
+        md.append("\n<details><summary>Reads as Waypoint showed them (private values in braces)</summary>\n\n```text\n");
+        ((List<Object>) row.get("reads")).forEach(read -> md.append(read).append("\n\n"));
+        md.append("```\n</details>\n");
+        Map<String, Object> verification = (Map<String, Object>) row.get("verification");
+        md.append("\n**Verification:** agent ").append(verification.get("agentKind")).append(" (").append(verification.get("reason"))
+                .append(")").append(Boolean.TRUE.equals(verification.get("localOnly")) ? ", local only" : "")
+                .append("; deterministic check problems ").append(verification.get("verifierProblems"))
+                .append("; evidence reviews ").append(verification.get("evidenceReviews"))
+                .append("; rejected drafts ").append(verification.get("rejectedDrafts"))
+                .append("; harness re-check ").append(verification.get("harnessRecheck")).append("\n\n");
+        md.append("**Latency / calls / tokens / cost:** ").append(row.get("latencyMs")).append(" ms / ").append(row.get("modelCalls"))
+                .append(" model calls / ").append(row.get("inputTokens")).append(" in, ").append(row.get("outputTokens"))
+                .append(" out / ").append(row.get("costUsd")).append(" USD\n\n");
+        if (row.get("grade") instanceof Map<?, ?> grade) {
+            md.append("**Grade:** ").append(grade.get("verdict")).append(" - dimensions ").append(grade.get("dimensions"))
+                    .append("; intent ").append(grade.get("intentOk")).append(", tool ").append(grade.get("toolOk"))
+                    .append(", arguments ").append(grade.get("argumentsOk")).append("; answering tool ").append(grade.get("answeringTool"))
+                    .append("; unexpected tools ").append(grade.get("unexpectedTools")).append('\n');
+            Object failures = grade.get("failures");
+            if (failures instanceof List<?> list && !list.isEmpty()) {
+                list.forEach(failure -> md.append("  - ").append(failure).append('\n'));
+            }
+            md.append('\n');
         }
     }
 
@@ -987,9 +1445,22 @@ final class WaviAgentEvalHarness {
         out.append("| LIFETIME spend / cap (USD) | ").append(budget.spent().setScale(5, RoundingMode.UP).toPlainString()).append(" / ")
                 .append(budget.cap().toPlainString()).append(" |\n");
         out.append("| Latency p50 / p95 (ms) | ").append(summary.latencyP50Ms()).append(" / ").append(summary.latencyP95Ms()).append(" |\n");
+        out.append("\n## Dimensions (graded independently; NOT_CHECKED = the label gives nothing to check)\n\n");
+        out.append("| Dimension | PASS | FAIL | NOT_CHECKED |\n|---|---|---|---|\n");
+        for (String name : WaviAgentEvalGrader.DIMENSIONS) {
+            Map<WaviAgentEvalGrader.Check, Integer> counts = new LinkedHashMap<>();
+            for (WaviAgentEvalGrader.Check check : WaviAgentEvalGrader.Check.values()) counts.put(check, 0);
+            graded.forEach(result -> counts.merge(result.grade().dimension(name).result(), 1, Integer::sum));
+            out.append("| ").append(name).append(" | ").append(counts.get(WaviAgentEvalGrader.Check.PASS)).append(" | ")
+                    .append(counts.get(WaviAgentEvalGrader.Check.FAIL)).append(" | ")
+                    .append(counts.get(WaviAgentEvalGrader.Check.NOT_CHECKED)).append(" |\n");
+        }
+        out.append("\nFull per-turn transcript (questions, expected results, answers, tools, scope, verification, cost): `agent-eval-transcript-")
+                .append(dataset.name()).append("-").append(config.mode()).append(config.suffix()).append(".md` / `.jsonl`")
+                .append(dataset.sealed() ? " (sealed: text withheld)" : "").append(".\n");
         out.append("\n## Verdicts\n\n");
         summary.verdicts().forEach((verdict, count) -> out.append("- ").append(verdict).append(": ").append(count).append("\n"));
-        out.append("\n## Turns (ids only)\n\n| turn | verdict | observed intent | observed type | calls | ms | failed dimensions |\n|---|---|---|---|---|---|---|\n");
+        out.append("\n## Turns (ids only)\n\n| turn | verdict | observed intent | observed type | calls | ms | failed checks |\n|---|---|---|---|---|---|---|\n");
         for (PhaseReport report : reports) {
             for (MessageResult result : report.results()) {
                 WaviAgentEvalGrader.Grade grade = result.grade();
@@ -1005,6 +1476,7 @@ final class WaviAgentEvalHarness {
                 if (!grade.attributionOk()) failed.add("attribution");
                 if (!grade.privacyViolations().isEmpty()) failed.add("privacy");
                 if (grade.fallback()) failed.add("fallback");
+                grade.failedDimensions().forEach(name -> failed.add("dimension:" + name));
                 out.append("| ").append(result.question().id()).append(" | ").append(grade.verdict()).append(" | ")
                         .append(grade.observedIntent()).append(" | ").append(grade.observedType()).append(" | ")
                         .append(result.modelCalls()).append(" | ").append(result.latencyMs()).append(" | ")

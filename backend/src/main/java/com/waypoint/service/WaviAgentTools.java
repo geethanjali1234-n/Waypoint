@@ -32,10 +32,12 @@ final class WaviAgentTools {
      * {@code person} argument; the agent loop resolves it against the actor's CURRENT scope and the tool then runs for
      * that person exactly as if the user had typed their name. No tool schema changes (the router never sees this).
      */
-    static final java.util.Set<String> PERSON_AWARE = java.util.Set.of(WaviTools.GET_TEAM_MEMBER,
-            WaviTools.GET_TEAM_TIMESHEETS, CHECK_PERSON_IN_SCOPE, WaviRecordTools.GET_PEOPLE, WaviRecordTools.GET_TIMESHEETS,
-            WaviRecordTools.GET_PROFILE_CHANGE_REQUESTS, WaviRecordTools.GET_DOCUMENT_REQUESTS,
-            WaviRecordTools.GET_AUDIT_HISTORY, WaviRecordTools.GET_I983_WORKFLOWS);
+    // Every record tool that can be narrowed to one person (WaviRecordTools.PERSON_FILTERED) takes the person argument:
+    // a separate list here had left out get_compensation and get_employee_hours_report, so the model could not say
+    // whose report or rate it wanted (the hours report then asked the user "whose?").
+    static final java.util.Set<String> PERSON_AWARE = java.util.Set.copyOf(java.util.stream.Stream.concat(
+            java.util.stream.Stream.of(WaviTools.GET_TEAM_MEMBER, WaviTools.GET_TEAM_TIMESHEETS, CHECK_PERSON_IN_SCOPE),
+            WaviRecordTools.PERSON_FILTERED.stream()).toList());
 
     /**
      * The tools Wavy's agent is offered in production: the five general record tools (Waypoint's data, read through the
@@ -58,11 +60,12 @@ final class WaviAgentTools {
                     + "from approved policy documents with citations. Not which policies exist or who may see them (use "
                     + "list_policy_catalog for that) and not personal records.";
             // The two reviewer timesheet tools overlap; say which one answers which question, by meaning not wording.
-            case WaviTools.GET_REVIEW_QUEUE -> registryDescription + " Answers about the WHOLE queue only (everyone "
-                    + "waiting for this user's review). It cannot filter by person: for ONE named or referenced person's "
-                    + "waiting/pending timesheets use get_timesheets with the person and status SUBMITTED, then check "
-                    + "whether the record is awaiting this user's review. Counts here are the items waiting now; "
-                    + "get_timesheets also includes other visible statuses. Its period filters work dates, not submission dates.";
+            case WaviTools.GET_REVIEW_QUEUE -> "Reviewers (HR, Company Admin, delegated timesheet review): what waits "
+                    + "for the user's review RIGHT NOW in the timesheet, profile change and document request queues. detail "
+                    + "COUNT (default) or LIST (every item: who, what, period or document type, dates, step). Omit queue for "
+                    + "every queue. Whole queues only: for ONE person's waiting timesheets use get_timesheets with the "
+                    + "person and status SUBMITTED. Not history. Company Admin: organization-wide, with "
+                    + "the user's own part.";
             case WaviTools.GET_TEAM_TIMESHEETS -> registryDescription + " Includes every status (approved, rejected, "
                     + "submitted), so its total is NOT the number waiting for review: for 'how many are waiting' over "
                     + "everyone use get_review_queue. Use this tool for one person (pass status SUBMITTED for their "
@@ -95,6 +98,11 @@ final class WaviAgentTools {
         @Override
         public Set<UserRole> allowedRoles() {
             return inner.allowedRoles();
+        }
+
+        @Override
+        public boolean availableFor(UserRole role, Set<OrganizationAccessService.Permission> capabilities) {
+            return inner.availableFor(role, capabilities);
         }
 
         @Override
@@ -132,7 +140,7 @@ final class WaviAgentTools {
         String knowledgePage = MyHrConversationIntents.Page.KNOWLEDGE_BASE.name();
         WaviTools.Definition inScope = new WaviTools.Definition(CHECK_PERSON_IN_SCOPE,
                 "HR and Company Admin: whether the person NAMED in the user's message is one of the people the user can "
-                        + "see in Waypoint (HR: active direct reports; Company Admin: the organization). Answers yes or no "
+                        + "see in Waypoint (HR: direct reports by active reporting assignment, any account status; Company Admin: the organization). Answers yes or no "
                         + "only: no name, ID, manager or profile. Use it for \"is X on my team\" or \"is X in my "
                         + "organization\"; use get_team_member when the user asks for a detail about the person.",
                 WaviToolArguments.Schema.NONE, WaviTools.REVIEWERS, WaviTool.DataClass.ORG_AGGREGATE, false, null,
@@ -144,7 +152,7 @@ final class WaviAgentTools {
                 (role, arguments, context) -> WaviToolResult.notAvailable("ROLE_NOT_ALLOWED", MyHrChatService.OTHER_PERSON_REPLY, List.of()));
 
         WaviTools.Definition knowledgeBase = new WaviTools.Definition(KNOWLEDGE_BASE_HELP,
-                "How to add, ingest, activate, replace or revoke a company policy in the Knowledge Base, with the page's "
+                "How to " + WaviWorkflowGuide.Topic.KNOWLEDGE_BASE.summary + " in the Knowledge Base, with the page's "
                         + "real steps for the user's role (Employees are told the page is not available to them). Not what a "
                         + "policy says: use policy_question for that.",
                 WaviToolArguments.Schema.NONE, WaviTools.ALL_ROLES, WaviTool.DataClass.PUBLIC_APP, true, null,
@@ -170,11 +178,11 @@ final class WaviAgentTools {
                 }, null);
 
         WaviTools.Definition totals = new WaviTools.Definition(GET_WORK_TOTALS,
-                "HR and Company Admin: everything waiting for the user's action right now, queue by queue (timesheets, profile "
-                        + "changes, documents) with the SERVER-CALCULATED total across them (\"how big is my backlog\", \"how many "
-                        + "items need me in all\"). State the total as given; never add the counts yourself. For who or which "
-                        + "items, use get_review_queue.",
-                WaviToolArguments.Schema.NONE, WaviTools.REVIEWERS, WaviTool.DataClass.ORG_AGGREGATE, false, null,
+                "Any role: everything pending for the user right now (\"what's pending\", \"what do I need to do\", "
+                        + "\"my backlog\"): their reviews (HR/Admin queues, delegated review), document steps that are "
+                        + "theirs, own timesheets to complete or resubmit, and own submissions waiting on others, with "
+                        + "SERVER-CALCULATED totals. State totals as given; never add counts. Which reviews: get_review_queue.",
+                WaviToolArguments.Schema.NONE, WaviTools.ALL_ROLES, WaviTool.DataClass.ORG_AGGREGATE, false, null,
                 (actor, arguments, context) -> {
                     WaviRecordAnswers.WorkTotals result = answers.workTotals(actor);
                     return result == null ? WaviToolResult.notAvailable("NO_ANSWER", WaviRouterPolicyGate.CANNOT_HELP_REPLY, List.of())
@@ -183,7 +191,7 @@ final class WaviAgentTools {
                 (role, arguments, context) -> WaviToolResult.notAvailable("ROLE_NOT_ALLOWED", MyHrChatService.OTHER_PERSON_REPLY, List.of()));
 
         WaviTools.Definition people = new WaviTools.Definition(LIST_PEOPLE,
-                "HR and Company Admin: the people the user can see (HR: active direct reports; Company Admin: the whole "
+                "HR and Company Admin: the people the user can see (HR: direct reports by active reporting assignment, any account status; Company Admin: the whole "
                         + "organization), each with job title and kind only; no e-mail, ID, manager or dates. Use it to list or "
                         + "count people, or to see who exists; use get_team_member for details about one person and "
                         + "get_people_summary for counts by role.",

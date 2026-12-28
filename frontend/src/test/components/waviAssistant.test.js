@@ -127,6 +127,17 @@ describe('Wavy trusted application data', () => {
       { label: 'Profile', path: '/myhr/employee/profile' },
     ], 'EMPLOYEE')).toEqual([{ label: 'Profile', path: '/myhr/employee/profile' }]);
   });
+
+  it.each([
+    ['EMPLOYEE', ['/myhr/employee/dashboard', '/myhr/employee/delegated-access']],
+    ['HR', ['/myhr/hr/dashboard', '/myhr/hr/delegated-access']],
+    ['COMPANY_ADMIN', ['/myhr/admin/dashboard']],
+  ])('keeps the %s role\'s own Dashboard and Delegated Access buttons the server sends', (role, paths) => {
+    const actions = paths.map((path) => ({ label: 'Page', path }));
+    expect(permittedActions(actions, role)).toEqual(actions);
+    // another role's route stays removed
+    expect(permittedActions([{ label: 'Delegated Access', path: '/myhr/hr/delegated-access' }], 'COMPANY_ADMIN')).toEqual([]);
+  });
 });
 
 describe('Wavy refusal handling', () => {

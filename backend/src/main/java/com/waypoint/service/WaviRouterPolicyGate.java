@@ -41,6 +41,11 @@ final class WaviRouterPolicyGate {
     }
 
     Verdict check(WaviRouterDecision decision, UserRole role, WaviTool.Context context) {
+        return check(decision, role, Set.of(), context);
+    }
+
+    Verdict check(WaviRouterDecision decision, UserRole role,
+                  Set<OrganizationAccessService.Permission> capabilities, WaviTool.Context context) {
         if (decision == null || role == null || context == null) {
             return new Answer(null, WaviToolResult.rejected("NO_DECISION", CANNOT_HELP_REPLY));
         }
@@ -70,7 +75,7 @@ final class WaviRouterPolicyGate {
             // people, which requests), never the generic requests-and-approvals menu about something else.
             return new Answer(tool, WaviToolResult.clarify(clarificationFor(tool.name(), context.message(), role)));
         }
-        if (!tool.allowedRoles().contains(role)) {
+        if (!tool.availableFor(role, capabilities == null ? Set.of() : capabilities)) {
             return new Answer(tool, tool.outsideRole(role, validation.arguments(), context));
         }
         return new Execute(tool, validation.arguments());

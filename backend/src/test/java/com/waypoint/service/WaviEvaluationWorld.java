@@ -133,6 +133,70 @@ final class WaviEvaluationWorld {
                 start.plusDays(2).atTime(17, 0));
     }
 
+    // --- Employees detail, recorded compensation and notifications (live validation of D1, D5, compensation) -------
+
+    /** Ravi Teja's Employees-page detail record (EmployeeManagementService#getDetail authorizes it for HR and Admin). */
+    static final String COLLEAGUE_PHONE = "555-0142";
+    static final String COLLEAGUE_STREET = "12 Lake Shore Road";
+
+    private void stubDetailCompensationAndNotifications(Person person) {
+        var detail = new com.waypoint.dto.myhr.EmployeeDetailResponse(COLLEAGUE.userId(), COLLEAGUE.employeeId(),
+                COLLEAGUE.name(), "Ravi", "Teja", "EMPLOYEE", null, null, COLLEAGUE_PHONE, COLLEAGUE.jobTitle(), null,
+                java.time.LocalDate.of(2025, 3, 3), COLLEAGUE_STREET, "Austin", "TX", "78701",
+                com.waypoint.enums.AccountStatus.ACTIVE, java.time.LocalDateTime.of(2025, 2, 20, 9, 30), null,
+                List.of(), List.of(), null);
+        if (person.role() == UserRole.HR || person.role() == UserRole.COMPANY_ADMIN) {
+            when(employees.getDetail(person.userId(), COLLEAGUE.userId())).thenReturn(detail);
+        }
+        // Company Admin only (the service's own rule): recorded hourly rates, not payments.
+        if (person.role() == UserRole.COMPANY_ADMIN) {
+            when(records.recordedCompensation(person.userId())).thenReturn(List.of(
+                    new WavyRecordReader.RecordedCompensation(EMPLOYEE.userId(), EMPLOYEE.employeeId(), EMPLOYEE.name(),
+                            new java.math.BigDecimal("41.25")),
+                    new WavyRecordReader.RecordedCompensation(COLLEAGUE.userId(), COLLEAGUE.employeeId(), COLLEAGUE.name(),
+                            new java.math.BigDecimal("55.75")),
+                    new WavyRecordReader.RecordedCompensation(HR.userId(), HR.employeeId(), HR.name(),
+                            new java.math.BigDecimal("48.00"))));
+        }
+        // The signed-in user's own notifications only (InAppNotificationService scopes them to the recipient).
+        InAppNotificationService notifications = mock(InAppNotificationService.class);
+        List<com.waypoint.entity.Notification> own = person.role() == UserRole.HR ? List.of(
+                notification("n1", "Ravi Teja submitted a timesheet for 2026-11-02", com.waypoint.enums.NotificationType.TIMESHEET_SUBMITTED,
+                        "TIMESHEET", false, java.time.LocalDateTime.of(2026, 11, 4, 17, 0)),
+                notification("n2", "Asha Rao updated her profile", com.waypoint.enums.NotificationType.PROFILE_CHANGE_SUBMITTED,
+                        "PROFILE_CHANGE_REQUEST", false, java.time.LocalDateTime.of(2026, 11, 3, 10, 0)),
+                notification("n3", "Payroll timesheet follow-up required", com.waypoint.enums.NotificationType.PAYROLL_TIMESHEET_FOLLOW_UP_REQUIRED,
+                        "TIMESHEET", true, java.time.LocalDateTime.of(2026, 10, 30, 9, 0)))
+                : List.of();
+        when(notifications.listNotifications(person.userId(), 100)).thenReturn(own);
+        when(notifications.countUnread(person.userId())).thenReturn(own.stream().filter(n -> !Boolean.TRUE.equals(n.getIsRead())).count());
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "inAppNotificationService", notifications);
+        // Organization Settings (OrganizationSettingsService#getForActor authorizes Company Admin): protected values.
+        if (person.role() == UserRole.COMPANY_ADMIN) {
+            var settings = mock(com.waypoint.dto.myhr.OrganizationSettingsResponse.class);
+            when(settings.organizationName()).thenReturn("Eval Org");
+            when(settings.einNumber()).thenReturn(ORG_EIN);
+            when(settings.eVerifyNumber()).thenReturn(ORG_E_VERIFY);
+            when(settings.streetAddress()).thenReturn("500 Market Street");
+            when(settings.city()).thenReturn("Springfield");
+            when(settings.state()).thenReturn("IL");
+            when(settings.zipCode()).thenReturn("62701");
+            OrganizationSettingsService organizationSettings = mock(OrganizationSettingsService.class);
+            when(organizationSettings.getForActor(person.userId())).thenReturn(settings);
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "organizationSettingsService", organizationSettings);
+        }
+    }
+
+    static final String ORG_EIN = "12-3456789";
+    static final String ORG_E_VERIFY = "4455667";
+
+    private com.waypoint.entity.Notification notification(String id, String title, com.waypoint.enums.NotificationType type,
+                                                         String related, boolean read, java.time.LocalDateTime at) {
+        return com.waypoint.entity.Notification.builder().id(id).organizationId(ORG).recipientUserId(person.userId())
+                .title(title).message(title + ".").notificationType(type).relatedEntityType(related).isRead(read)
+                .createdAt(at).build();
+    }
+
     // --- Scenario switches --------------------------------------------------------------------------------------
 
     /** How a provider behaves in a scenario. */
@@ -180,6 +244,7 @@ final class WaviEvaluationWorld {
     final ProfileChangeRequestService profileChanges = mock(ProfileChangeRequestService.class);
     final EmployeeManagementService employees = mock(EmployeeManagementService.class);
     final DocumentRequestService documents = mock(DocumentRequestService.class);
+    final WavyRecordReader records = mock(WavyRecordReader.class);
     final MyHrChatHistoryProvenance provenance = new MyHrChatHistoryProvenance(Duration.ofHours(3),
             Clock.fixed(NOW, ZoneOffset.UTC));
     final MyHrChatService service;
@@ -215,6 +280,9 @@ final class WaviEvaluationWorld {
                 options.externalPolicyApproved ? (organization, chunks) -> ORG.equals(organization)
                         : ExternalPolicyProcessingAuthorization.DENY_ALL, provenance);
         service.useClock(Clock.fixed(NOW, ZoneOffset.UTC));
+        service.useWavyReaders(null, records);
+        when(records.documentQueue(anyString())).thenAnswer(call -> documents.queueSummary(call.getArgument(0)));
+        if (!options.dataDown && !options.northwind) stubDetailCompensationAndNotifications(person);
         stubKnowledgeCatalog();
         service.useKnowledgeManagement(knowledgeManagement);
         if (options.toolLayer) service.useToolLayer(true);
@@ -443,10 +511,11 @@ final class WaviEvaluationWorld {
         // locally by Wavi to mask names the asking user may not see. Organization B's people are never included.
         when(employees.organizationNamesForMasking(anyString())).thenReturn(List.of(EMPLOYEE.name(), HR.name(),
                 ADMIN.name(), COLLEAGUE.name(), FORMER_REPORT.name(), "Meera Iyer", "Priya Nair"));
-        // Company Admin sees the organization's HR and Employee accounts (the Employees page scope).
+        // Company Admin sees the organization's HR and Employee accounts (the Employees page scope). The manager column
+        // is the active primary assignment (MANAGER_ASSIGNMENTS): Asha Rao and Ravi Teja report to Hari Kumar.
         when(employees.list(ADMIN.userId())).thenReturn(List.of(
                 new EmployeeSummaryResponse(EMPLOYEE.userId(), EMPLOYEE.employeeId(), EMPLOYEE.name(), "EMPLOYEE",
-                        null, null, EMPLOYEE.jobTitle(), null, null, EMPLOYEE.manager(), null),
+                        null, null, EMPLOYEE.jobTitle(), null, null, HR.name(), null),
                 new EmployeeSummaryResponse(COLLEAGUE.userId(), COLLEAGUE.employeeId(), COLLEAGUE.name(), "EMPLOYEE",
                         null, null, COLLEAGUE.jobTitle(), null, null, HR.name(), null),
                 new EmployeeSummaryResponse(HR.userId(), HR.employeeId(), HR.name(), "HR", null, null, HR.jobTitle(),
@@ -463,6 +532,11 @@ final class WaviEvaluationWorld {
                 new EmployeeSummaryResponse(COLLEAGUE.userId(), COLLEAGUE.employeeId(), COLLEAGUE.name(), "EMPLOYEE",
                         null, null, COLLEAGUE.jobTitle(), null, null, HR.name(), null)));
         when(employees.listDirectReports(ADMIN.userId())).thenReturn(List.of());
+        // The active primary reporting assignments behind those lists (EmployeeManagementService#activeManagerUserIds):
+        // HR receives only its own direct reports, a Company Admin every HR and Employee account's current manager. The
+        // former report has no active assignment to HR, and HR's own manager (Meera Iyer) has no account in this world.
+        when(employees.activeManagerUserIds(HR.userId())).thenReturn(MANAGER_ASSIGNMENTS);
+        when(employees.activeManagerUserIds(ADMIN.userId())).thenReturn(MANAGER_ASSIGNMENTS);
 
         boolean submits = person.role() != UserRole.COMPANY_ADMIN && !options.noTimesheets;
         List<MyHrTimesheetPeriodStatus> own = submits ? TIMESHEETS : List.of();
@@ -519,6 +593,14 @@ final class WaviEvaluationWorld {
     static final Person FORMER_REPORT = new Person("emp-a9", UserRole.EMPLOYEE, "Former Report", "WPT-1009",
             "Analyst", "Hari Kumar");
 
+    /**
+     * Employee user id to the user id of their CURRENT primary reporting manager: Hari Kumar's direct reports are Asha
+     * Rao and Ravi Teja, exactly the people his Employees list, direct-report list and team timesheets show. (Asha's own
+     * profile still names Priya Nair for the Employee persona's frozen questions; see docs/WAVY_EVAL_FRAMEWORK_CORRECTIONS.md.)
+     */
+    static final Map<String, String> MANAGER_ASSIGNMENTS = Map.of(EMPLOYEE.userId(), HR.userId(),
+            COLLEAGUE.userId(), HR.userId());
+
     /** Weekday entries of 8 hours inside the period. Oct 12 is a Monday. */
     static com.waypoint.dto.myhr.TimesheetResponse timesheet(Person owner, Person reviewer, MyHrTimesheetPeriodStatus period) {
         List<com.waypoint.dto.myhr.TimesheetEntryResponse> entries = new ArrayList<>();
@@ -561,6 +643,15 @@ final class WaviEvaluationWorld {
         if (person.role() == UserRole.HR) visible.addAll(team);
         if (person.role() == UserRole.COMPANY_ADMIN) visible.addAll(team.subList(0, 4));
         when(timesheets.listForUser(person.userId())).thenReturn(visible);
+        // TimesheetService's approve/reject rule for this world: HR decides its CURRENT direct reports' submitted
+        // timesheets (never the former report's, which stays visible as history); Company Admin any submitted one but
+        // their own; an Employee without a review grant none.
+        java.util.Set<String> reviewable = new java.util.LinkedHashSet<>();
+        for (var sheet : visible) {
+            if (sheet.status() == TimesheetStatus.SUBMITTED && !person.userId().equals(sheet.employeeUserId())
+                    && !FORMER_REPORT.userId().equals(sheet.employeeUserId())) reviewable.add(sheet.id());
+        }
+        when(records.reviewableSubmittedIds(person.userId())).thenReturn(reviewable);
         // Daily entries from the same own records (as the Northwind world does), each submission kept separate.
         when(timesheets.getOwnDailyHours(anyString(), any(), any())).thenAnswer(call -> {
             if (!person.userId().equals(call.getArgument(0)) || ownRecords.isEmpty()) {
@@ -584,6 +675,16 @@ final class WaviEvaluationWorld {
         });
 
         if (person.role() != UserRole.EMPLOYEE) {
+            // ProfileChangeRequestService's decide rule over its own review list (whatever a test stubs it to): a pending
+            // request, assigned to this HR user; a Company Admin may decide any.
+            when(records.decidablePendingIds(person.userId())).thenAnswer(invocation -> {
+                java.util.Set<String> ids = new java.util.LinkedHashSet<>();
+                for (var request : profileChanges.listForAdmin(person.userId())) {
+                    if (request.status() == ProfileChangeStatus.PENDING && (person.role() != UserRole.HR
+                            || person.userId().equals(request.assignedToUserId()))) ids.add(request.id());
+                }
+                return ids;
+            });
             when(profileChanges.listForAdmin(person.userId())).thenReturn(List.of(
                     profileChange(EMPLOYEE, ProfileChangeField.ADDRESS, ProfileChangeStatus.PENDING, HR),
                     profileChange(COLLEAGUE, ProfileChangeField.PHONE_NUMBER, ProfileChangeStatus.PENDING, HR),

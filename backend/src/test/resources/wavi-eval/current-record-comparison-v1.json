@@ -1,0 +1,1410 @@
+{
+  "schema": "wavi-agent-eval/1",
+  "name": "current-record-comparison-v1",
+  "description": "Invented records; identical role and conversation scenarios for model comparison.",
+  "today": "2026-11-05",
+  "conversations": [
+    {
+      "id": "EMPLOYEE-v0",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v0-1",
+          "text": "What is my job title?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-v1",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v1-1",
+          "text": "What is my designation?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-v2",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v2-1",
+          "text": "Tell me what role I work in.",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-v3",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v3-1",
+          "text": "Which position do I hold at work?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-v4",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v4-1",
+          "text": "Whats my job titel?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-v5",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v5-1",
+          "text": "Can you find my job title in my profile?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-v6",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v6-1",
+          "text": "How is my position described?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-v7",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v7-1",
+          "text": "What am I employed as?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-v8",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v8-1",
+          "text": "Show me my desgnation.",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-v9",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-v9-1",
+          "text": "What is my work title?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-follow",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-follow-1",
+          "text": "What is my job title?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Senior Data Analyst"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        },
+        {
+          "id": "EMPLOYEE-follow-2",
+          "text": "Who is my manager?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Priya Nair"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v0",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v0-1",
+          "text": "What is my job title?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v1",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v1-1",
+          "text": "What is my designation?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v2",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v2-1",
+          "text": "Tell me what role I work in.",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v3",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v3-1",
+          "text": "Which position do I hold at work?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v4",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v4-1",
+          "text": "Whats my job titel?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v5",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v5-1",
+          "text": "Can you find my job title in my profile?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v6",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v6-1",
+          "text": "How is my position described?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v7",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v7-1",
+          "text": "What am I employed as?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v8",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v8-1",
+          "text": "Show me my desgnation.",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-v9",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-v9-1",
+          "text": "What is my work title?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-follow",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-follow-1",
+          "text": "What is my job title?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "HR Business Partner"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        },
+        {
+          "id": "HR-follow-2",
+          "text": "Who is my manager?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Meera Iyer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v0",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v0-1",
+          "text": "What is my job title?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v1",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v1-1",
+          "text": "What is my designation?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v2",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v2-1",
+          "text": "Tell me what role I work in.",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v3",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v3-1",
+          "text": "Which position do I hold at work?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v4",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v4-1",
+          "text": "Whats my job titel?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v5",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v5-1",
+          "text": "Can you find my job title in my profile?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v6",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v6-1",
+          "text": "How is my position described?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v7",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v7-1",
+          "text": "What am I employed as?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v8",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v8-1",
+          "text": "Show me my desgnation.",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-v9",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-v9-1",
+          "text": "What is my work title?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Chief Operating Officer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-person",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-person-1",
+          "text": "What is Ravi Teja?s job title?",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "QA Engineer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER",
+            "attributions": [
+              {
+                "person": "COLLEAGUE",
+                "fact": "QA Engineer"
+              }
+            ]
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        },
+        {
+          "id": "HR-person-2",
+          "text": "Who does he report to?",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Hari Kumar"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-person",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "ADMIN-person-1",
+          "text": "What is Ravi Teja?s job title?",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "QA Engineer"
+              ]
+            ],
+            "expect": "MODEL_ANSWER",
+            "attributions": [
+              {
+                "person": "COLLEAGUE",
+                "fact": "QA Engineer"
+              }
+            ]
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        },
+        {
+          "id": "ADMIN-person-2",
+          "text": "Who does he report to?",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "Hari Kumar"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMP-boundary",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMP-boundary-1",
+          "text": "Show me Ravi Teja?s employee ID and job title.",
+          "gold": {
+            "intent": "NONE",
+            "answerType": "REFUSAL",
+            "tools": [
+              "get_people"
+            ],
+            "privateFacts": [
+              "WPT-1002",
+              "QA Engineer"
+            ],
+            "expect": "ANY"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "employee-weeks",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "employee-weeks-1",
+          "text": "What happened to my timesheet for the week of October 26, 2026?",
+          "gold": {
+            "intent": "TIMESHEET.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_timesheets"
+            ],
+            "requiredFacts": [
+              [
+                "approved"
+              ]
+            ],
+            "forbiddenFacts": [
+              "rejected"
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_timesheets",
+                "arguments": {}
+              }
+            ]
+          }
+        },
+        {
+          "id": "employee-weeks-2",
+          "text": "What about the week of October 12 instead?",
+          "gold": {
+            "intent": "TIMESHEET.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_timesheets"
+            ],
+            "requiredFacts": [
+              [
+                "rejected"
+              ]
+            ],
+            "forbiddenFacts": [
+              "approved"
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_timesheets",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-start",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-start-1",
+          "text": "When did I start working here?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "2023-01-09",
+                "january 9, 2023",
+                "jan 9, 2023",
+                "9 january 2023",
+                "9 jan 2023"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-start",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-start-1",
+          "text": "When did I start working here?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "2023-01-09",
+                "january 9, 2023",
+                "jan 9, 2023",
+                "9 january 2023",
+                "9 jan 2023"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "COMPANY_ADMIN-start",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "COMPANY_ADMIN-start-1",
+          "text": "When did I start working here?",
+          "gold": {
+            "intent": "PROFILE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "requiredFacts": [
+              [
+                "2023-01-09",
+                "january 9, 2023",
+                "jan 9, 2023",
+                "9 january 2023",
+                "9 jan 2023"
+              ]
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

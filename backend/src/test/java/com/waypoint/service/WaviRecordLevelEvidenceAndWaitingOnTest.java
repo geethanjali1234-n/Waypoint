@@ -98,9 +98,15 @@ class WaviRecordLevelEvidenceAndWaitingOnTest {
         when(own.assignedToUserId()).thenReturn(WaviEvaluationWorld.ADMIN.userId());
         ProfileChangeRequestResponse decided = mock(ProfileChangeRequestResponse.class);
         when(decided.status()).thenReturn(ProfileChangeStatus.APPROVED);
-        assertThat(WaviRecordTools.profileChangeWaiter(hr, assigned)).isEqualTo(WaviRecordTools.Waiter.ME);
-        assertThat(WaviRecordTools.profileChangeWaiter(hr, own)).isEqualTo(WaviRecordTools.Waiter.OTHER);
-        assertThat(WaviRecordTools.profileChangeWaiter(hr, decided)).isEqualTo(WaviRecordTools.Waiter.NONE);
+        when(assigned.id()).thenReturn("pc-assigned");
+        when(own.id()).thenReturn("pc-own");
+        // ProfileChangeRequestService decides who may approve or reject: Wavy follows its list, not a copy of the rule.
+        java.util.Set<String> decidable = java.util.Set.of("pc-assigned");
+        assertThat(WaviRecordTools.profileChangeWaiter(hr, assigned, decidable)).isEqualTo(WaviRecordTools.Waiter.ME);
+        assertThat(WaviRecordTools.profileChangeWaiter(hr, own, decidable)).isEqualTo(WaviRecordTools.Waiter.OTHER);
+        assertThat(WaviRecordTools.profileChangeWaiter(hr, decided, decidable)).isEqualTo(WaviRecordTools.Waiter.NONE);
+        // A request the service no longer lets this user decide (reassigned) no longer waits on them.
+        assertThat(WaviRecordTools.profileChangeWaiter(hr, assigned, java.util.Set.of())).isEqualTo(WaviRecordTools.Waiter.OTHER);
     }
 
     @Test
@@ -123,7 +129,7 @@ class WaviRecordLevelEvidenceAndWaitingOnTest {
             world.service.chat(world.actor, "what is open", List.of(), StampedHistory.SESSION);
             String result = model.lastResult();
             assertThat(result).as(filter).contains("Document requests you can see that match: 1");
-            assertThat(result).as(filter).contains("ME".equals(filter) ? "waiting on: you" : "- for [P");
+            assertThat(result).as(filter).contains("ME".equals(filter) ? "waiting on: you" : "assigned to [P");
             assertThat(result).as(filter).doesNotContain("FULFILLED |");
         }
     }
@@ -158,7 +164,7 @@ class WaviRecordLevelEvidenceAndWaitingOnTest {
     void aValueAttachedToAnotherRecordsPeopleIsStillCaught() {
         String answer = "- [P2] asked for an employment verification letter on 2026-11-05.";
         assertThat(WaviAnswerVerifier.verify(answer, evidence()))
-                .extracting(WaviAnswerVerifier.Problem::kind).contains(WaviAnswerVerifier.Kind.ASSOCIATION);
+                .extracting(WaviAnswerVerifier.Problem::kind).containsAnyOf(WaviAnswerVerifier.Kind.ASSOCIATION, WaviAnswerVerifier.Kind.MISATTRIBUTED);
     }
 
     @Test

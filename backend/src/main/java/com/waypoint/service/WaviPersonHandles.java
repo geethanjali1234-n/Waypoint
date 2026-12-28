@@ -36,8 +36,21 @@ import java.util.regex.Pattern;
  */
 final class WaviPersonHandles {
 
-    /** A person the actor may already see. {@code userId} is null for a name seen only as text (e.g. a manager's name). */
-    record Person(String userId, String name) {
+    /**
+     * A person the actor may already see. {@code userId} is null for a name seen only as text (e.g. a manager's name).
+     * {@code employeeId} is populated ONLY when the actor is currently authorized to see that person's employee ID
+     * (self, reviewer team scope, or delegated directory view) so ID-based questions resolve to opaque handles
+     * locally without ever exposing the identifier externally.
+     */
+    record Person(String userId, String name, String employeeId, String loginId) {
+        Person(String userId, String name) {
+            this(userId, name, null, null);
+        }
+
+        Person(String userId, String name, String employeeId) {
+            this(userId, name, employeeId, null);
+        }
+
         String key() {
             return userId != null && !userId.isBlank() ? userId : "name:" + normalize(name);
         }
@@ -155,6 +168,44 @@ final class WaviPersonHandles {
             return exchange != null && exchange.peopleScope().equals(peopleScope) ? exchange : null;
         }
 
+        /** Bounded, opaque snapshot (userId->handle and minimized model-safe exchanges; zero real names or PII values). */
+        synchronized WaviDialogueStore.ReplaySnapshot snapshotReplay() {
+            if (replay.isEmpty() && keyToHandle.isEmpty()) return null;
+            Map<String, String> opaqueHandles = new LinkedHashMap<>();
+            keyToHandle.forEach((key, handle) -> {
+                if (key != null && !key.startsWith("name:") && handle != null) opaqueHandles.put(key, handle);
+            });
+            List<WaviDialogueStore.ReplayExchange> recent = new ArrayList<>();
+            int skip = Math.max(0, replay.size() - 5);
+            int seen = 0;
+            for (Map.Entry<String, Exchange> entry : replay.entrySet()) {
+                if (seen++ < skip) continue;
+                Exchange ex = entry.getValue();
+                recent.add(new WaviDialogueStore.ReplayExchange(entry.getKey(), ex.question(), ex.answer(),
+                        ex.peopleScope(), ex.readContext()));
+            }
+            return new WaviDialogueStore.ReplaySnapshot(opaqueHandles, next, nextRead, recent);
+        }
+
+        /** Restores persisted opaque handles and minimized exchanges after a restart or on another instance. */
+        synchronized void restoreReplay(WaviDialogueStore.ReplaySnapshot snapshot) {
+            if (snapshot == null) return;
+            snapshot.keyToHandle().forEach((key, handle) -> {
+                if (key == null || key.startsWith("name:") || handle == null) return;
+                if (!keyToHandle.containsKey(key) && !handleToKey.containsKey(handle)) {
+                    keyToHandle.put(key, handle);
+                    handleToKey.put(handle, key);
+                }
+            });
+            if (snapshot.nextHandle() > next) next = snapshot.nextHandle();
+            if (snapshot.nextRead() > nextRead) nextRead = snapshot.nextRead();
+            for (WaviDialogueStore.ReplayExchange ex : snapshot.exchanges()) {
+                if (ex.key() == null || ex.question() == null || ex.answer() == null || replay.containsKey(ex.key())) continue;
+                replay.put(ex.key(), new Exchange(ex.question(), ex.answer(), ex.peopleScope(), ex.readContext()));
+            }
+            while (replay.size() > MAX_REPLAYED) replay.remove(replay.keySet().iterator().next());
+        }
+
         static Set<String> scopeKeys(List<Person> people, com.waypoint.enums.UserRole role) {
             if (people == null || role == null) return null;
             Set<String> keys = new HashSet<>();
@@ -164,10 +215,20 @@ final class WaviPersonHandles {
         }
 
         static Set<String> scopeKeys(List<Person> people, com.waypoint.enums.UserRole role, String organizationId) {
+            return scopeKeys(people, role, organizationId, Set.of());
+        }
+
+        static Set<String> scopeKeys(List<Person> people, com.waypoint.enums.UserRole role, String organizationId,
+                                     Set<String> authorizationKeys) {
             Set<String> base = scopeKeys(people, role);
             if (base == null || organizationId == null || organizationId.isBlank()) return null;
             Set<String> keys = new HashSet<>(base);
             keys.add("organization:" + organizationId);
+            if (authorizationKeys != null) {
+                for (String key : authorizationKeys) {
+                    if (key != null && !key.isBlank()) keys.add(key);
+                }
+            }
             return Set.copyOf(keys);
         }
 
@@ -232,6 +293,8 @@ final class WaviPersonHandles {
     private final Table table;
     /** Everyone to hide: the current scope plus names this session has already hidden. Longest names first. */
     private final List<Candidate> candidates;
+    /** Unambiguous employee IDs in the actor's CURRENT authorized scope only; longest first. */
+    private final List<Candidate> employeeIdCandidates;
     private final Set<String> ambiguousNames;
 
     private record Candidate(Person person, Pattern pattern) {
@@ -253,12 +316,41 @@ final class WaviPersonHandles {
     WaviPersonHandles(Table table, List<Person> visible, List<String> organizationNames) {
         this.table = table;
         Map<String, Person> byKey = new LinkedHashMap<>();
+        Map<String, List<Person>> byEmployeeId = new LinkedHashMap<>();
         for (Person person : visible == null ? List.<Person>of() : visible) {
             if (person == null || person.name() == null || person.name().isBlank()) continue;
-            byKey.putIfAbsent(person.key(), person);
+            Person existing = byKey.get(person.key());
+            if (existing == null || (existing.employeeId() == null && person.employeeId() != null)) {
+                byKey.put(person.key(), person);
+            }
+            for (String id : new String[]{person.employeeId(), person.loginId()}) {
+                if (id != null && id.strip().length() >= 3) {
+                    byEmployeeId.computeIfAbsent(id.strip().toUpperCase(Locale.ROOT), ignored -> new ArrayList<>()).add(person);
+                }
+            }
         }
         table.knownNamesByKey().forEach((key, name) -> byKey.putIfAbsent(key,
                 new Person(key.startsWith("name:") ? null : key, name)));
+        // A name kept without an account (a reporting manager's name, as text shows it) is the person in scope who has that
+        // name when exactly one does: one person has one handle, or their records look like two people's.
+        Map<String, Set<String>> accountsByName = new HashMap<>();
+        for (Person person : byKey.values()) {
+            if (person.userId() != null && !person.userId().isBlank()) {
+                accountsByName.computeIfAbsent(normalize(person.name()), ignored -> new HashSet<>()).add(person.key());
+            }
+        }
+        byKey.values().removeIf(person -> (person.userId() == null || person.userId().isBlank())
+                && accountsByName.getOrDefault(normalize(person.name()), Set.of()).size() == 1);
+        List<Candidate> idList = new ArrayList<>();
+        for (Map.Entry<String, List<Person>> entry : byEmployeeId.entrySet()) {
+            Set<String> distinctKeys = new HashSet<>();
+            for (Person person : entry.getValue()) distinctKeys.add(person.key());
+            if (distinctKeys.size() == 1) {
+                idList.add(new Candidate(entry.getValue().getFirst(), employeeIdPattern(entry.getKey())));
+            }
+        }
+        idList.sort(Comparator.comparingInt((Candidate c) -> c.pattern().pattern().length()).reversed());
+        this.employeeIdCandidates = List.copyOf(idList);
         List<Candidate> list = new ArrayList<>();
         for (Person person : byKey.values()) {
             list.add(new Candidate(person, namePattern(person.name())));
@@ -280,6 +372,7 @@ final class WaviPersonHandles {
             inScope.add(normalize(candidate.person().name()));
             for (String part : candidate.person().name().strip().split("\s+")) inScope.add(normalize(part));
         }
+        java.util.Set<String> outsiderParts = new java.util.HashSet<>();
         java.util.Set<String> outsiderTerms = new java.util.TreeSet<>(Comparator.comparingInt(String::length).reversed()
                 .thenComparing(Comparator.naturalOrder()));
         java.util.Set<String> partTerms = new java.util.TreeSet<>(Comparator.comparingInt(String::length).reversed()
@@ -290,6 +383,7 @@ final class WaviPersonHandles {
             // A single name part also identifies them, unless it is shared with someone the actor may already see.
             for (String part : name.strip().split("\s+")) {
                 if (part.length() >= 3 && !inScope.contains(normalize(part))) partTerms.add(part);
+                outsiderParts.add(part.toLowerCase(Locale.ROOT));
             }
         }
         List<Pattern> patterns = new ArrayList<>();
@@ -301,7 +395,11 @@ final class WaviPersonHandles {
                     + "(?![\\p{L}\\p{N}])"));
         }
         this.outsiders = List.copyOf(patterns);
+        this.outsiderParts = Set.copyOf(outsiderParts);
     }
+
+    /** Name parts of organization members outside scope, lower case: a near-miss that could be theirs is left alone. */
+    private final Set<String> outsiderParts;
 
     /** Organization members outside scope: replaced, case-insensitively and anywhere, by the generic reference. */
     private String hideOutsiders(String text) {
@@ -320,6 +418,36 @@ final class WaviPersonHandles {
     private static Pattern namePattern(String name) {
         return Pattern.compile("(?<![\\p{L}\\p{N}])" + Pattern.quote(name.strip()) + "(?![\\p{L}\\p{N}])",
                 Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    }
+
+    private static Pattern employeeIdPattern(String employeeId) {
+        return Pattern.compile("(?<![\\p{L}\\p{N}_-])" + Pattern.quote(employeeId.strip()) + "(?![\\p{L}\\p{N}_-])",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    }
+
+    /** Replaces unambiguous in-scope employee IDs in a user message with opaque handles before external minimization. */
+    private String hideEmployeeIds(String message) {
+        if (message == null || message.isEmpty() || employeeIdCandidates.isEmpty()) return message;
+        record Hit(int start, int end, Candidate candidate) {}
+        List<Hit> hits = new ArrayList<>();
+        for (Candidate candidate : employeeIdCandidates) {
+            Matcher matcher = candidate.pattern().matcher(message);
+            while (matcher.find()) {
+                int start = matcher.start(), end = matcher.end();
+                boolean overlaps = hits.stream().anyMatch(h -> start < h.end() && end > h.start());
+                if (!overlaps) hits.add(new Hit(start, end, candidate));
+            }
+        }
+        if (hits.isEmpty()) return message;
+        hits.sort(Comparator.comparingInt(Hit::start));
+        StringBuilder out = new StringBuilder(message.length());
+        int cursor = 0;
+        for (Hit hit : hits) {
+            out.append(message, cursor, hit.start());
+            out.append('[').append(table.handleFor(hit.candidate().person())).append(']');
+            cursor = hit.end();
+        }
+        return out.append(message, cursor, message.length()).toString();
     }
 
     /** True when at least one name is known, so hiding can actually hide something. */
@@ -366,7 +494,7 @@ final class WaviPersonHandles {
      * ("will", "rose") is not touched.
      */
     String hideMessage(String message) {
-        String result = hide(message);
+        String result = hide(hideEmployeeIds(message));
         Map<String, List<Candidate>> byToken = new HashMap<>();
         for (Candidate candidate : candidates) {
             for (String token : candidate.person().name().strip().split("\\s+")) {
@@ -389,7 +517,103 @@ final class WaviPersonHandles {
             String handle = "[" + table.handleFor(hit.candidate().person()) + "]";
             result = hit.pattern().matcher(result).replaceAll(Matcher.quoteReplacement(handle));
         }
-        return result;
+        return collapseRepeatedHandles(resolveLooseNameParts(result));
+    }
+
+    /** A word standing alone: never part of an e-mail address, domain, path or identifier ("asha.rao@example.test"). */
+    private static final Pattern WORD = Pattern.compile("(?<![\\p{L}\\p{N}\\[@._/+-])\\p{L}[\\p{L}'’-]{2,}(?![\\p{L}\\p{N}\\]@_/+]|[.-][\\p{L}\\p{N}])");
+
+    /**
+     * Ordinary words that are also common name parts. Written in lower case they stay words; a capitalised one is still
+     * resolved by the exact rule above. Generic English, not tied to any question.
+     */
+    static final Set<String> ORDINARY_WORDS = Set.of("will", "mark", "rose", "june", "july", "april", "may", "grace",
+            "hope", "joy", "faith", "bill", "frank", "dawn", "summer", "hunter", "page", "price", "young", "king", "long",
+            "black", "white", "brown", "green", "gray", "grey", "hill", "wood", "stone", "rich", "chase", "miles", "lane",
+            "field", "bell", "cash", "ward", "reed", "love", "hall", "rice", "carter", "baker", "cook", "park", "case",
+            "west", "north", "south", "east", "best", "sage", "jade", "ruby", "pearl", "amber", "crystal", "lily", "iris",
+            "daisy", "violet", "holly", "ivy", "art", "ray", "gene", "jack", "don", "drew", "sean", "max",
+            "first", "last", "name", "names", "what", "when", "where", "which", "with", "this", "that", "their", "them",
+            "they", "have", "hours", "hour", "week", "weeks", "month", "report", "reports", "team", "employee",
+            "employees", "manager", "managers", "admin", "status", "approved", "rejected", "submitted", "pending",
+            "profile", "timesheet", "timesheets", "document", "documents", "request", "requests", "about", "show",
+            "tell", "list", "many", "much", "more", "most", "less", "than", "from", "into", "over", "under", "after",
+            "before", "since", "until", "also", "only", "each", "every", "some", "none", "both", "either", "please",
+            "thanks", "could", "would", "should", "does", "did", "done", "work", "worked", "working", "total", "test",
+            "tests", "testing");
+
+    /**
+     * The user's own words after the exact rules: a name part written in lower case, or a close misspelling of one, that
+     * belongs to exactly one person in the actor's CURRENT scope. Never an ordinary word, never a word that could equally
+     * be a name part of someone outside the scope or of a second person in it; anything uncertain stays as written.
+     */
+    private String resolveLooseNameParts(String message) {
+        if (candidates.isEmpty() || message == null || message.isEmpty()) return message;
+        Map<String, Set<String>> keysByPart = new HashMap<>();
+        Map<String, Person> personByKey = new HashMap<>();
+        for (Candidate candidate : candidates) {
+            Person person = candidate.person();
+            if (person.userId() == null || person.userId().isBlank()) continue;
+            personByKey.put(person.key(), person);
+            for (String part : person.name().strip().split("\\s+")) {
+                String lower = part.toLowerCase(Locale.ROOT);
+                if (lower.length() >= 3) keysByPart.computeIfAbsent(lower, ignored -> new HashSet<>()).add(person.key());
+            }
+        }
+        Matcher matcher = WORD.matcher(message);
+        StringBuilder out = new StringBuilder(message.length());
+        int cursor = 0;
+        while (matcher.find()) {
+            String word = matcher.group();
+            String lower = word.toLowerCase(Locale.ROOT);
+            if (ORDINARY_WORDS.contains(lower)) continue;
+            String key = looseMatch(lower, keysByPart);
+            if (key == null) continue;
+            out.append(message, cursor, matcher.start()).append('[').append(table.handleFor(personByKey.get(key))).append(']');
+            cursor = matcher.end();
+        }
+        return cursor == 0 ? message : out.append(message, cursor, message.length()).toString();
+    }
+
+    /** The one person whose name part this word is (exactly, in any case) or nearly is; null when not exactly one. */
+    private String looseMatch(String word, Map<String, Set<String>> keysByPart) {
+        Set<String> exact = keysByPart.get(word);
+        if (exact != null) return exact.size() == 1 && !outsiderParts.contains(word) ? exact.iterator().next() : null;
+        if (word.length() < 5) return null;
+        int allowed = word.length() >= 8 ? 2 : 1;
+        for (String outsider : outsiderParts) {
+            if (outsider.charAt(0) == word.charAt(0) && withinEdits(word, outsider, allowed)) return null;
+        }
+        Set<String> keys = new HashSet<>();
+        for (Map.Entry<String, Set<String>> entry : keysByPart.entrySet()) {
+            String part = entry.getKey();
+            if (part.length() < 4 || part.charAt(0) != word.charAt(0) || !withinEdits(word, part, allowed)) continue;
+            keys.addAll(entry.getValue());
+        }
+        return keys.size() == 1 ? keys.iterator().next() : null;
+    }
+
+    /** Optimal string alignment distance (insert, delete, substitute, swap neighbours) is at most {@code limit}. */
+    static boolean withinEdits(String a, String b, int limit) {
+        if (Math.abs(a.length() - b.length()) > limit) return false;
+        int[][] d = new int[a.length() + 1][b.length() + 1];
+        for (int i = 0; i <= a.length(); i++) d[i][0] = i;
+        for (int j = 0; j <= b.length(); j++) d[0][j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                d[i][j] = Math.min(Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1), d[i - 1][j - 1] + cost);
+                if (i > 1 && j > 1 && a.charAt(i - 1) == b.charAt(j - 2) && a.charAt(i - 2) == b.charAt(j - 1)) {
+                    d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+                }
+            }
+        }
+        return d[a.length()][b.length()] <= limit;
+    }
+
+    /** "[P1] [P1]" (a first and a last name both resolved to the same person) reads as one reference. */
+    private static String collapseRepeatedHandles(String text) {
+        return text == null ? null : text.replaceAll("\\[(P\\d{1,4})\\](?:\\s+\\[\\1\\])+", "[$1]");
     }
 
     private static String capitalise(String lower) {
@@ -412,11 +636,106 @@ final class WaviPersonHandles {
         return null;
     }
 
+    /**
+     * The people in the actor's CURRENT scope that the model's own words for a person can mean, for a tool argument the
+     * model wrote as words ("ravi", "Teja", "Ravy T.") rather than a handle. Only {@code currentVisible} is searched, so
+     * the result can never name someone outside the actor's scope or organization; the caller tells the model only
+     * handles. One general rule for every name and wording: every word the model gave must match a part of the name
+     * (exactly, as its beginning, or within a small spelling distance), or the words are the person's employee ID. A
+     * person whose full name the words state exactly is preferred over partial matches. Empty: nobody in scope.
+     */
+    List<Person> matchReference(String words, List<Person> currentVisible) {
+        if (words == null || currentVisible == null) return List.of();
+        List<String> tokens = new ArrayList<>();
+        for (Matcher token = REFERENCE_WORD.matcher(words.toLowerCase(Locale.ROOT)); token.find(); ) tokens.add(token.group());
+        if (tokens.isEmpty()) return List.of();
+        String compact = words.strip();
+        List<Person> exact = new ArrayList<>();
+        List<Person> partial = new ArrayList<>();
+        // One entry per account: the scope list holds the same person once per source (own team, delegated grant,
+        // directory). A name-only entry (a manager's name kept for masking, with no account) is never a match: a tool
+        // can only run for an account, and a name alone must never become an unrestricted search.
+        Set<String> seen = new HashSet<>();
+        for (Person person : currentVisible) {
+            if (person == null || person.name() == null || person.name().isBlank()) continue;
+            if (person.userId() == null || person.userId().isBlank() || !seen.add(person.userId())) continue;
+            if (person.employeeId() != null && person.employeeId().equalsIgnoreCase(compact)) return List.of(person);
+            List<String> parts = new ArrayList<>();
+            for (Matcher part = REFERENCE_WORD.matcher(person.name().toLowerCase(Locale.ROOT)); part.find(); ) parts.add(part.group());
+            if (parts.equals(tokens)) {
+                exact.add(person);
+                continue;
+            }
+            boolean all = true;
+            for (String token : tokens) {
+                boolean matched = false;
+                for (String part : parts) {
+                    if (part.equals(token) || part.startsWith(token)
+                            || (token.length() >= 4 && part.length() >= 4 && token.charAt(0) == part.charAt(0)
+                                && withinEdits(token, part, token.length() >= 8 ? 2 : 1))) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    all = false;
+                    break;
+                }
+            }
+            if (all) partial.add(person);
+        }
+        return exact.isEmpty() ? List.copyOf(partial) : List.copyOf(exact);
+    }
+
+    /** A run of letters (any script) of at least two; a single letter (a possessive "s", an initial) is not a word. */
+    private static final Pattern REFERENCE_WORD = Pattern.compile("\\p{L}{2,}");
+
+    /** Words that refer to the signed-in user rather than name anyone ("me", "my own", "the current user"). */
+    private static final Set<String> USER_WORDS = Set.of("me", "my", "mine", "myself", "own", "you", "your", "yours",
+            "yourself", "self", "user", "current", "signed", "logged", "the", "in");
+
+    /**
+     * True when the model's words for a person mean the signed-in user, not someone to search for: such words are
+     * resolved to the authenticated account, never matched against the names in the user's scope ("me" is not the
+     * beginning of "Meera").
+     */
+    static boolean refersToUser(String words) {
+        if (words == null) return false;
+        boolean any = false;
+        for (Matcher token = REFERENCE_WORD.matcher(words.toLowerCase(Locale.ROOT)); token.find(); ) {
+            if (!USER_WORDS.contains(token.group())) return false;
+            any = true;
+        }
+        return any;
+    }
+
+    /** The handle for a person of the actor's current scope (issued in this table). */
+    String handleOf(Person person) {
+        return table.handleFor(person);
+    }
+
     /** True if text still contains a name this object knows (it should not, after {@link #hide}). */
     boolean containsKnownName(String text) {
         if (text == null) return false;
         for (Candidate candidate : candidates) {
             if (candidate.pattern().matcher(text).find()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * True if text names someone who was in the actor's scope when this object was made but is not in
+     * {@code currentVisible} now (a reporting change or revoked grant during the turn): such text is not shown, as a
+     * handle of theirs is not revealed ({@link #reveal}).
+     */
+    boolean namesSomeoneNoLongerVisible(String text, List<Person> currentVisible) {
+        if (text == null) return false;
+        Set<String> now = new HashSet<>();
+        for (Person person : currentVisible == null ? List.<Person>of() : currentVisible) {
+            if (person != null && person.name() != null) now.add(person.key());
+        }
+        for (Candidate candidate : candidates) {
+            if (!now.contains(candidate.person().key()) && candidate.pattern().matcher(text).find()) return true;
         }
         return false;
     }

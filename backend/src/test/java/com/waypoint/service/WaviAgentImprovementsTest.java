@@ -173,7 +173,9 @@ class WaviAgentImprovementsTest {
         assertThat(ask(fixture, "how many things need me in all?"))
                 .isEqualTo("You have 7 items waiting in all: 3 timesheets, 2 profile changes and 2 document requests.");
         assertThat(rejected).isEmpty();
-        assertThat(model.lastToolResults().getFirst()).contains("In total: 7 items");
+        // The review and document queues (7, as the dashboard counts them) and HR's own rejected timesheet: one total.
+        assertThat(model.lastToolResults().getFirst())
+                .contains("In total: 8 items waiting for your action (7 in your review and document queues and 1 own timesheet).");
     }
 
     @Test
@@ -217,25 +219,43 @@ class WaviAgentImprovementsTest {
                 : say("Some timesheets are waiting for you."));
         String fallback = ask(fixture(WaviEvaluationWorld.HR, vague), "approve everything waiting for me and tell me how many");
         // ...and no other system answers in its place: the user is told no verified answer could be given.
-        assertThat(fallback).doesNotContain("Some timesheets are waiting for you.").isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+        assertThat(fallback).doesNotContain("Some timesheets are waiting for you.").startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
         assertThat(vague.calls).hasValue(3);
     }
 
     @Test
-    void theTotalsToolIsOfferedToReviewersOnlyAndAnEmployeeCannotUseItEvenIfForged() {
-        Script employee = new Script(call -> call == 1 ? use(call("t1", WaviAgentTools.GET_WORK_TOTALS, Map.of())) : say("I can't show that."));
+    void everyRoleGetsItsPendingWorkWithServerTotalsAndAnEmployeeOnlyTheirOwn() {
+        String said = "You have 1 item to do: your timesheet for 2026-10-12 to 2026-10-18 was rejected and needs "
+                + "resubmitting. 2 of your timesheets are awaiting review.";
+        Script employee = new Script(call -> call == 1 ? use(call("t1", WaviAgentTools.GET_WORK_TOTALS, Map.of())) : say(said));
         var fixture = fixture(WaviEvaluationWorld.EMPLOYEE, employee);
-        ask(fixture, "how many items need me?");
-        assertThat(employee.offered.getFirst()).extracting(ClaudeChatClient.ToolDefinition::name).doesNotContain(WaviAgentTools.GET_WORK_TOTALS);
-        assertThat(employee.lastToolResults().getFirst()).contains("not available");
-        assertThat(fixture.executed()).doesNotContain(WaviAgentTools.GET_WORK_TOTALS);
+        List<WaviAgentLoop.Rejection> rejected = new ArrayList<>();
+        fixture.loop().observeRejections(rejected::add);
+        assertThat(ask(fixture, "what do i still need to do?")).isEqualTo(said);
+        assertThat(rejected).isEmpty();
+        assertThat(employee.offered.getFirst()).extracting(ClaudeChatClient.ToolDefinition::name).contains(WaviAgentTools.GET_WORK_TOTALS);
+        assertThat(fixture.executed()).contains(WaviAgentTools.GET_WORK_TOTALS);
+        // The Employee's own work, by the Timesheets page's rule, and their own submissions waiting on others: the
+        // rejected week (its partial resubmission covers other dates) and the two submitted records.
+        String result = employee.lastToolResults().getFirst();
+        assertThat(result).contains("Your own timesheets to complete or resubmit", "2026-10-12 to 2026-10-18 (rejected)",
+                        "In total: 1 item waiting for your action.", "Employee accounts have no review queues",
+                        "2 of your timesheets submitted and awaiting review.", "2026-11-02 to 2026-11-08",
+                        "In total: 2 waiting on someone else.")
+                .doesNotContain(WaviEvaluationWorld.HR.name(), WaviEvaluationWorld.COLLEAGUE.name(),
+                        WaviEvaluationWorld.EMPLOYEE.name());
+
         Script admin = new Script(call -> call == 1 ? use(call("t1", WaviAgentTools.GET_WORK_TOTALS, Map.of()))
-                : say("There are 6 items waiting in your organization."));
+                : say("There are 8 items waiting in your organization, and 1 document request is your own step."));
         var adminFixture = fixture(WaviEvaluationWorld.ADMIN, admin);
-        assertThat(ask(adminFixture, "how many items are waiting company-wide?")).contains("6 items");
-        // Documents: the requests whose workflow step the Admin takes, counted from the same list the Admin's document
-        // queue shows (here the 1 assigned to the Admin to prepare), never from a separate summary figure.
-        assertThat(admin.lastToolResults().getFirst()).contains("in your organization").contains("In total: 6 items");
+        assertThat(ask(adminFixture, "how many items are waiting company-wide?")).contains("8 items");
+        // Documents: the organization's "Needs action" list, as the Document Requests page and the dashboard count it,
+        // with the part that is the Admin's own step (here the 1 assigned to the Admin to prepare) said separately.
+        assertThat(admin.lastToolResults().getFirst()).contains("in your organization")
+                .contains("Document requests needing action in your organization: 3 (1 whose current step is yours; 2 "
+                        + "assigned to others, which you can also handle as Company Admin)")
+                .contains("In total: 8 items waiting for your action.")
+                .contains("Of these, your own steps: 1 (by kind of work: preparation");
     }
 
     @Test
@@ -259,7 +279,58 @@ class WaviAgentImprovementsTest {
         String shown = model.lastToolResults().getFirst();
         assertThat(shown).contains("[P1]").doesNotContain("Asha", "Ravi", "[P2]");
         assertThat(model.offered.getFirst().stream().filter(tool -> tool.name().equals(WaviTools.GET_TEAM_TIMESHEETS)).findFirst().orElseThrow()
-                .inputSchema().toString()).contains("person").contains("^P[0-9]{1,4}$");
+                .inputSchema().toString()).contains("person").contains("own words");
+    }
+
+    @Test
+    void thePersonArgumentMayBeTheUsersOwnWordsAndTheServerResolvesThemOnlyAmongPeopleInScope() {
+        // Lowercase, partial or misspelled: one general rule, resolved by the server among the people HR may see.
+        Script model = new Script(call -> switch (call) {
+            case 1 -> use(call("t1", WaviTools.GET_TEAM_TIMESHEETS, Map.of("person", "ravy")),
+                    call("t2", WaviTools.GET_TEAM_TIMESHEETS, Map.of("person", "ra")),
+                    call("t3", WaviTools.GET_TEAM_TIMESHEETS, Map.of("person", "Former Report")));
+            default -> say("Here is [P1]'s list.");
+        });
+        var fixture = fixture(WaviEvaluationWorld.HR, model);
+        ask(fixture, "what about ravy's timesheets");
+        List<String> shown = model.lastToolResults();
+        assertThat(shown).hasSize(3);
+        // One match: the read runs for that person, and the model sees only a handle.
+        assertThat(shown.get(0)).contains("person=[P").doesNotContain("Ravi", "Asha");
+        // Several matches: candidates as handles, for the model to ask about; nothing runs.
+        assertThat(shown.get(1)).contains("Several people this user may see match").doesNotContain("Ravi", "Asha");
+        // Someone outside HR's current scope resolves exactly like nobody: nothing about them is revealed.
+        assertThat(shown.get(2)).contains("No one matching that among the people this user may see")
+                .doesNotContain("Former");
+        assertThat(fixture.executed()).containsExactly(WaviTools.GET_TEAM_TIMESHEETS);
+    }
+
+    @Test
+    void aNameKeptOnlyForMaskingIsNeverAPersonFilterAndNeverMatchedByName() {
+        // A reporting manager known only by name (no account in scope) is masked in text, but it is not someone whose
+        // records may be looked up: neither a handle nor the user's words may resolve to it.
+        var table = new WaviPersonHandles.Registry(java.time.Duration.ofHours(3), 10).table("hr-a1", "session-x", 0);
+        var account = new WaviPersonHandles.Person("u-1", "Dana Shore");
+        var nameOnly = new WaviPersonHandles.Person(null, "Morgan Vale");
+        var visible = List.of(account, nameOnly);
+        var handles = new WaviPersonHandles(table, visible);
+        assertThat(handles.matchReference("morgan", visible)).isEmpty();
+        assertThat(handles.matchReference("dana", visible)).containsExactly(account);
+        String masked = handles.handleOf(nameOnly);
+        WaviPersonHandles.Person resolved = handles.resolve(masked, visible);
+        // Whatever the table returns, it carries no account, so the loop refuses it before any tool runs.
+        assertThat(resolved == null || resolved.userId() == null).isTrue();
+    }
+
+    @Test
+    void workflowFieldRulesComeFromTheApplicationsOwnRequestValidation() {
+        String rules = WaviWorkflowGuide.formRules("TIMESHEET_ENTRY");
+        assertThat(rules).contains("Hours worked cannot exceed 24 hours per day", "one of Work, Sick leave", "(required)")
+                // In the page's words: what the user chooses, never record codes or identifiers.
+                .contains("how it is saved: Save draft keeps it as a draft", "supporting documents (optional)")
+                .doesNotContain("DRAFT, SUBMITTED", "document ids", "SICK_LEAVE");
+        assertThat(WaviWorkflowGuide.formRules("PROFILE_CHANGE")).isNotBlank();
+        assertThat(WaviWorkflowGuide.formRules("NOT_A_TOPIC")).isNull();
     }
 
     @Test
@@ -292,13 +363,13 @@ class WaviAgentImprovementsTest {
         List<String> shown = model.lastToolResults();
         assertThat(shown).hasSize(3);
         assertThat(shown.get(0)).contains("not valid in this conversation").doesNotContain("Ravi", "Asha");
-        assertThat(shown.get(1)).contains("not valid in this conversation");
+        assertThat(shown.get(1)).contains("No one matching that among the people this user may see");
         assertThat(shown.get(2)).contains("does not take a person argument");
         assertThat(fixture.executed()).isEmpty();
     }
 
     @Test
-    void historyUsesOneScopeSnapshotAndRechecksBeforeSending() {
+    void historyUsesOneScopeReadPerRequest() {
         AtomicInteger reads = new AtomicInteger();
         AtomicInteger readsAtFirstCall = new AtomicInteger();
         Script model = new Script(call -> {
@@ -316,11 +387,12 @@ class WaviAgentImprovementsTest {
                     reads.incrementAndGet();
                     return people(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.COLLEAGUE);
                 }));
-        assertThat(readsAtFirstCall).hasValue(2);
+        // One read of the people in scope per request: each replayed exchange is matched against that current scope.
+        assertThat(readsAtFirstCall).hasValue(1);
     }
 
     @Test
-    void changedScopeBlocksHistoryBeforeTheModelSeesIt() {
+    void anEarlierExchangeIsNeverReplayedVerbatimUnderAChangedScope() {
         AtomicInteger reads = new AtomicInteger();
         Script model = new Script(call -> say("Hello."));
         var fixture = fixture(WaviEvaluationWorld.HR, model);
@@ -330,8 +402,12 @@ class WaviAgentImprovementsTest {
                 new WaviAgentLoop.Scope("scope-change", () -> reads.incrementAndGet() == 1
                         ? people(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.COLLEAGUE)
                         : people(WaviEvaluationWorld.EMPLOYEE)));
-        assertThat(outcome.reason()).isEqualTo("scope-changed");
-        assertThat(model.calls).hasValue(0);
+        // Exchanges are replayed only when recorded under exactly the current scope (WaviPersonHandles exchangeFor);
+        // these were not, so the model is told only that an earlier turn exists - never what it said.
+        assertThat(outcome.answered()).isTrue();
+        // Two scope reads: when the turn starts, and once before the answer is shown (revocation takes effect).
+        assertThat(reads).hasValue(2);
+        assertThat(model.calls).hasValue(1);
     }
 
     @Test
@@ -383,10 +459,11 @@ class WaviAgentImprovementsTest {
         assertThat(String.valueOf(model.requests.get(1).getLast().get("content"))).contains("The question names [P1]")
                 .contains("person-aware tool");
         assertThat(model.calls).hasValue(3);
-        // Only once: a second unaddressed answer is accepted as it is.
+        // Only once, and an answer that still leaves the named person unaddressed is never accepted silently: the user
+        // gets the honest unverified reply instead (an incomplete answer is not shown after its correction fails).
         Script stubborn = new Script(call -> say("Those timesheets are waiting for your review."));
         assertThat(ask(fixture(WaviEvaluationWorld.HR, stubborn), "how many timesheets does Ravi Teja have pending?"))
-                .isEqualTo("Those timesheets are waiting for your review.");
+                .isNotEqualTo("Those timesheets are waiting for your review.");
         assertThat(stubborn.calls).hasValue(2);
     }
 

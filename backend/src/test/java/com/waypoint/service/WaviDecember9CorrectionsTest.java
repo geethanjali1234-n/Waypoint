@@ -143,16 +143,22 @@ class WaviDecember9CorrectionsTest {
 
         MyHrChatResponse list = clients.service.reviewQueueItemsResponse(ADMIN, WaviTools.ReviewQueue.DOCUMENT_REQUESTS);
 
-        // Exactly two are waiting for the Admin: one approval (organization-wide) and one assigned to them.
-        assertThat(list.message()).startsWith("2 document requests from 2 people are waiting for you "
-                + "(1 awaiting Company Admin approval in your organization; 1 assigned to you to act on):");
+        // The approval, the one assigned to the Admin, and the two on the Admin's "Needs action" page that HR was
+        // asked to handle: each said for what it is, so the organization's count is never taken for the Admin's own.
+        assertThat(list.message()).startsWith("4 document requests from 2 people are waiting for action in your organization "
+                + "(1 awaiting Company Admin approval in your organization; 1 assigned to you to act on; 2 assigned to "
+                + "others, which you can also handle as Company Admin):");
+        assertThat(list.message()).contains("(awaiting preparation by Test HR; you can also handle it as Company Admin)")
+                .contains("(awaiting I-983 review by Test HR; you can also handle it as Company Admin)")
+                .contains("Needs action (Document Requests page and the dashboard): 3 (1 assigned to you; 2 assigned to others")
+                .contains("Status Pending (Document Requests page, the whole organization): 2")
+                .contains("Requiring your own action (the current step is yours): 2");
         assertThat(list.message()).contains("Test Employee - Experience letter, requested Tue Dec 1, 2026 (awaiting your approval)")
                 .contains("Test HR - Verification letter, requested Tue Dec 1, 2026 (for you to prepare)");
         // The submitted direct-deposit form is not an approval: it is reported as open with no defined step.
         assertThat(list.message()).doesNotContain("Direct deposit authorization (awaiting");
-        assertThat(list.message()).contains("In all, 5 document requests are open in your organization; the other 3 "
-                        + "aren't waiting for you")
-                .contains("1 awaiting preparation").contains("1 awaiting I-983 review")
+        assertThat(list.message()).contains("In all, 5 document requests are open in your organization; the other 1 "
+                        + "isn't waiting for you")
                 .contains("1 open, with no further workflow step defined");
     }
 
@@ -179,7 +185,7 @@ class WaviDecember9CorrectionsTest {
         MyHrChatResponse list = clients.service.reviewQueueItemsResponse(HR, WaviTools.ReviewQueue.DOCUMENT_REQUESTS);
 
         // HR: the PENDING request assigned to them and the Signed I-983 to review; never the Admin's approval.
-        assertThat(list.message()).startsWith("2 document requests from 1 person are waiting for your review:");
+        assertThat(list.message()).startsWith("2 document requests from 1 person are waiting for your action:");
         assertThat(list.message()).contains("Signed I-983, requested Tue Dec 1, 2026 (for your I-983 review)")
                 .contains("Salary letter, requested Tue Dec 1, 2026 (for you to prepare)")
                 .doesNotContain("Experience letter").doesNotContain("Verification letter");
@@ -321,7 +327,7 @@ class WaviDecember9CorrectionsTest {
         run(WaviEvaluationWorld.HR, claude, "what is open?");
         String result = String.valueOf(claude.requests.get(1));
         // Requests addressed to HR are HR's to prepare; the one addressed to the Admin waits on the Admin, not on HR.
-        assertThat(result).contains("status FOUND").contains("next step: awaiting preparation | waiting on: you")
+        assertThat(result).contains("status FOUND").contains("next step: awaiting preparation | action type preparation (provide or prepare the document) | waiting on: you")
                 .contains("waiting on: [[V1]]");
     }
 
@@ -365,9 +371,13 @@ class WaviDecember9CorrectionsTest {
 
     @Test
     void aCorrectionStartsOnlyWhenItCanAlsoBeVerified() {
-        WaviAgentLoop loop = WaviAgentLoop.withRecordTools(new Script(call -> say("x")), ALLOW,
-                WaviAgentLoop.Settings.defaults(true), Clock.systemUTC());
-        assertThat(WaviAgentLoop.Settings.defaults(true).deadline()).isEqualTo(Duration.ofSeconds(20));
+        // A 20 s deadline (the earlier default; the default is now 30 s) keeps the timing arithmetic below concrete.
+        WaviAgentLoop.Settings defaults = WaviAgentLoop.Settings.defaults(true);
+        WaviAgentLoop.Settings twentySeconds = new WaviAgentLoop.Settings(true, defaults.maxModelCalls(), defaults.maxToolCalls(),
+                Duration.ofSeconds(20), defaults.maxOutputTokens(), defaults.maxTotalTokens(), defaults.maxToolResultChars(),
+                defaults.maxTotalToolChars(), defaults.maxHistoryMessages(), defaults.perUserPerHour(), defaults.maxConcurrent(),
+                defaults.breakerThreshold(), defaults.breakerPause());
+        WaviAgentLoop loop = WaviAgentLoop.withRecordTools(new Script(call -> say("x")), ALLOW, twentySeconds, Clock.systemUTC());
         assertThat(WaviAgentLoop.DEFAULT_VERIFICATION_RESERVE).isEqualTo(Duration.ofSeconds(8));
         // The November approval follow-up: a 5.5 s answer and a 4.8 s review so far, correction considered at 16 s.
         WaviAgentLoop.Timing timing = new WaviAgentLoop.Timing();
@@ -413,7 +423,7 @@ class WaviDecember9CorrectionsTest {
         WaviAgentLoop.Outcome outcome = run(WaviEvaluationWorld.ADMIN, claude, fast(Duration.ofMillis(1500)),
                 Duration.ZERO, "who submitted timesheets this week?");
 
-        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.UNVERIFIED);
+        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.FALLBACK);
         assertThat(outcome.text()).doesNotContain("Nothing to report");
         assertThat(claude.requests).as("no correction call").hasSize(2);
         assertThat(claude.reviews.get()).isEqualTo(1);
@@ -427,7 +437,7 @@ class WaviDecember9CorrectionsTest {
         }, review -> "UNSUPPORTED", 0, 0);
         WaviAgentLoop.Outcome outcome = run(WaviEvaluationWorld.ADMIN, claude, "who submitted timesheets this week?");
 
-        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.UNVERIFIED);
+        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.FALLBACK);
         assertThat(claude.reviews.get()).as("only the first answer was reviewed").isEqualTo(1);
     }
 }

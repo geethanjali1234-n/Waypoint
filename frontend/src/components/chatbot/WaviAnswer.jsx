@@ -1,45 +1,89 @@
 import { useId, useState } from 'react';
-import { COLLAPSE_AFTER, COLLAPSED_ROWS, emphasisParts, structureAnswer } from './waviAnswerFormat';
+import { COLLAPSE_AFTER, COLLAPSED_ROWS, answerBlocks, emphasisParts, isStructured } from './waviAnswerFormat';
 
 /** The server's words, with paired "**" emphasis shown as bold. Nothing else is added or inferred. */
 function Text({ text }) {
   return emphasisParts(text).map((part, index) => (part.bold ? <strong key={index}>{part.text}</strong> : part.text));
 }
 
-function AnswerList({ group }) {
+/** One row: the server's own number for a numbered row, its text, then its continuation lines and nested lists in order. */
+function Row({ row }) {
+  return (
+    <li className="wp-wavi-row">
+      {row.marker && <span className="wp-wavi-row__number">{row.marker} </span>}
+      <Text text={row.text} />
+      {row.parts.map((part, index) => (part.list
+        ? <Rows key={index} list={part.list} nested />
+        : <span key={index} className="wp-wavi-row__more"><Text text={part.line} /></span>))}
+    </li>
+  );
+}
+
+function Rows({ list, nested = false, id, limit }) {
+  const Tag = list.ordered ? 'ol' : 'ul';
+  const rows = limit ? list.items.slice(0, limit) : list.items;
+  return (
+    <Tag id={id} className={`wp-wavi-rows${nested ? ' wp-wavi-rows--nested' : ''}`}>
+      {rows.map((row, index) => <Row key={index} row={row} />)}
+    </Tag>
+  );
+}
+
+function AnswerList({ list }) {
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
-  const collapsible = group.rows.length > COLLAPSE_AFTER;
-  const visible = collapsible && !expanded ? group.rows.slice(0, COLLAPSED_ROWS) : group.rows;
+  const collapsible = list.items.length > COLLAPSE_AFTER;
   return (
     <div className="wp-wavi-group">
-      {group.title && <p className="wp-wavi-group__title"><Text text={group.title} /></p>}
-      <ul id={listId} className="wp-wavi-rows">
-        {visible.map((row, index) => <li key={index} className="wp-wavi-row"><Text text={row} /></li>)}
-      </ul>
+      {list.title && <p className="wp-wavi-group__title"><Text text={list.title} /></p>}
+      <Rows list={list} id={listId} limit={collapsible && !expanded ? COLLAPSED_ROWS : 0} />
       {collapsible && (
         <button type="button" className="wp-wavi-toggle" aria-expanded={expanded} aria-controls={listId}
           onClick={() => setExpanded(!expanded)}>
-          {expanded ? 'Show fewer' : `Show all ${group.rows.length} records`}
+          {expanded ? 'Show fewer' : `Show all ${list.items.length}`}
         </button>
       )}
     </div>
   );
 }
 
+function AnswerTable({ table }) {
+  return (
+    <div className="wp-wavi-group">
+      {table.title && <p className="wp-wavi-group__title"><Text text={table.title} /></p>}
+      <div className="wp-wavi-table-wrap">
+        <table className="wp-wavi-table">
+          {table.header && (
+            <thead><tr>{table.header.map((cell, index) => <th key={index} scope="col"><Text text={cell} /></th>)}</tr></thead>
+          )}
+          <tbody>
+            {table.rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>{row.map((cell, index) => <td key={index}><Text text={cell} /></td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+const PARAGRAPH_CLASS = { lead: 'wp-wavi-answer__lead', title: 'wp-wavi-group__title', note: 'wp-wavi-note' };
+
 /**
- * One assistant reply, rendered faithfully: the opening sentence(s) first and prominent, each "- " line on its own
- * row, and closing notes as small text. Long lists open on their first rows with "Show all". Plain replies render as
- * text, exactly as sent.
+ * One assistant reply, rendered faithfully and IN ORDER: each paragraph, list and table where the server put it,
+ * nested lists inside their row, the opening sentence(s) prominent and later lines as small text. Long lists open on
+ * their first rows with "Show all". Plain replies render as text, exactly as sent.
  */
 export default function WaviAnswer({ text }) {
-  const { lead, groups, notes } = structureAnswer(text);
-  if (groups.length === 0) return <span className="wp-wavi-plain"><Text text={text} /></span>;
+  const blocks = answerBlocks(text);
+  if (!isStructured(blocks)) return <span className="wp-wavi-plain"><Text text={text} /></span>;
   return (
     <div className="wp-wavi-answer">
-      {lead.map((line, index) => <p key={index} className="wp-wavi-answer__lead"><Text text={line} /></p>)}
-      {groups.map((group, index) => <AnswerList key={index} group={group} />)}
-      {notes.map((note, index) => <p key={index} className="wp-wavi-note"><Text text={note} /></p>)}
+      {blocks.map((block, index) => {
+        if (block.type === 'list') return <AnswerList key={index} list={block} />;
+        if (block.type === 'table') return <AnswerTable key={index} table={block} />;
+        return <p key={index} className={PARAGRAPH_CLASS[block.role]}><Text text={block.text} /></p>;
+      })}
     </div>
   );
 }

@@ -138,7 +138,8 @@ class WaviRecordCoverageTest {
                 "SUBMITTED and APPROVED timesheets submitted in the last 30 days",
                 "by employment type: FULL_TIME 2, INTERNSHIP 1", "by account status: ACTIVE 2, INACTIVE 1");
         assertThat(result.evidence().matchingRecords()).isEqualTo(3);
-        assertThat(result.evidence().rows()).extracting(WaviToolResult.Row::subject).contains("Ann One", "Mo");
+        // People outside the actor's people scope are private values (filled in locally), so compare them unmarked.
+        assertThat(result.evidence().rows()).extracting(row -> WaviDataMinimizer.unmark(row.subject())).contains("Ann One", "Mo");
     }
 
     @Test
@@ -169,6 +170,8 @@ class WaviRecordCoverageTest {
         when(former.status()).thenReturn(ProfileChangeStatus.PENDING);
         when(former.requestedAt()).thenReturn(LocalDateTime.of(2026, 11, 20, 9, 0));
         when(sources.profileChangesToReview(HR)).thenReturn(List.of(former));
+        // ProfileChangeRequestService's own decide rule says HR may approve or reject it now.
+        when(sources.decidableProfileChangeIds(HR)).thenReturn(java.util.Set.of("pcr-1"));
         WaviToolResult result = tool(sources, WaviRecordTools.GET_PROFILE_CHANGE_REQUESTS)
                 .execute(HR, WaviToolArguments.Validated.EMPTY, new WaviTool.Context(LocalDate.now()));
         assertThat(result.text()).contains("match: 1", "PENDING", "awaiting your review");

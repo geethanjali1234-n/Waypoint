@@ -103,7 +103,7 @@ class WaviBusinessCapabilityTest {
         assertThat(first).contains("status PARTIAL", "Document requests you can see that match: 90",
                 "EMPLOYMENT_VERIFICATION 60", "OTHER 30", "overdue 10",
                 "Who they are waiting on (all matching records): you 60 | someone else 30 |",
-                "Requests per person who asked for a document or was asked to provide one, by status");
+                "Requests per person they are about, by status");
         // Each person's records by status, for ALL 90 records - on page 1 and again on page 2.
         assertThat(perPerson(first).values()).containsExactlyInAnyOrder("60 | APPROVED 20 | PENDING 40", "30 | PENDING 30");
         assertThat(perPerson(second)).isEqualTo(perPerson(first));

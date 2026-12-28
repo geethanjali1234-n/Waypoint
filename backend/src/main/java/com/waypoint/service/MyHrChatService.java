@@ -980,11 +980,14 @@ public class MyHrChatService {
                        ? (answered.arguments().containsKey("attempt") ? turn.previousState.pending()
                           : turn.previousState.pending().merge(message)) : WaviClarification.from(message, answered.arguments())) : null;
             // Server-side only, bound to this stamped turn; never sent to or accepted from the browser.
+            // Persist opaque handle/replay snapshot only when the encrypted shared MongoDB dialogue store is active.
+            WaviDialogueStore.ReplaySnapshot replay = (agentLoop != null && dialogueStore instanceof WaviMongoDialogueStore)
+                    ? agentLoop.replaySnapshot(actor, session.fingerprint()) : null;
             boolean saved = dialogueStore.recordIfUnchanged(actor, session, new WaviDialogueStore.State(turnId,
                     answered == null ? WaviDialogueStore.NO_STATE : answered.tool(),
                     answered == null ? Map.of() : answered.arguments(), clock.instant(), pending,
                     answered == null || answered.referenceDate() == null ? LocalDate.now(clock) : answered.referenceDate(),
-                    null, answered == null ? List.of() : answered.citations()),
+                    null, answered == null ? List.of() : answered.citations(), replay),
                     turn.dialogueRevision, clock.instant());
             if (!saved) log.info("{} dialogue-state=concurrent-turn-not-saved", PROVIDER_USED_MARKER);
         }
@@ -995,12 +998,13 @@ public class MyHrChatService {
 
     // --- Payroll readiness (get_payroll_readiness): the existing readiness service, HR and Company Admin only ------
 
-    static final String PAYROLL_REVIEWERS_ONLY = "Payroll readiness is available only to HR and Company Admin accounts.";
+    static final String PAYROLL_REVIEWERS_ONLY = "Payroll readiness is available to HR and Company Admin accounts, and to "
+            + "employees a Company Admin has given View payroll readiness access.";
     private static final String PAYROLL_UNAVAILABLE = "Payroll readiness information is unavailable right now.";
 
     /** Readiness summary, cutoff or the people not yet ready, for the current or a named payroll month. */
     String payrollReadinessReply(VerifiedMyHrActor actor, WaviTools.PayrollReadinessAsk ask, java.time.YearMonth month) {
-        if (!isReviewer(actor)) return PAYROLL_REVIEWERS_ONLY;
+        if (!readinessViewer(actor)) return PAYROLL_REVIEWERS_ONLY;
         if (payrollReadinessService == null) return PAYROLL_UNAVAILABLE;
         boolean analysis = ask == WaviTools.PayrollReadinessAsk.PERCENT || ask == WaviTools.PayrollReadinessAsk.EXPLAIN
                 || ask == WaviTools.PayrollReadinessAsk.ACTIONS || ask == WaviTools.PayrollReadinessAsk.PARTIAL;
@@ -1079,8 +1083,12 @@ public class MyHrChatService {
         return " The cutoff was " + cutoff + " (" + -days + (days == -1 ? " day" : " days") + " ago).";
     }
 
-    /** "in your organization" (Company Admin) or "for you and your active direct reports" (HR): the readiness scope. */
+    /**
+     * "in your organization" (Company Admin), "for you and your active direct reports" (HR) or, for an employee with
+     * delegated View payroll readiness, the people that grant covers: the readiness scope.
+     */
     private static String readinessScope(VerifiedMyHrActor actor) {
+        if (actor.role() == UserRole.EMPLOYEE) return "among the people your payroll readiness access covers";
         return actor.role() == UserRole.HR ? "for you and your active direct reports" : "in your organization";
     }
 
@@ -1179,7 +1187,13 @@ public class MyHrChatService {
                     reply.append("\n").append(step++).append(". Your own timesheet is not ready (")
                             .append(readinessStateLabel(own.readinessState())).append("): complete or correct it on Timesheets.");
                 }
-                if (reviewerAction > 0) {
+                if (reviewerAction > 0 && !isReviewer(actor)) {
+                    // A readiness grant is view access: approving is the follow-up of whoever reviews those timesheets.
+                    reply.append("\n").append(step++).append(". ").append(reviewerAction)
+                            .append(reviewerAction == 1 ? " employee has" : " employees have")
+                            .append(" submitted timesheets awaiting approval; whoever reviews their timesheets approves or "
+                                    + "rejects them, and approval helps only when it covers the required period.");
+                } else if (reviewerAction > 0) {
                     reply.append("\n").append(step++).append(". Review and approve or reject the submitted timesheets of ")
                             .append(reviewerAction).append(reviewerAction == 1 ? " employee" : " employees")
                             .append(" awaiting approval (Timesheets). This is HR/Company Admin follow-up; approval helps only "
@@ -1191,9 +1205,13 @@ public class MyHrChatService {
                             + "timesheets, or correct and resubmit rejected ones. You can't do this for them.");
                 }
                 if (reminders > 0) {
+                    // Sending is PayrollReadinessService's own permission check: reviewers, or the reminders grant.
+                    boolean canRemind = isReviewer(actor) || liveDelegatedCapabilities(actor)
+                            .contains(OrganizationAccessService.Permission.PAYROLL_READINESS_SEND_REMINDERS);
                     reply.append("\n").append(step++).append(". Payroll Readiness shows ").append(reminders)
-                            .append(reminders == 1 ? " employee" : " employees").append(" eligible for a reminder; you can send "
-                            + "reminders with Send Reminder on that page.");
+                            .append(reminders == 1 ? " employee" : " employees").append(canRemind
+                                    ? " eligible for a reminder; you can send reminders with Send Reminder on that page."
+                                    : " eligible for a reminder; sending reminders needs Send payroll readiness reminders access.");
                 }
                 reply.append("\n").append(step).append(cutoffPassed ? ". Check Payroll Readiness again once these are resolved."
                         : ". Check Payroll Readiness again before the cutoff.").append(cutoffPassed ? "" : cutoff)
@@ -1459,7 +1477,7 @@ public class MyHrChatService {
         // Facts from the existing services, each counted once.
         MyHrTimesheetQueueSummary timesheets = timesheetService.queueSummary(actor.userId());
         MyHrProfileChangeQueueSummary changes = profileChangeRequestService.queueSummary(actor.userId());
-        MyHrDocumentRequestQueueSummary documents = documentRequestService == null ? null : documentRequestService.queueSummary(actor.userId());
+        MyHrDocumentRequestQueueSummary documents = documentRequestService == null ? null : documentQueue(actor.userId());
         int documentsWaiting = documents == null ? 0 : admin ? documents.pendingAdminApproval()
                 : documentsWaitingOnUser(actor);
         List<com.waypoint.dto.myhr.EmployeeSummaryResponse> people = teamScope(actor);
@@ -2927,7 +2945,8 @@ public class MyHrChatService {
         if (cutoff || readiness) {
             return new MyHrChatResponse(payrollReadinessReply(actor, cutoff ? WaviTools.PayrollReadinessAsk.CUTOFF
                     : WaviTools.PayrollReadinessAsk.SUMMARY, null))
-                    .withActions(isReviewer(actor) ? List.of(MyHrConversationIntents.Page.PAYROLL_READINESS.name()) : List.of());
+                    .withActions(payrollReadinessPageOpen(actor)
+                            ? List.of(MyHrConversationIntents.Page.PAYROLL_READINESS.name()) : List.of());
         }
         MyHrConversationIntents.Page page = MyHrConversationIntents.navigationTarget(normalized);
         if (page != null) {
@@ -2935,7 +2954,7 @@ public class MyHrChatService {
             turn.permitExternalUse();
             // Only pages the verified role has; a page it lacks gets no button.
             return viaTools(actor, turn, WaviRouterDecision.Intent.NAVIGATE, WaviTools.OPEN_PAGE,
-                    Map.of("page", page.name()), () -> page.availableTo(actor.role())
+                    Map.of("page", page.name()), () -> page.availableTo(actor.role(), liveDelegatedCapabilities(actor))
                     ? new MyHrChatResponse(MyHrConversationIntents.navigationReply(page)).withActions(List.of(page.name()))
                     : new MyHrChatResponse(MyHrConversationIntents.unavailablePageReply(page, actor.role()))
                     .withActions(List.of()));
@@ -2974,11 +2993,10 @@ public class MyHrChatService {
         if (term != null) {
             log.info("{} provider=none definition={}", PROVIDER_USED_MARKER, term);
             turn.permitExternalUse();
-            boolean reviewer = actor.role() == UserRole.HR || actor.role() == UserRole.COMPANY_ADMIN;
             return viaTools(actor, turn, WaviRouterDecision.Intent.EXPLAIN, WaviTools.EXPLAIN_TERM,
                     Map.of("term", term.name()),
                     () -> new MyHrChatResponse(MyHrConversationIntents.definitionReply(term, actor.role()))
-                            .withActions(term == MyHrConversationIntents.Term.PAYROLL_READINESS && reviewer
+                            .withActions(term == MyHrConversationIntents.Term.PAYROLL_READINESS && payrollReadinessPageOpen(actor)
                                     ? List.of(MyHrConversationIntents.Page.PAYROLL_READINESS.name())
                                     : List.of(MyHrConversationIntents.Page.TIMESHEETS.name())));
         }
@@ -3338,7 +3356,13 @@ public class MyHrChatService {
             }
         }
 
-        StringBuilder reply = new StringBuilder("Employees don't approve anything in Waypoint, so nothing is waiting for your "
+        // An employee a Company Admin granted timesheet review (Delegated Access) does approve timesheets: what waits for
+        // that decision is the same delegated part every reviewer's count uses (delegatedOnlyReviewable).
+        List<com.waypoint.dto.myhr.TimesheetResponse> delegatedReviews = delegatedOnlyReviewable(actor);
+        boolean reviewGrant = !delegatedReviews.isEmpty() || holdsDelegatedTimesheetReview(actor);
+        StringBuilder reply = new StringBuilder(reviewGrant ? delegatedReviewSummary(delegatedReviews)
+                + "\nYour own open items:\nNeeds your action:"
+                : "Employees don't approve anything in Waypoint, so nothing is waiting for your "
                 + "approval. Your own open items:\nNeeds your action:");
         boolean anyAction = false;
         if (!toFix.isEmpty()) {
@@ -3370,12 +3394,41 @@ public class MyHrChatService {
                 + plural((int) profileWaiting, "request") + " awaiting HR." : "no pending profile change requests.");
         reply.append("\n- ").append(documentsWaiting > 0 ? documentsWaiting + " document "
                 + plural((int) documentsWaiting, "request") + " awaiting HR." : "no document requests awaiting HR.");
-        log.info("{} provider=none pending-overview=true employee-action={} waiting={}", PROVIDER_USED_MARKER,
-                toFix.size() + documentsToDo.size(), awaitingReview + profileWaiting + documentsWaiting);
-        return new MyHrChatResponse(reply.toString()).withActions(List.of(
-                MyHrConversationIntents.Page.TIMESHEETS.name(),
-                MyHrConversationIntents.Page.PROFILE_CHANGE_REQUESTS.name(),
-                MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name()));
+        log.info("{} provider=none pending-overview=true employee-action={} waiting={} delegated-reviews={}", PROVIDER_USED_MARKER,
+                toFix.size() + documentsToDo.size(), awaitingReview + profileWaiting + documentsWaiting, delegatedReviews.size());
+        List<String> pages = new ArrayList<>();
+        if (reviewGrant) pages.add(MyHrConversationIntents.Page.DELEGATED_ACCESS.name());
+        pages.add(MyHrConversationIntents.Page.TIMESHEETS.name());
+        pages.add(MyHrConversationIntents.Page.PROFILE_CHANGE_REQUESTS.name());
+        pages.add(MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name());
+        return new MyHrChatResponse(reply.toString()).withActions(List.copyOf(pages));
+    }
+
+    /** Whether a Company Admin has granted this account timesheet review through Delegated Access (Organization access). */
+    private boolean holdsDelegatedTimesheetReview(VerifiedMyHrActor actor) {
+        if (actor == null || organizationAccessService == null) return false;
+        try {
+            var capabilities = organizationAccessService.capabilities(actor.userId());
+            return capabilities != null && capabilities.contains(OrganizationAccessService.Permission.TIMESHEET_REVIEW);
+        } catch (RuntimeException refused) {
+            return false;
+        }
+    }
+
+    /** The submitted timesheets waiting for an employee's decision through their delegated review access. */
+    private String delegatedReviewSummary(List<com.waypoint.dto.myhr.TimesheetResponse> waiting) {
+        if (waiting.isEmpty()) {
+            return "Waiting for your review through your delegated timesheet review access: no submitted timesheets right now.";
+        }
+        List<String> items = new ArrayList<>();
+        for (com.waypoint.dto.myhr.TimesheetResponse sheet : waiting.subList(0, Math.min(waiting.size(), MAX_LISTED_REVIEW_ITEMS))) {
+            items.add((isBlank(sheet.employeeName()) ? "an employee" : sheet.employeeName().strip()) + " ("
+                    + periodText(sheet.periodStartDate(), sheet.periodEndDate()) + ")");
+        }
+        return "Waiting for your review through your delegated timesheet review access: " + waiting.size() + " submitted "
+                + plural(waiting.size(), "timesheet") + ": " + String.join(", ", items)
+                + (waiting.size() > MAX_LISTED_REVIEW_ITEMS ? ", and " + (waiting.size() - MAX_LISTED_REVIEW_ITEMS) + " more" : "")
+                + ". Open Delegated Access and choose Timesheets to review " + (waiting.size() == 1 ? "it" : "them") + ".";
     }
 
     /**
@@ -3415,13 +3468,14 @@ public class MyHrChatService {
             return employeePendingOverview(actor);
         }
         boolean admin = actor.role() == UserRole.COMPANY_ADMIN;
-        MyHrTimesheetQueueSummary timesheets = timesheetService.queueSummary(actor.userId());
+        // What waits for this user's decision: the service's queue plus the shared delegated part.
+        int toReview = (int) timesheetsAwaitingDecision(actor, delegatedOnlyReviewable(actor));
         MyHrProfileChangeQueueSummary profileChanges = profileChangeRequestService.queueSummary(actor.userId());
         List<String> parts = new ArrayList<>();
-        parts.add(timesheets.submitted() + " submitted " + plural(timesheets.submitted(), "timesheet") + " to review");
+        parts.add(toReview + " submitted " + plural(toReview, "timesheet") + " to review");
         parts.add(profileChanges.pending() + " pending profile change " + plural(profileChanges.pending(), "request"));
         if (documentRequestService != null) {
-            MyHrDocumentRequestQueueSummary documents = documentRequestService.queueSummary(actor.userId());
+            MyHrDocumentRequestQueueSummary documents = documentQueue(actor.userId());
             int assignedToAdmin = documentsAssignedToAdmin(actor);
             parts.add(admin
                     ? documents.pendingAdminApproval() + " document " + plural(documents.pendingAdminApproval(), "request")
@@ -5163,7 +5217,7 @@ public class MyHrChatService {
         }
         // History navigation wins over the generic own-timesheet classifier below. It opens the existing page and
         // does not inspect a timesheet record. Keyword-based, so BROAD.
-        WorkflowIntent timesheetHistory = actor == null || !tier.broad() ? null
+        WaviWorkflowGuide.Topic timesheetHistory = actor == null || !tier.broad() ? null
                 : classifyTimesheetHistoryNavigation(normalizeQuestion(message));
         if (timesheetHistory != null) {
             return new MyHrChatResponse(workflowGuidance(timesheetHistory, actor.role()));
@@ -5401,12 +5455,12 @@ public class MyHrChatService {
         if (isHypotheticalPolicyQuestion(message)) return null;
         // How-to questions about Waypoint's own workflows, answered for the verified role, not from company policy.
         // "Write a reminder to my team about submitting timesheets" asks for a draft, not how to submit one.
-        WorkflowIntent workflow = actor == null || MyHrScopeGuard.isWritingTask(message) ? null
+        WaviWorkflowGuide.Topic workflow = actor == null || MyHrScopeGuard.isWritingTask(message) ? null
                 : classifyWorkflowIntent(message);
         String workflowGuidance = workflow == null ? null : workflowGuidance(workflow, actor.role());
         // Role-based how-to text is the same for everyone in the role; a personal record lookup is not.
         boolean personalised = false;
-        if (workflow == WorkflowIntent.TIMESHEET_REJECTED && workflowGuidance != null
+        if (workflow == WaviWorkflowGuide.Topic.TIMESHEET_REJECTED && workflowGuidance != null
                 && actor.role() != UserRole.COMPANY_ADMIN) {
             // What Wavi can check (the user's own most recent timesheet) before what needs the timesheet opened.
             workflowGuidance = formatRejectionStatusCheck(timesheetService.getMostRecentStatusForUser(actor.userId()))
@@ -5591,7 +5645,7 @@ public class MyHrChatService {
             if (WaviContinuation.asksHowToObtainDocument(asked) && classifyWorkflowIntent(message) == null) {
                 log.info("{} provider=none workflow=DOCUMENT_REQUEST obtain-document=true", PROVIDER_USED_MARKER);
                 turn.permitExternalUse();
-                return turn.routedBy(RouteStage.PRECISE, new MyHrChatResponse(workflowGuidance(WorkflowIntent.DOCUMENT_REQUEST,
+                return turn.routedBy(RouteStage.PRECISE, new MyHrChatResponse(workflowGuidance(WaviWorkflowGuide.Topic.DOCUMENT_REQUEST,
                         actor.role())).withActions(List.of(MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name())));
             }
         }
@@ -6543,7 +6597,9 @@ public class MyHrChatService {
                     + "details, or ask HR.";
             case EMPLOYMENT_TYPE -> "I can't look up your employment type in chat. Open My Profile to see your "
                     + "employment details, or ask HR.";
-            case PAY -> "I can't see pay or salary information. Please check your pay documents or ask HR.";
+            case PAY -> "Waypoint records an hourly rate on employee profiles, which only Company Admins can view (a "
+                    + "Company Admin can ask me for the recorded rates). It doesn't record payslips or payroll payments, "
+                    + "and I won't estimate pay from hours. Please check your pay documents or ask HR.";
             case LEAVE_BALANCE -> "I can't see leave or PTO balances: Waypoint doesn't record them. Please check with "
                     + "HR for your balance. I can look up the leave policy in the approved company policies if you ask "
                     + "about it, for example \"What is the annual leave policy?\"";
@@ -6875,10 +6931,16 @@ public class MyHrChatService {
             return switch (actor.role()) {
                 case HR -> "Open Timesheets and select Team Timesheets to review submitted timesheets for your active direct reports.";
                 case COMPANY_ADMIN -> "Open Timesheets to review submitted timesheets in your organization.";
-                default -> workflowGuidance(WorkflowIntent.TIMESHEET_REVIEW, actor.role());
+                default -> workflowGuidance(WaviWorkflowGuide.Topic.TIMESHEET_REVIEW, actor.role());
             };
         }
         if (actor.role() == UserRole.EMPLOYEE) {
+            if (liveDelegatedCapabilities(actor).contains(OrganizationAccessService.Permission.TIMESHEET_REVIEW)
+                    && timesheetService != null) {
+                long delegatedReviewable = delegatedOnlyReviewable(actor).size();
+                return "You have " + delegatedReviewable + " submitted " + plural((int) delegatedReviewable, "timesheet")
+                        + " awaiting your review via delegated access.";
+            }
             return TIMESHEET_QUEUE_REVIEWERS_ONLY;
         }
         if (question == TimesheetQueueQuestion.MY_APPROVAL || question == TimesheetQueueQuestion.MY_QUEUE) {
@@ -6896,13 +6958,17 @@ public class MyHrChatService {
         }
         if (authenticatedUserId == null) return null;
         MyHrTimesheetQueueSummary summary = timesheetService.queueSummary(authenticatedUserId);
+        // HR: their queue plus what a delegated review grant adds (shared). Company Admin: the organization's figures.
+        long delegatedExtra = actor.role() == UserRole.HR ? delegatedOnlyReviewable(actor).size() : 0;
+        long hrSubmitted = summary.submitted() + delegatedExtra;
+        String delegatedNote = delegatedExtra > 0 ? " (including " + delegatedExtra + " via delegated access)" : "";
         return switch (question) {
-            case HR_AWAITING_REVIEW -> "You have " + summary.submitted() + " submitted "
-                    + plural(summary.submitted(), "timesheet") + " awaiting your review.";
-            case HR_AWAITING_APPROVAL -> "You have " + summary.submitted() + " employee "
-                    + plural(summary.submitted(), "timesheet") + " awaiting your approval.";
-            case HR_ASSIGNED_PENDING -> "You have " + summary.submitted() + " assigned "
-                    + plural(summary.submitted(), "timesheet") + " pending review.";
+            case HR_AWAITING_REVIEW -> "You have " + hrSubmitted + " submitted "
+                    + plural((int) hrSubmitted, "timesheet") + " awaiting your review" + delegatedNote + ".";
+            case HR_AWAITING_APPROVAL -> "You have " + hrSubmitted + " employee "
+                    + plural((int) hrSubmitted, "timesheet") + " awaiting your approval" + delegatedNote + ".";
+            case HR_ASSIGNED_PENDING -> "You have " + hrSubmitted + " assigned "
+                    + plural((int) hrSubmitted, "timesheet") + " pending review" + delegatedNote + ".";
             case ADMIN_SUBMITTED -> "There " + countVerb(summary.submitted()) + " " + summary.submitted() + " submitted "
                     + plural(summary.submitted(), "timesheet") + " in your organization.";
             case ADMIN_PENDING_APPROVAL -> "There " + countVerb(summary.submitted()) + " " + summary.submitted()
@@ -6928,14 +6994,297 @@ public class MyHrChatService {
      * document work waiting for them, the same rule as the list and the record tools' waitingOn filter.
      */
     private int documentsWaitingOnUser(VerifiedMyHrActor actor) {
-        if (documentRequestService == null) return 0;
+        return documentWorkWaitingOnUser(actor).values().stream().mapToInt(Integer::intValue).sum();
+    }
+
+    /**
+     * The same document requests, counted by the kind of work their step asks of the user (DocumentRequestWorkflow
+     * #work): approval decisions, preparation, revision, sending; a step with no kind of work under null.
+     */
+    private Map<WavyDocumentWork.Work, Integer> documentWorkWaitingOnUser(VerifiedMyHrActor actor) {
+        return documentWork(actor).byKind();
+    }
+
+    /**
+     * The user's document work, from one pass over the requests they can see: the requests whose current step they
+     * take (by kind of work, and each as "type - kind of work"), and the requests they asked for or receive whose
+     * current step someone else takes ("type - next: kind of work"). Document types only, never another person.
+     */
+    private record DocumentWork(Map<WavyDocumentWork.Work, Integer> byKind, List<String> mine,
+                                List<String> waitingOnOthers, List<String> alsoForAdmin,
+                                WaviRecordTools.DocumentFigures figures) {
+    }
+
+    private DocumentWork documentWork(VerifiedMyHrActor actor) {
+        Map<WavyDocumentWork.Work, Integer> byKind = new java.util.LinkedHashMap<>();
+        List<String> mine = new ArrayList<>();
+        List<String> waitingOnOthers = new ArrayList<>();
+        // Assigned to someone else, but on the Company Admin's own "Needs action" list: they may handle these too.
+        List<String> alsoForAdmin = new ArrayList<>();
+        if (documentRequestService == null) return new DocumentWork(byKind, mine, waitingOnOthers, alsoForAdmin, null);
         List<com.waypoint.dto.myhr.DocumentRequestResponse> visible = documentRequestService.list(actor.userId());
-        int count = 0;
+        Map<String, com.waypoint.dto.myhr.OfferLetterApprovalResponse> approvals = offerLetterApprovalsById(actor);
         for (com.waypoint.dto.myhr.DocumentRequestResponse request : visible == null
                 ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
-            if (request != null && WaviRecordTools.documentWaiter(actor, request) == WaviRecordTools.Waiter.ME) count++;
+            if (request == null) continue;
+            WaviRecordTools.Waiter waiter = WaviRecordTools.documentWaiter(actor, request, approvals);
+            WavyDocumentWork.Work work = WavyDocumentWork.work(documentStep(request));
+            String kind = work == null ? "no workflow step defined" : work.label();
+            if (waiter == WaviRecordTools.Waiter.ME) {
+                byKind.merge(work, 1, Integer::sum);
+                mine.add(fieldLabel(request.documentType()) + " - " + kind);
+            } else if (WaviRecordTools.needsActionOnPage(actor, request)) {
+                alsoForAdmin.add(fieldLabel(request.documentType()) + " - " + kind);
+            } else if (waiter == WaviRecordTools.Waiter.OTHER && (actor.userId().equals(request.requestedByUserId())
+                    || actor.userId().equals(request.requestedForUserId()))) {
+                waitingOnOthers.add(fieldLabel(request.documentType()) + " - next: " + kind);
+            }
         }
-        return count;
+        return new DocumentWork(byKind, mine, waitingOnOthers, alsoForAdmin,
+                WaviRecordTools.documentFigures(actor, visible, approvals));
+    }
+
+    /**
+     * The Offer Letter approval list (OfferLetterApprovalService, authorized there) by request, for a Company Admin: who
+     * is the designated signatory, and which requests were submitted for approval at all. Null for anyone else, or when
+     * the list is not available. Every count and list of document work uses it.
+     */
+    private Map<String, com.waypoint.dto.myhr.OfferLetterApprovalResponse> offerLetterApprovalsById(VerifiedMyHrActor actor) {
+        if (actor.role() != UserRole.COMPANY_ADMIN || offerLetterApprovalService == null) return null;
+        var approvalList = offerLetterApprovalService.list(actor.userId());
+        if (approvalList == null || approvalList.items() == null) return null;
+        Map<String, com.waypoint.dto.myhr.OfferLetterApprovalResponse> approvals = new java.util.LinkedHashMap<>();
+        for (var item : approvalList.items()) {
+            if (item != null && item.requestId() != null) approvals.put(item.requestId(), item);
+        }
+        return approvals;
+    }
+
+    /**
+     * Wavy's count of the document queue: the same items its list shows and its work totals count (the workflow step
+     * each request is in, and who takes it), by kind of work, so a count, a list and a total never disagree.
+     */
+    private String documentQueueCount(VerifiedMyHrActor actor) {
+        if (actor.role() == UserRole.EMPLOYEE) return DOCUMENT_QUEUE_REVIEWERS_ONLY;
+        QueueItems collected = queueItems(actor, WaviTools.ReviewQueue.DOCUMENT_REQUESTS, null);
+        int count = collected.items().size();
+        boolean admin = actor.role() == UserRole.COMPANY_ADMIN;
+        // An organization-wide count is not also said to be the Admin's own work: its breakdown says which part is.
+        return count + " document " + plural(count, "request") + (count == 1 ? " is" : " are")
+                + (admin ? " waiting for action in your organization"
+                : " waiting for you" + documentWorkBreakdown(documentWorkWaitingOnUser(actor)))
+                + collected.breakdown() + "." + collected.note();
+    }
+
+    /** " (by kind of work: approval decision on submitted work 2; preparation (...) 1)"; "" when there is none. */
+    private static String documentWorkBreakdown(Map<WavyDocumentWork.Work, Integer> work) {
+        List<String> parts = new ArrayList<>();
+        for (WavyDocumentWork.Work kind : WavyDocumentWork.Work.values()) {
+            Integer count = work.get(kind);
+            if (count != null && count > 0) parts.add(kind.label() + " " + count);
+        }
+        Integer other = work.get(null);
+        if (other != null && other > 0) parts.add("no workflow step defined " + other);
+        return parts.isEmpty() ? "" : " (by kind of work: " + String.join("; ", parts) + ")";
+    }
+
+    /**
+     * Which part of a Company Admin's review queue is assigned to the Admin. They may review every item of it
+     * (TimesheetService.canReview, ProfileChangeRequestService), so the two are stated side by side, never merged.
+     */
+    private static String assignedPart(long mine, long all) {
+        long others = all - mine;
+        return " (" + mine + " assigned to you; " + others + " assigned to "
+                + (others == 1 ? "another reviewer, which" : "other reviewers, which") + " you can also review as Company Admin)";
+    }
+
+    /** Items listed by name of period or document type in a pending-work answer, per group. */
+    private static final int PENDING_ITEMS_SHOWN = 25;
+
+    /**
+     * Everything pending for this user, for every role, from the services the pages use, in two parts:
+     * <ul>
+     *   <li>waiting for the user's action: the review queues the dashboard's "Needs you today" counts (HR and Company
+     *       Admin; delegated timesheet review for anyone granted it), every document request whose current workflow step
+     *       the user takes (DocumentRequestWorkflow, by kind of work, so a decision is never called preparation), and the
+     *       user's own timesheets to complete or resubmit (the Timesheets page's rule, timesheetNeedsEmployee);</li>
+     *   <li>waiting on someone else: the user's own submitted timesheets, pending profile change requests, and the
+     *       document requests they asked for or receive whose current step someone else takes.</li>
+     * </ul>
+     * Every total is calculated here, so an answer never adds counts itself, and the same rule answers every role. Nothing
+     * about another person beyond counts and document types; the user's own periods are listed.
+     */
+    private WaviRecordAnswers.WorkTotals pendingWorkTotals(VerifiedMyHrActor actor) {
+        boolean admin = actor.role() == UserRole.COMPANY_ADMIN;
+        boolean reviewer = isReviewer(actor);
+        boolean delegatedReview = !reviewer && timesheetService != null
+                && liveDelegatedCapabilities(actor).contains(OrganizationAccessService.Permission.TIMESHEET_REVIEW);
+        List<Long> facts = new ArrayList<>();
+        List<String> pages = new ArrayList<>();
+        StringBuilder text = new StringBuilder("Waiting for your action:");
+        long queueTotal = 0;
+        long delegatedReviewable = 0;
+        List<com.waypoint.dto.myhr.TimesheetResponse> listedSheets = timesheetService == null
+                ? null : timesheetService.listForUser(actor.userId());
+        List<com.waypoint.dto.myhr.TimesheetResponse> visibleSheets = listedSheets == null ? List.of() : listedSheets;
+        // What of a Company Admin's review queues is assigned to the Admin: they may decide all of it, so it is said.
+        long assignedSheets = 0;
+        long assignedChanges = 0;
+        // 1. Decisions on other people's submissions: the review queues the review pages and the dashboard count.
+        if (reviewer) {
+            List<com.waypoint.dto.myhr.TimesheetResponse> delegatedSheets = delegatedOnlyReviewable(actor);
+            delegatedReviewable = delegatedSheets.size();
+            long submitted = timesheetsAwaitingDecision(actor, delegatedSheets);
+            int profileChanges;
+            if (admin) {
+                List<com.waypoint.dto.myhr.ProfileChangeRequestResponse> listed = profileChangeRequestService.listForAdmin(actor.userId());
+                List<com.waypoint.dto.myhr.ProfileChangeRequestResponse> pending = (listed == null
+                        ? List.<com.waypoint.dto.myhr.ProfileChangeRequestResponse>of() : listed).stream()
+                        .filter(request -> request != null && request.status() == ProfileChangeStatus.PENDING).toList();
+                profileChanges = pending.size();
+                assignedChanges = pending.stream().filter(request -> actor.userId().equals(request.assignedToUserId())).count();
+                assignedSheets = delegatedReviewable + visibleSheets.stream().filter(sheet -> sheet != null
+                        && sheet.status() == TimesheetStatus.SUBMITTED && !actor.userId().equals(sheet.employeeUserId())
+                        && actor.userId().equals(sheet.reportingManagerUserId())).count();
+            } else {
+                profileChanges = profileChangeRequestService.queueSummary(actor.userId()).pending();
+            }
+            queueTotal += submitted + profileChanges;
+            text.append("\n- Reviews (").append(admin ? "in your organization" : "assigned to you").append("): ")
+                    .append(submitted).append(" submitted ").append(plural((int) submitted, "timesheet")).append(" to review")
+                    .append(delegatedReviewable > 0 ? " (including " + delegatedReviewable + " via delegated access)" : "")
+                    .append(admin && submitted > 0 ? assignedPart(assignedSheets, submitted) : "")
+                    .append("; ").append(profileChanges).append(" pending profile change ")
+                    .append(plural(profileChanges, "request"))
+                    .append(admin && profileChanges > 0 ? assignedPart(assignedChanges, profileChanges) : "").append('.');
+            facts.addAll(List.of(submitted, (long) profileChanges, delegatedReviewable));
+            pages.add(MyHrConversationIntents.Page.TIMESHEETS.name());
+            pages.add(MyHrConversationIntents.Page.PROFILE_CHANGE_REQUESTS.name());
+        } else if (delegatedReview) {
+            delegatedReviewable = delegatedOnlyReviewable(actor).size();
+            queueTotal += delegatedReviewable;
+            text.append("\n- Reviews via your delegated timesheet review access: ").append(delegatedReviewable)
+                    .append(" submitted ").append(plural((int) delegatedReviewable, "timesheet")).append(" to review.");
+            facts.add(delegatedReviewable);
+        }
+        // 2. Document requests: every one whose current workflow step this user takes (the same rule as the document
+        // queue and the records' waitingOn filter), and the user's own ones whose step someone else takes.
+        DocumentWork documentWork = documentWork(actor);
+        List<String> documentSteps = documentWork.mine();
+        List<String> documentsWaiting = documentWork.waitingOnOthers();
+        long documents = documentSteps.size();
+        queueTotal += documents;
+        if (admin) {
+            // Like the timesheet and profile change queues above, a Company Admin's document queue is the organization's
+            // (the Document Requests page's "Needs action" list and the dashboard's count); which of it is assigned to
+            // the Admin is said beside it.
+            List<String> others = documentWork.alsoForAdmin();
+            long organization = documents + others.size();
+            queueTotal += others.size();
+            text.append("\n- Document requests needing action in your organization: ").append(organization)
+                    .append(organization == 0 ? "" : " (" + documents + " whose current step is yours; " + others.size()
+                            + " assigned to " + (others.size() == 1 ? "someone else" : "others")
+                            + ", which you can also handle as Company Admin)").append('.')
+                    .append("\n- Of these, your own steps: ").append(documents)
+                    .append(documentWorkBreakdown(documentWork.byKind())).append(" of the document requests.").append(listed(documentSteps));
+            if (!others.isEmpty()) text.append("\n- Of these, assigned to others: ").append(others.size())
+                    .append(" of the document requests.").append(listed(others));
+            facts.add(organization);
+            facts.add((long) others.size());
+        } else {
+            text.append("\n- Document requests whose current step is yours: ").append(documents)
+                    .append(documentWorkBreakdown(documentWork.byKind())).append('.').append(listed(documentSteps));
+        }
+        facts.add(documents);
+        documentWork.byKind().values().forEach(count -> facts.add((long) count));
+        // 3. The user's own timesheets: those to complete or resubmit wait for them; submitted ones wait for a review.
+        List<com.waypoint.dto.myhr.TimesheetResponse> own = visibleSheets.stream()
+                .filter(sheet -> sheet != null && actor.userId().equals(sheet.employeeUserId())).toList();
+        java.util.Comparator<com.waypoint.dto.myhr.TimesheetResponse> newestFirst = java.util.Comparator.comparing(
+                com.waypoint.dto.myhr.TimesheetResponse::periodStartDate,
+                java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder()));
+        List<com.waypoint.dto.myhr.TimesheetResponse> toComplete = own.stream()
+                .filter(sheet -> timesheetNeedsEmployee(sheet, own)).sorted(newestFirst).toList();
+        List<com.waypoint.dto.myhr.TimesheetResponse> awaitingReview = own.stream()
+                .filter(sheet -> sheet.status() == com.waypoint.enums.TimesheetStatus.SUBMITTED).sorted(newestFirst).toList();
+        if (!admin || !toComplete.isEmpty()) {
+            text.append("\n- Your own timesheets to complete or resubmit (drafts not yet submitted, or rejected and not yet "
+                    + "resubmitted): ").append(toComplete.size()).append('.').append(listed(toComplete.stream()
+                    .map(sheet -> sheet.periodStartDate() + " to " + sheet.periodEndDate() + " ("
+                            + (sheet.status() == com.waypoint.enums.TimesheetStatus.REJECTED ? "rejected" : "draft") + ")")
+                    .toList()));
+        }
+        long total = queueTotal + toComplete.size();
+        text.append("\nIn total: ").append(total).append(' ').append(plural((int) total, "item"))
+                .append(" waiting for your action");
+        if (queueTotal > 0 && !toComplete.isEmpty()) {
+            text.append(" (").append(queueTotal).append(reviewer || delegatedReview ? " in your review and document queues"
+                    : " document " + plural((int) queueTotal, "step")).append(" and ").append(toComplete.size())
+                    .append(" own ").append(plural(toComplete.size(), "timesheet")).append(')');
+        }
+        text.append('.');
+        if (admin && total > 0) {
+            // The same split over everything: what the Admin is asked for personally, and what they may also decide.
+            long mine = assignedSheets + assignedChanges + documents + toComplete.size();
+            text.append(" Of these, ").append(mine).append(mine == 1 ? " is" : " are").append(" assigned to you (timesheets to review ")
+                    .append(assignedSheets).append(", profile change requests ").append(assignedChanges)
+                    .append(", document requests ").append(documents)
+                    .append(toComplete.isEmpty() ? "" : ", own timesheets " + toComplete.size()).append(") and ").append(total - mine)
+                    .append(total - mine == 1 ? " to someone else" : " to others")
+                    .append(total == mine ? "." : ", which you can also handle as Company Admin.");
+            facts.addAll(List.of(assignedSheets, assignedChanges, mine, total - mine));
+        }
+        if (!reviewer && !delegatedReview) {
+            text.append(" Employee accounts have no review queues, so nothing waits for your approval.");
+        }
+        facts.addAll(List.of(queueTotal, (long) toComplete.size(), total));
+        // 4. The user's own submissions that wait on someone else: nothing for them to do now.
+        long profileWaiting = 0;
+        if (!admin && profileChangeRequestService != null) {
+            List<com.waypoint.dto.myhr.ProfileChangeRequestResponse> mine = profileChangeRequestService.listMine(actor.userId());
+            profileWaiting = (mine == null ? List.<com.waypoint.dto.myhr.ProfileChangeRequestResponse>of() : mine).stream()
+                    .filter(request -> request != null && request.status() == ProfileChangeStatus.PENDING).count();
+        }
+        long waiting = awaitingReview.size() + profileWaiting + documentsWaiting.size();
+        if (waiting == 0) {
+            text.append("\nYour own submissions and requests waiting on someone else: none.");
+        } else {
+            text.append("\nYour own submissions waiting on someone else (nothing for you to do now):\n- ")
+                    .append(awaitingReview.size()).append(" of your timesheets submitted and awaiting review.")
+                    .append(listed(awaitingReview.stream()
+                            .map(sheet -> sheet.periodStartDate() + " to " + sheet.periodEndDate()).toList()));
+            if (!admin) {
+                text.append("\n- ").append(profileWaiting).append(" of your profile change requests pending a decision.");
+            }
+            text.append("\n- ").append(documentsWaiting.size()).append(" document ")
+                    .append(plural(documentsWaiting.size(), "request"))
+                    .append(" you asked for or receive, at a step someone else takes.").append(listed(documentsWaiting))
+                    .append("\nIn total: ").append(waiting).append(" waiting on someone else.");
+        }
+        facts.addAll(List.of((long) awaitingReview.size(), profileWaiting, (long) documentsWaiting.size(), waiting));
+        if (reviewer && documentWork.figures() != null) {
+            text.append('\n').append(documentWork.figures().text().strip());
+            facts.addAll(documentWork.figures().facts());
+        }
+        if (!pages.contains(MyHrConversationIntents.Page.TIMESHEETS.name())) pages.add(MyHrConversationIntents.Page.TIMESHEETS.name());
+        pages.add(admin ? MyHrConversationIntents.Page.DOCUMENT_APPROVALS.name() : MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name());
+        if (!admin && !pages.contains(MyHrConversationIntents.Page.PROFILE_CHANGE_REQUESTS.name())) {
+            pages.add(MyHrConversationIntents.Page.PROFILE_CHANGE_REQUESTS.name());
+        }
+        if (delegatedReviewable > 0 && pages.size() < WaviToolLayer.MAX_PAGE_KEYS) {
+            pages.add(MyHrConversationIntents.Page.DELEGATED_ACCESS.name());
+        }
+        return new WaviRecordAnswers.WorkTotals(text.toString(), List.copyOf(pages), List.copyOf(facts));
+    }
+
+    /** The first few items, one indented line each ("  - ..."), then "and N more"; "" when there are none. */
+    private static String listed(List<String> items) {
+        if (items.isEmpty()) return "";
+        int shown = Math.min(items.size(), PENDING_ITEMS_SHOWN);
+        StringBuilder lines = new StringBuilder();
+        for (String item : items.subList(0, shown)) lines.append("\n  - ").append(item);
+        if (items.size() > shown) lines.append("\n  - and ").append(items.size() - shown).append(" more");
+        return lines.toString();
     }
 
     private int documentsAssignedToAdmin(VerifiedMyHrActor actor) {
@@ -6981,7 +7330,7 @@ public class MyHrChatService {
             return "Open Document Approvals to review documents awaiting Company Admin approval.";
         }
         if (documentRequestService == null || authenticatedUserId == null) return null;
-        MyHrDocumentRequestQueueSummary summary = documentRequestService.queueSummary(authenticatedUserId);
+        MyHrDocumentRequestQueueSummary summary = documentQueue(authenticatedUserId);
         return switch (question) {
             case HR_AWAITING_REVIEW -> "You have " + summary.awaitingI983Review()
                     + " submitted I-983 " + plural(summary.awaitingI983Review(), "request") + " awaiting your review.";
@@ -7214,9 +7563,9 @@ public class MyHrChatService {
         return switch (aspect) {
             // The same answer as "My timesheet was rejected": the looked-up status, then how to resubmit.
             case REJECTED, REJECTION_REASON -> admin
-                    ? workflowGuidance(WorkflowIntent.TIMESHEET_REJECTED, actor.role())
+                    ? workflowGuidance(WaviWorkflowGuide.Topic.TIMESHEET_REJECTED, actor.role())
                     : formatRejectionStatusCheck(timesheetService.getMostRecentStatusForUser(actor.userId())) + " "
-                    + workflowGuidance(WorkflowIntent.TIMESHEET_REJECTED, actor.role());
+                    + workflowGuidance(WaviWorkflowGuide.Topic.TIMESHEET_REJECTED, actor.role());
             case REQUESTED_DATE -> admin ? ADMIN_NO_TIMESHEET_SUBMISSIONS
                     : formatLatestTimesheetSubmission(timesheetService.getLatestSubmissionForUser(actor.userId()));
             case APPROVED_DATE -> {
@@ -7693,7 +8042,7 @@ public class MyHrChatService {
      * A workflow how-to intent only when exactly one workflow matches and the message has no policy,
      * timing or status terms; those questions keep going to company-policy retrieval.
      */
-    private WorkflowIntent classifyWorkflowIntent(String message) {
+    private WaviWorkflowGuide.Topic classifyWorkflowIntent(String message) {
         String normalized = normalizeQuestion(message);
         if (MyHrKnowledgeGrounding.isGroupEligibilityQuestion(normalized)) return null;
         // A question asking WHO did something ("who submitted the latest profile change request?") asks for a record,
@@ -7701,15 +8050,15 @@ public class MyHrChatService {
         if (normalized.startsWith("who ") || normalized.startsWith("whose ") || normalized.startsWith("whom ")) return null;
         // Where to find something in Waypoint is answered with its location, even when it mentions a
         // status; questions about a policy keep going to company-policy retrieval.
-        WorkflowIntent location = POLICY_REFERENCE.matcher(normalized).find() ? null : classifyLocationIntent(normalized);
+        WaviWorkflowGuide.Topic location = POLICY_REFERENCE.matcher(normalized).find() ? null : classifyLocationIntent(normalized);
         if (location != null) return location;
         if (WORKFLOW_POLICY_TERMS.matcher(normalized).find()) return null;
         // The existing Wavy shortcut uses this name for the timesheet review workflow.
         if (TIMESHEET_EXPRESS_CLEARANCE.matcher(normalized).find()) {
-            return WorkflowIntent.TIMESHEET_REVIEW;
+            return WaviWorkflowGuide.Topic.TIMESHEET_REVIEW;
         }
-        if (DOCUMENT_APPROVAL_WORKFLOW.matcher(normalized).find()) return WorkflowIntent.DOCUMENT_APPROVAL;
-        if (OWN_REJECTED_TIMESHEET.matcher(normalized).find()) return WorkflowIntent.TIMESHEET_REJECTED;
+        if (DOCUMENT_APPROVAL_WORKFLOW.matcher(normalized).find()) return WaviWorkflowGuide.Topic.DOCUMENT_APPROVAL;
+        if (OWN_REJECTED_TIMESHEET.matcher(normalized).find()) return WaviWorkflowGuide.Topic.TIMESHEET_REJECTED;
         boolean changeAction = WORKFLOW_CHANGE_ACTION.matcher(normalized).find();
         boolean correction = changeAction || TIMESHEET_RESUBMIT_ACTION.matcher(normalized).find();
         boolean review = TIMESHEET_REVIEW_ACTION.matcher(normalized).find();
@@ -7720,20 +8069,20 @@ public class MyHrChatService {
         boolean document = offerLetter || DOCUMENT_REQUEST.matcher(normalized).find();
         if ((timesheet ? 1 : 0) + (profile ? 1 : 0) + (document ? 1 : 0) != 1) return null;
         // Fixing a rejected timesheet is a correction, even though "reject" is also a review verb.
-        if (timesheet) return correction ? WorkflowIntent.TIMESHEET_CORRECTION
-                : review ? WorkflowIntent.TIMESHEET_REVIEW : WorkflowIntent.TIMESHEET_ENTRY;
+        if (timesheet) return correction ? WaviWorkflowGuide.Topic.TIMESHEET_CORRECTION
+                : review ? WaviWorkflowGuide.Topic.TIMESHEET_REVIEW : WaviWorkflowGuide.Topic.TIMESHEET_ENTRY;
         // "How do I approve / review profile change requests": the review workflow, not making a change.
-        if (profile) return review ? WorkflowIntent.PROFILE_CHANGE_REVIEW : WorkflowIntent.PROFILE_CHANGE;
+        if (profile) return review ? WaviWorkflowGuide.Topic.PROFILE_CHANGE_REVIEW : WaviWorkflowGuide.Topic.PROFILE_CHANGE;
         if (offerLetter) {
             // Downloading, viewing or signing an existing letter is not a request for a new one.
             return DOCUMENT_RETRIEVAL_ACTION.matcher(normalized).find()
-                    ? WorkflowIntent.OFFER_LETTER_COPY : WorkflowIntent.OFFER_LETTER;
+                    ? WaviWorkflowGuide.Topic.OFFER_LETTER_COPY : WaviWorkflowGuide.Topic.OFFER_LETTER;
         }
-        return WorkflowIntent.DOCUMENT_REQUEST;
+        return WaviWorkflowGuide.Topic.DOCUMENT_REQUEST;
     }
 
     /** Questions about where to check a status or upload documents; null for anything else. */
-    private WorkflowIntent classifyLocationIntent(String normalized) {
+    private WaviWorkflowGuide.Topic classifyLocationIntent(String normalized) {
         if (!LOCATION_QUESTION.matcher(normalized).find()) return null;
         boolean lookUp = LOOK_UP_ACTION.matcher(normalized).find();
         boolean status = STATUS_TERMS.matcher(normalized).find();
@@ -7741,22 +8090,22 @@ public class MyHrChatService {
         // or look-up questions: "How long do I have to approve timesheets?" stays a policy question.
         if ((lookUp || normalized.startsWith("where")) && TIMESHEET_SUBJECT.matcher(normalized).find()
                 && asksAboutTeamTimesheets(normalized)) {
-            return WorkflowIntent.TIMESHEET_REVIEW;
+            return WaviWorkflowGuide.Topic.TIMESHEET_REVIEW;
         }
-        if (lookUp && status && TIMESHEET_SUBJECT.matcher(normalized).find()) return WorkflowIntent.TIMESHEET_STATUS;
+        if (lookUp && status && TIMESHEET_SUBJECT.matcher(normalized).find()) return WaviWorkflowGuide.Topic.TIMESHEET_STATUS;
         // "Where do I see my document requests?" asks where the list is, even without a status word.
         if (lookUp && (status || normalized.startsWith("where")) && DOCUMENT_REQUEST_SUBJECT.matcher(normalized).find()) {
-            return WorkflowIntent.DOCUMENT_REQUEST_STATUS;
+            return WaviWorkflowGuide.Topic.DOCUMENT_REQUEST_STATUS;
         }
         if (UPLOAD_ACTION.matcher(normalized).find() && ONBOARDING_SUBJECT.matcher(normalized).find()) {
-            return WorkflowIntent.ONBOARDING_UPLOAD;
+            return WaviWorkflowGuide.Topic.ONBOARDING_UPLOAD;
         }
         return null;
     }
 
-    private WorkflowIntent classifyTimesheetHistoryNavigation(String normalized) {
+    private WaviWorkflowGuide.Topic classifyTimesheetHistoryNavigation(String normalized) {
         return TIMESHEET_HISTORY_NAVIGATION.matcher(normalized).find() && !asksAboutTeamTimesheets(normalized)
-                ? WorkflowIntent.TIMESHEET_STATUS : null;
+                ? WaviWorkflowGuide.Topic.TIMESHEET_STATUS : null;
     }
 
     /**
@@ -7770,190 +8119,9 @@ public class MyHrChatService {
                 || (TIMESHEET_REVIEW_ACTION.matcher(normalized).find() && !OWN_TIMESHEETS.matcher(normalized).find());
     }
 
-    /** Only what each role can do in the existing pages; null for a role without MyHR chat access. */
-    private String workflowGuidance(WorkflowIntent intent, UserRole role) {
-        if (role != UserRole.EMPLOYEE && role != UserRole.HR && role != UserRole.COMPANY_ADMIN) return null;
-        boolean employee = role == UserRole.EMPLOYEE;
-        boolean admin = role == UserRole.COMPANY_ADMIN;
-        return switch (intent) {
-            case TIMESHEET_ENTRY -> admin
-                    ? "Company Admin accounts can review timesheets but can't submit one. Open Timesheets to review "
-                    + "submissions across the organization."
-                    : "Open Timesheets" + (employee ? "" : ", stay on the My Timesheets tab,")
-                    + " and choose Enter Timesheet, then Start entry. Upload your timesheet document to prefill the "
-                    + "dates and hours, or enter hours manually. Then go through Dates, Hours and Review: pick the "
-                    + "period, check each day's hours and entry type, and review it. A supporting timesheet document "
-                    + "is required before you can submit; until then you can save a draft and resume it later from "
-                    + "Saved drafts. Once submitted, the timesheet goes to your reporting manager for review, and "
-                    + "Submitted Timesheets shows its status.";
-            case TIMESHEET_CORRECTION -> admin
-                    ? "Company Admin accounts don't correct timesheets themselves. To have hours corrected, reject the "
-                    + "submitted timesheet with a reason on Timesheets; the employee can then correct the hours and "
-                    + "resubmit it."
-                    : "On Timesheets" + (employee ? "" : " (My Timesheets tab)") + ": a draft can be changed from "
-                    + "Enter Timesheet until you submit it. If a timesheet was rejected, review the feedback, correct "
-                    + "the hours and resubmit it. To correct hours you already submitted, enter the same dates again; "
-                    + "Waypoint asks you to confirm the re-edit and requires a reason for change and the approved "
-                    + "changed timesheet. Approved hours are read-only and can't be edited directly: open the approved "
-                    + "period (or choose its dates in Enter Timesheet), choose Request correction and then Confirm "
-                    + "correction, enter the corrected hours with a Reason for change (required), and choose Submit "
-                    + "correction for review. A correction can't be saved as a draft; it goes for review.";
-            case TIMESHEET_REVIEW -> employee
-                    ? "Employees don't review timesheets. Your reporting manager reviews the timesheets you submit, and "
-                    + "Submitted Timesheets on Timesheets shows the status of each one."
-                    : (admin
-                    ? "Open Timesheets to see submitted timesheets across the organization."
-                    : "Open Timesheets and select the Team Timesheets tab to see your active direct reports' "
-                    + "submissions; you can review only your active direct reports.")
-                    + " Only SUBMITTED timesheets can be approved or rejected, and rejecting one requires a reason so "
-                    + "the employee can correct and resubmit it.";
-            case PROFILE_CHANGE -> admin
-                    ? "Company Admin accounts don't have an employee profile to change through Profile Change Requests. "
-                    + "Open Profile Change Requests to review employees' and HR's requests and approve or reject them."
-                    : "Open Profile Change Requests and submit a request: choose the field (name, personal email, phone "
-                    + "number or address), enter the new value and, optionally, a reason. Your profile is updated once "
-                    + "the request is approved. You can have one pending request per field."
-                    + (employee ? "" : " You also review employees' profile change requests on the same page.");
-            case OFFER_LETTER -> admin
-                    ? "Company Admin accounts don't request offer letters for themselves. Offer letters prepared by HR "
-                    + "wait for your approval in Document Approvals; approving one allows it to be sent to the "
-                    + "employee. To ask an employee for documents, use Request Documents and choose Request from "
-                    + "employee."
-                    : "Open Request Documents and choose " + (employee ? "Request a document" : "Request for myself")
-                    + ", then select Offer Letter. Add a reason and attach the six required onboarding documents: "
-                    + "Resume, Work Authorization Copy, Passport Copy (complete pages), I-94, Driver's License Copy and "
-                    + "SSN Copy. The request goes to your reporting manager. Once the letter is prepared and approved by "
-                    + "a Company Admin, you'll be asked to sign it and return it in Waypoint. You can track the request "
-                    + "on Request Documents."
-                    + (employee ? "" : " To prepare an offer letter an employee requested, open their request in "
-                    + "Request Documents; a Company Admin must approve it before it can be sent.");
-            case DOCUMENT_REQUEST -> admin
-                    ? "Company Admin accounts don't request documents for themselves. Use Request Documents and choose "
-                    + "Request from employee to request documents from an employee, and Document Approvals to approve "
-                    + "documents prepared by HR before they're sent."
-                    : employee
-                    ? "Open Request Documents and choose Request a document. Select the document type, give a reason and "
-                    + "follow the instructions shown for that type. The request goes to your reporting manager, and you "
-                    + "can track it on Request Documents."
-                    : "Open Request Documents and choose Request for myself to request a document for yourself, or "
-                    + "Request from employee to request documents from an employee. Select the document type and follow "
-                    + "the instructions shown for it.";
-            case DOCUMENT_APPROVAL -> admin
-                    ? "Open Document Approvals. Review the document HR submitted for the employee, then choose Approve "
-                    + "Document (or Approve Offer Letter). Approval lets HR send it to the employee; rejecting it requires "
-                    + "a reason and returns it to HR for correction."
-                    : employee
-                    ? "Employees cannot approve document requests. HR prepares the requested document, and a Company Admin "
-                    + "reviews and approves it before HR can send it to you."
-                    : "Open Request Documents and prepare the employee's document. Submit it for Company Admin approval; "
-                    + "after it is approved, you can send it to the employee.";
-            // The reviewer's reason and the hours are only on the timesheet; respond() adds the looked-up status.
-            case TIMESHEET_REJECTED -> admin
-                    ? "Company Admin accounts don't submit timesheets, so there's no timesheet of yours to resubmit. "
-                    + "Open Timesheets to see submitted timesheets across the organization with their status; an "
-                    + "employee whose timesheet was rejected corrects and resubmits it from their own Timesheets page."
-                    : "I can't see the reviewer's reason or your hours; those are on the timesheet itself. Open "
-                    + "Timesheets" + (employee ? "" : ", stay on the My Timesheets tab,") + " and choose Submitted "
-                    + "Timesheets: a rejected period shows the reviewer's reason. Choose Revise & Resubmit (or Resubmit "
-                    + "on that period) to load its hours, correct them, enter a reason for change and attach your "
-                    + "approved changed timesheet as the supporting document, then submit it again to your reporting "
-                    + "manager.";
-            // Where things already are. Statuses come from the page itself, never from the assistant.
-            case TIMESHEET_STATUS -> admin
-                    ? "Company Admin accounts don't submit timesheets. Open Timesheets to see each submitted timesheet "
-                    + "across the organization with its status."
-                    : "Open Timesheets" + (employee ? "" : ", stay on the My Timesheets tab,") + " and choose Submitted "
-                    + "Timesheets: each period you've submitted is listed with its status and the reporting manager it "
-                    + "went to. If a period was rejected, open it to see the reason and resubmit it."
-                    + (employee ? "" : " Your direct reports' submissions are on the Team Timesheets tab.")
-                    + " You can also ask me \"What is my timesheet status?\" for your most recent timesheet.";
-            case DOCUMENT_REQUEST_STATUS -> admin
-                    ? "Open Request Documents: each request is listed with its status (Pending, Completed or Rejected), "
-                    + "and you can filter by status. Open a request for its details. Documents prepared by HR that "
-                    + "wait for your approval are in Document Approvals."
-                    : employee
-                    ? "Open Document Requests: each request is listed with its status (Pending, Completed or Rejected), "
-                    + "and you can filter by status. Open a request to see its details and any document that's ready "
-                    + "for you."
-                    : "Open Request Documents and choose My requests to see the documents you requested for yourself or "
-                    + "from employees, each with its status (Pending, Completed or Rejected). Requests sent to you are "
-                    + "under Received requests. Open a request for its details.";
-            case ONBOARDING_UPLOAD -> employee
-                    ? "Onboarding documents are uploaded in Document Requests, not in your profile. If HR has asked you "
-                    + "for documents, open that request in Document Requests and upload the file there. When you request "
-                    + "your offer letter (Request a document, then Offer Letter), you attach the six required onboarding "
-                    + "documents: Resume, Work Authorization Copy, Passport Copy (complete pages), I-94, Driver's License "
-                    + "Copy and SSN Copy."
-                    : "To collect onboarding documents from an employee, open Request Documents and choose Request from "
-                    + "employee; the employee uploads them in their Document Requests."
-                    + (admin ? "" : " If a document request has been sent to you, open it in Request Documents "
-                    + "(Received requests) and upload the file there.");
-            case OFFER_LETTER_COPY -> admin
-                    ? "Company Admin accounts don't receive offer letters in Waypoint. An offer letter you approved is "
-                    + "on the employee's request in Request Documents, where you can preview or download it."
-                    : "Open " + (employee ? "Document Requests" : "Request Documents, choose My requests,")
-                    + " and open your Offer Letter request. Once your letter has been prepared and approved, it appears "
-                    + "there with Preview and Download buttons, and you sign it there if it's awaiting your signature; "
-                    + "after both signatures it's shown as the complete offer letter. If no letter is shown yet, it "
-                    + "hasn't been approved and sent to you.";
-            case EMPLOYEE_CREATE -> employee
-                    ? "Employees can't add people to Waypoint. HR creates employee accounts, and a Company Admin creates "
-                    + "HR accounts; ask HR if someone new needs to be added."
-                    : admin
-                    ? "HR users create employee accounts in Waypoint: on the HR Dashboard or My Direct Reports they choose "
-                    + "Create Employee and assign the new employee's reporting manager. As a Company Admin, you create "
-                    + "HR users: open your admin dashboard and choose Create HR user under HR Management."
-                    : "Open your Dashboard (or My Direct Reports) and choose Create Employee. Enter the new employee's "
-                    + "details and assign their reporting manager, then create the account.";
-            case PROFILE_CHANGE_REVIEW -> employee
-                    ? "Employees don't review profile change requests. Your own requests are reviewed by HR, and Profile "
-                    + "Change Requests shows the status of each one."
-                    : "Open Profile Change Requests and select a pending request to review it. Choose Apply Change to "
-                    + "update the profile, or Reject Request to decline it; you'll confirm the decision before it's "
-                    + "saved." + (admin ? "" : " Your own requests on the same page are reviewed by someone else.");
-            case ORGANIZATION_SETTINGS -> admin
-                    ? "Open Organization Settings and choose Edit Settings. The payroll period is under Payroll & "
-                    + "Timesheets; organization details are under Organization Information. Review your changes and "
-                    + "choose Save."
-                    : "Only a Company Admin can change organization settings, including how often payroll runs, in "
-                    + "Organization Settings. Ask your Company Admin if a setting needs to change.";
-            // The Knowledge Base page's own steps; each one only works while that step is switched on there.
-            case KNOWLEDGE_BASE -> employee
-                    ? "Company policies are managed by HR and Company Admin in the Knowledge Base, which isn't available "
-                    + "to Employee accounts. You can ask me policy questions; I answer only from the approved policies "
-                    + "you're allowed to see."
-                    : "Open Knowledge Base. To add a policy, enter its title, choose the file (PDF, DOCX, XLSX, TXT or "
-                    + "Markdown, up to 5 MB) and who may see it - Company-wide (all employees) or HR and administrators "
-                    + "only - then choose Add policy. Next choose Ingest to index it, and Activate once it is indexed; "
-                    + "only an active policy is used for answers. To update one, choose Replace file and Approve "
-                    + "replacement (the current version keeps serving until the new one is activated); Revoke stops a "
-                    + "policy being used. The status switches on that page show which of these steps are enabled.";
-            // The Reports page's own choices (ReportsPage): its two reports, their scopes, filters and downloads.
-            case REPORTS -> employee
-                    ? "Reports are available to HR and Company Admin accounts, not to Employee accounts. You can ask me "
-                    + "about your own timesheets and hours."
-                    : "Open Reports and choose Workforce Overview (headcount, designations and reporting structure for "
-                    + "your scope) or Timesheet Report. For a timesheet report, choose the Report Scope ("
-                    + (admin ? "Organization, Reporting Manager or Individual Employee"
-                            : "My HR Scope, My Reporting Assignments or Individual Employee")
-                    + ") and the period, and optionally a Status (Submitted, Approved, Rejected or Draft), an Issue / "
-                    + "Exception (Rejected, Submitted corrections, Pending approval > 3 days or Zero recorded hours) and "
-                    + "a Sort Order, then choose Generate Report. Reports are calculated from existing timesheet data "
-                    + "only. A generated report can be downloaded: the timesheet report as Excel, and reports through "
-                    + "Download as PDF or CSV.";
-            // The Audit Log page's own filters and columns (AuditHistoryPage), Company Admin only.
-            case AUDIT_LOG -> admin
-                    ? "Open Audit Log. Narrow it by category, action and a From and To date, or search by person, record "
-                    + "or description; Clear filters resets them. Each event shows when it happened, who performed it "
-                    + "and their role, the record, the change and its outcome; open Details to see the values before "
-                    + "and after."
-                    : "The Audit Log is available to Company Admin accounts only.";
-            // The Change password page reached from the profile menu (MyHrRegularChangePasswordPage) and its rules.
-            case CHANGE_PASSWORD -> "Open your profile menu (your name at the top of Waypoint) and choose Change "
-                    + "password. Enter your Current Password, a New Password of at least 8 characters that is different "
-                    + "from the current one, and the same password again in Confirm New Password, then choose Change "
-                    + "password.";
-        };
+    /** The catalog's guidance for this role (WaviWorkflowGuide); null for a role without MyHR chat access. */
+    private String workflowGuidance(WaviWorkflowGuide.Topic intent, UserRole role) {
+        return WaviWorkflowGuide.guidance(intent, role);
     }
 
     private String formatProfileAnswer(MyHrOwnProfileResponse profile, ProfileQuestion question) {
@@ -8262,34 +8430,6 @@ public class MyHrChatService {
             case DRAFT -> "";
         };
         return answer + "." + status + " If you resubmitted that timesheet, this is the date of the latest resubmission.";
-    }
-
-    private enum WorkflowIntent {
-        TIMESHEET_REJECTED,
-        TIMESHEET_ENTRY,
-        TIMESHEET_CORRECTION,
-        TIMESHEET_REVIEW,
-        PROFILE_CHANGE,
-        OFFER_LETTER,
-        DOCUMENT_REQUEST,
-        DOCUMENT_APPROVAL,
-        TIMESHEET_STATUS,
-        DOCUMENT_REQUEST_STATUS,
-        ONBOARDING_UPLOAD,
-        OFFER_LETTER_COPY,
-        // Capabilities the topic list did not cover, so a router had to pick the nearest wrong topic or refuse.
-        // Exposed to semantic routing through workflowTopics(); no deterministic phrase rule selects them.
-        EMPLOYEE_CREATE,
-        PROFILE_CHANGE_REVIEW,
-        ORGANIZATION_SETTINGS,
-        /** Adding, replacing, activating or revoking a company policy in the Knowledge Base (HR, Company Admin). */
-        KNOWLEDGE_BASE,
-        /** Generating and downloading the Workforce Overview and Timesheet Report (HR, Company Admin). */
-        REPORTS,
-        /** Filtering and reading the Audit Log (Company Admin). */
-        AUDIT_LOG,
-        /** Changing one's own password. */
-        CHANGE_PASSWORD
     }
 
     private enum ProfileChangeDateQuestion {
@@ -8662,7 +8802,7 @@ public class MyHrChatService {
                 && (knowledgeBase || (frame.has(WaviQuestionFrame.Concept.POLICY) && manages))) {
             turn.permitExternalUse();
             turn.answeredWith(WaviTools.WORKFLOW_HELP, Map.of());
-            return new MyHrChatResponse(workflowGuidance(WorkflowIntent.KNOWLEDGE_BASE, actor.role()))
+            return new MyHrChatResponse(workflowGuidance(WaviWorkflowGuide.Topic.KNOWLEDGE_BASE, actor.role()))
                     .withActions(reviewer ? List.of(MyHrConversationIntents.Page.KNOWLEDGE_BASE.name()) : List.of());
         }
         // Which policies exist / who may see them: the catalog, not a search inside one policy.
@@ -8926,9 +9066,95 @@ public class MyHrChatService {
                 catalog.addAll(WaviAgentTools.catalog(answers));
                 catalog.addAll(WaviRecordTools.catalog(new RecordSources(answers)));
             }
-            toolLayer = new WaviToolLayer(new WaviToolRegistry(catalog));
+            toolLayer = new WaviToolLayer(new WaviToolRegistry(catalog), this::liveDelegatedCapabilities);
             agentToolsIncluded = agent;
         }
+    }
+
+    private Set<OrganizationAccessService.Permission> liveDelegatedCapabilities(VerifiedMyHrActor actor) {
+        if (organizationAccessService == null || actor == null) return Set.of();
+        try {
+            var caps = organizationAccessService.capabilities(actor.userId());
+            return caps == null ? Set.of() : caps;
+        } catch (RuntimeException unavailable) {
+            return Set.of();
+        }
+    }
+
+    private Set<String> liveAccessFingerprint(VerifiedMyHrActor actor) {
+        if (wavyAccessReader == null || actor == null) return Set.of();
+        try {
+            var keys = wavyAccessReader.accessFingerprint(actor.userId());
+            return keys == null ? Set.of() : keys;
+        } catch (RuntimeException unavailable) {
+            return Set.of();
+        }
+    }
+
+    /** One submitted timesheet the user may approve now; {@code delegated}: only through a delegated review grant. */
+    record ReviewableTimesheet(com.waypoint.dto.myhr.TimesheetResponse timesheet, boolean delegated) { }
+
+    /**
+     * The submitted timesheets this user may approve ONLY through a delegated TIMESHEET_REVIEW grant: never their own,
+     * and not those already in their own review queue (an HR user's assigned, active direct reports - the
+     * TimesheetService queue definition). The one place the delegated part of every timesheet approval list and count
+     * is calculated.
+     */
+    private List<com.waypoint.dto.myhr.TimesheetResponse> delegatedOnlyReviewable(VerifiedMyHrActor actor) {
+        if (actor == null || actor.role() == UserRole.COMPANY_ADMIN || organizationAccessService == null
+                || wavyRecordReader == null) return List.of();
+        List<com.waypoint.dto.myhr.TimesheetResponse> delegated = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (var item : wavyRecordReader.allDelegatedTimesheets(actor.userId())) {
+            if (item == null || !item.canReview() || item.timesheet() == null) continue;
+            var sheet = item.timesheet();
+            if (sheet.status() != TimesheetStatus.SUBMITTED || actor.userId().equals(sheet.employeeUserId())) continue;
+            if (sheet.id() != null && !seen.add(sheet.id())) continue;
+            delegated.add(sheet);
+        }
+        if (delegated.isEmpty() || actor.role() != UserRole.HR) return delegated;
+        java.util.Set<String> reports = activeDirectReportIds(actor);
+        delegated.removeIf(sheet -> reports.contains(sheet.employeeUserId())
+                && actor.userId().equals(sheet.reportingManagerUserId()));
+        return delegated;
+    }
+
+    /**
+     * The submitted timesheets waiting for this user's decision, by the approval rules: their own review queue (a
+     * Company Admin: the organization's, never their own; HR: their assigned, active direct reports - what their
+     * Timesheets page lists) plus what a delegated review grant adds. The rows of the review queue list.
+     */
+    private List<ReviewableTimesheet> reviewableTimesheets(VerifiedMyHrActor actor) {
+        if (actor == null || timesheetService == null) return List.of();
+        List<ReviewableTimesheet> reviewable = new ArrayList<>();
+        java.util.Set<String> direct = new java.util.HashSet<>();
+        if (actor.role() == UserRole.HR || actor.role() == UserRole.COMPANY_ADMIN) {
+            java.util.Set<String> reports = actor.role() == UserRole.HR ? activeDirectReportIds(actor) : null;
+            List<com.waypoint.dto.myhr.TimesheetResponse> visible = timesheetService.listForUser(actor.userId());
+            for (var sheet : visible == null ? List.<com.waypoint.dto.myhr.TimesheetResponse>of() : visible) {
+                if (sheet == null || sheet.status() != TimesheetStatus.SUBMITTED
+                        || actor.userId().equals(sheet.employeeUserId())) continue;
+                if (reports != null && !reports.contains(sheet.employeeUserId())) continue;
+                // Each submission is its own record, even with identical visible details.
+                if (sheet.id() != null) direct.add(sheet.id());
+                reviewable.add(new ReviewableTimesheet(sheet, false));
+            }
+        }
+        for (var sheet : delegatedOnlyReviewable(actor)) {
+            if (sheet.id() != null && direct.contains(sheet.id())) continue;
+            reviewable.add(new ReviewableTimesheet(sheet, true));
+        }
+        return reviewable;
+    }
+
+    /**
+     * How many submitted timesheets wait for this user's decision: the Timesheets service's own queue count (the same
+     * set the list shows: TimesheetService.queueSummary) plus the delegated-only part. Used by every count and total.
+     */
+    private long timesheetsAwaitingDecision(VerifiedMyHrActor actor, List<com.waypoint.dto.myhr.TimesheetResponse> delegatedOnly) {
+        long own = actor.role() == UserRole.HR || actor.role() == UserRole.COMPANY_ADMIN
+                ? timesheetService.queueSummary(actor.userId()).submitted() : 0;
+        return own + delegatedOnly.size();
     }
 
     /**
@@ -8955,7 +9181,7 @@ public class MyHrChatService {
         public com.waypoint.dto.myhr.MyHrTimesheetReportResponse timesheetReport(VerifiedMyHrActor actor,
                 LocalDate from, LocalDate to, int page) {
             return myHrReportService.getTimesheetReport(currentReportActor(actor), "ACCESSIBLE", null, from, to,
-                    null, null, null, "PERIOD_DESC", page, 1);
+                    null, null, null, "PERIOD_DESC", page, 25);
         }
 
         @Override
@@ -9011,6 +9237,19 @@ public class MyHrChatService {
             return timesheetService.listForUser(actor.userId());
         }
 
+        /** The approve/reject endpoints' own rule, so "awaiting your review" in chat is what the page lets them decide. */
+        @Override
+        public Set<String> reviewableTimesheetIds(VerifiedMyHrActor actor) {
+            if (wavyRecordReader == null) throw new IllegalStateException("Timesheet source unavailable");
+            return wavyRecordReader.reviewableSubmittedIds(actor.userId());
+        }
+
+        @Override
+        public Set<String> decidableProfileChangeIds(VerifiedMyHrActor actor) {
+            if (wavyRecordReader == null) throw new IllegalStateException("Profile change source unavailable");
+            return wavyRecordReader.decidablePendingIds(actor.userId());
+        }
+
         @Override
         public List<com.waypoint.dto.myhr.ProfileChangeRequestResponse> ownProfileChanges(VerifiedMyHrActor actor) {
             if (profileChangeRequestService == null) throw new IllegalStateException("Profile change source unavailable");
@@ -9045,10 +9284,102 @@ public class MyHrChatService {
         @Override
         public com.waypoint.dto.myhr.PayrollReadinessResponse payrollReadinessPage(VerifiedMyHrActor actor,
                                                                                 java.time.YearMonth month, int page, int size) {
+            return payrollReadinessPage(actor, month, null, null, null, page, size);
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.PayrollReadinessResponse payrollReadinessPage(VerifiedMyHrActor actor,
+                                                                                java.time.YearMonth month, String search,
+                                                                                String readiness, String responsibility,
+                                                                                int page, int size) {
             if (payrollReadinessService == null) return null;
             // The Payroll Readiness page's own query and defaults (every responsibility, employee order).
-            return payrollReadinessService.getReadiness(actor.userId(), month == null ? null : month.atDay(1), null, null,
-                    "ALL", null, null, "EMPLOYEE_ASC", page, size);
+            return payrollReadinessService.getReadiness(actor.userId(), month == null ? null : month.atDay(1),
+                    search, readiness, responsibility == null ? "ALL" : responsibility, null, null, "EMPLOYEE_ASC", page, size);
+        }
+
+        @Override
+        public List<WavyAccessReader.DelegatedDirectoryRecord> delegatedDirectory(VerifiedMyHrActor actor) {
+            if (wavyAccessReader == null) return List.of();
+            return wavyAccessReader.delegatedDirectoryAll(actor.userId());
+        }
+
+        @Override
+        public List<TimesheetService.DelegatedTimesheet> delegatedTimesheets(VerifiedMyHrActor actor) {
+            if (organizationAccessService == null || wavyRecordReader == null) return List.of();
+            return wavyRecordReader.allDelegatedTimesheets(actor.userId());
+        }
+
+        @Override
+        public List<WavyRecordReader.DelegatedDocumentRecord> delegatedDocuments(VerifiedMyHrActor actor) {
+            if (organizationAccessService == null || wavyRecordReader == null) return List.of();
+            return wavyRecordReader.allDelegatedDocuments(actor.userId());
+        }
+
+        @Override
+        public Set<OrganizationAccessService.Permission> delegatedCapabilities(VerifiedMyHrActor actor) {
+            if (organizationAccessService == null) return Set.of();
+            return organizationAccessService.capabilities(actor.userId());
+        }
+
+        @Override
+        public List<OrganizationAccessService.EmployeeOption> delegatedHandlePeople(VerifiedMyHrActor actor) {
+            if (wavyAccessReader == null) return List.of();
+            return wavyAccessReader.delegatedHandlePeople(actor.userId());
+        }
+
+        @Override
+        public List<WavyAccessReader.PolicySummary> organizationAccessPolicies(VerifiedMyHrActor actor) {
+            if (wavyAccessReader == null) return List.of();
+            return wavyAccessReader.listPoliciesForAdmin(actor.userId());
+        }
+
+        @Override
+        public WavyAccessReader.PolicySummary ownOrganizationAccess(VerifiedMyHrActor actor) {
+            if (wavyAccessReader == null) return null;
+            return wavyAccessReader.ownAccess(actor.userId());
+        }
+
+        @Override
+        public List<WavyRecordReader.RecordedCompensation> recordedCompensation(VerifiedMyHrActor actor) {
+            return wavyRecordReader.recordedCompensation(actor.userId());
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.MyHrEmployeeHoursReportResponse employeeHoursReport(VerifiedMyHrActor actor,
+                String employeeId, LocalDate from, LocalDate to) {
+            return myHrReportService.getEmployeeHoursReport(currentReportActor(actor), employeeId, from, to);
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.EmployeeDetailResponse employeeDetail(VerifiedMyHrActor actor, String userId) {
+            return employeeManagementService.getDetail(actor.userId(), userId);
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.OfferLetterResponse offerLetter(VerifiedMyHrActor actor, String requestId) {
+            return offerLetterService == null ? null : offerLetterService.get(actor.userId(), requestId);
+        }
+
+        @Override
+        public Boolean wavyAiEnabled(VerifiedMyHrActor actor) {
+            return externalProcessingApprovalService == null ? null
+                    : externalProcessingApprovalService.wavyAiStatus(actor).enabled();
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.OrganizationSettingsResponse organizationSettings(VerifiedMyHrActor actor) {
+            return organizationSettingsService == null ? null : organizationSettingsService.getForActor(actor.userId());
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.AuthorizedSignatureResponse authorizedSignature(VerifiedMyHrActor actor) {
+            return authorizedSignatureService == null ? null : authorizedSignatureService.get(actor.userId());
+        }
+
+        @Override
+        public com.waypoint.dto.myhr.GoogleConnectionStatusResponse googleConnection(VerifiedMyHrActor actor) {
+            return googleConnectionService == null ? null : googleConnectionService.status(actor.userId());
         }
 
         @Override
@@ -9092,13 +9423,61 @@ public class MyHrChatService {
     @Autowired(required = false)
     private com.waypoint.security.MyHrAuthenticatedUserService reportAuthenticatedUserService;
 
+    /** The Offer Letter page's service (authorizes each read); null in tests that do not set it. */
+    @Autowired(required = false)
+    private OfferLetterService offerLetterService;
+
+    /** Wavy AI settings (Company Admin only); null in tests that do not set it. */
+    @Autowired(required = false)
+    private ExternalProcessingApprovalService externalProcessingApprovalService;
+
+    /** The Organization Settings page's service (Company Admin only); null in tests that do not set it. */
+    @Autowired(required = false)
+    private OrganizationSettingsService organizationSettingsService;
+
     /** The Offer Letter Approvals page's list, for Wavy's document request records; null in tests that do not set it. */
     @Autowired(required = false)
     private OfferLetterApprovalService offerLetterApprovalService;
 
+    /** Organization Settings - Authorized Signature (Company Admin only); null in tests that do not set it. */
+    @Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private AuthorizedSignatureService authorizedSignatureService;
+
+    /** Organization Settings - Google email connection (Company Admin only); null in tests that do not set it. */
+    @Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private com.waypoint.service.google.GoogleConnectionService googleConnectionService;
+
     /** Also used by tests. */
     void useOfferLetterApprovalService(OfferLetterApprovalService service) {
         this.offerLetterApprovalService = service;
+    }
+
+    /** Delegated access policies (OrganizationAccessService); null in unit tests that do not wire it. */
+    @Autowired(required = false)
+    private OrganizationAccessService organizationAccessService;
+
+    /** Wavy's own read-only lookups; the pages' services stay as they are. */
+    @Autowired(required = false)
+    private WavyAccessReader wavyAccessReader;
+
+    @Autowired(required = false)
+    private WavyRecordReader wavyRecordReader;
+
+    /** Also used by tests. */
+    void useWavyReaders(WavyAccessReader access, WavyRecordReader records) {
+        if (access != null) this.wavyAccessReader = access;
+        if (records != null) this.wavyRecordReader = records;
+    }
+
+    private MyHrDocumentRequestQueueSummary documentQueue(String actorUserId) {
+        return wavyRecordReader == null ? documentRequestService.queueSummary(actorUserId)
+                : wavyRecordReader.documentQueue(actorUserId);
+    }
+
+    void useOrganizationAccessService(OrganizationAccessService service) {
+        this.organizationAccessService = service;
     }
 
     // --- Paid Claude request limits (ClaudeUsageGuard) ---------------------------------------------------------------
@@ -9230,9 +9609,11 @@ public class MyHrChatService {
         // actor may already see, read fresh every time they are needed.
         WaviAgentLoop.Scope scope = conversation.session() == null ? null
                 : new WaviAgentLoop.Scope(conversation.session().fingerprint(), () -> agentPeople(actor),
-                        () -> organizationNamesForMasking(actor), () -> policyRead(actor, message, conversation),
+                        () -> organizationNamesForMasking(actor), query -> policyRead(actor, message, conversation, query),
                         reply -> UNANSWERED_REPLIES.contains(reply)
-                                || (reply != null && reply.startsWith(HOURLY_LIMIT_REPLY_START)));
+                                || (reply != null && reply.startsWith(HOURLY_LIMIT_REPLY_START)),
+                        () -> delegatedAccessNote(actor),
+                        () -> liveAccessFingerprint(actor));
         // Every session-verified turn of this conversation, not only the ones already approved for external use: the
         // loop replays them minimized (names as handles, identifiers removed) and drops any turn that still is not safe,
         // so a follow-up two or three turns later keeps its subject, records and period. The agent only runs for an
@@ -9281,32 +9662,67 @@ public class MyHrChatService {
      * structured evidence instead of a separate answer. Excerpts go to the model only when this organization allows
      * the AI to process exactly these excerpts; otherwise the model learns only that they cannot be shown.
      */
-    private WaviAgentLoop.PolicyRead policyRead(VerifiedMyHrActor actor, String message, Conversation conversation) {
-        PreparedGrounding prepared = prepareGrounding(actor, message, conversation);
-        if (prepared == null) return WaviAgentLoop.PolicyRead.unavailable();
-        MyHrKnowledgeGrounding.Grounding grounding = prepared.grounding();
-        log.info("{} request={} policy-read state={} destination={} sources={}", PROVIDER_USED_MARKER, requestId(),
-                grounding.state(), prepared.destination(), grounding.sources().size());
-        return switch (grounding.state()) {
-            case UNAVAILABLE -> WaviAgentLoop.PolicyRead.unavailable();
-            case NONE_FOUND -> new WaviAgentLoop.PolicyRead("NONE", "No approved policy passage matched this question. "
-                    + "This says nothing about whether such a policy exists outside the approved documents.", List.of());
-            case FOUND -> {
-                if (prepared.destination() != PolicyDestination.CLAUDE || grounding.sources().isEmpty()) {
-                    yield new WaviAgentLoop.PolicyRead("RESTRICTED", "Approved policy passages match this question, but "
-                            + "they may not be processed by the AI assistant here. Tell the user to read them in the "
-                            + "Knowledge Base.", List.of());
-                }
-                StringBuilder text = new StringBuilder();
-                for (MyHrKnowledgeGrounding.Source source : grounding.sources()) {
-                    text.append("[S").append(source.number()).append("] ").append(source.title());
-                    if (source.approvedOn() != null) text.append(" (approved ").append(source.approvedOn()).append(')');
-                    text.append(":\n");
-                    for (String excerpt : source.excerpts()) text.append("- ").append(excerpt.strip()).append('\n');
-                }
-                yield new WaviAgentLoop.PolicyRead("POLICY", text.toString().strip(), grounding.sources());
+    private WaviAgentLoop.PolicyRead policyRead(VerifiedMyHrActor actor, String message, Conversation conversation,
+                                                String modelQuery) {
+        if (!knowledgeGroundingEnabled || actor == null || knowledgeRetrievalService == null
+                || candidatePolicyDestination(actor.organizationId()) == PolicyDestination.NONE) {
+            return WaviAgentLoop.PolicyRead.unavailable();
+        }
+        ensureClaudeUsageAvailable(actor);
+        // Claude's own standalone search query (it already resolved the follow-up), else the user's question with its
+        // verified context. The query is embedded by an external provider: it holds handles at most, never a name.
+        String query = modelQuery == null || modelQuery.isBlank()
+                ? MyHrKnowledgeGrounding.retrievalQuery(message, conversation.verified()) : modelQuery;
+        KnowledgeRetrievalService.RetrievalResult retrieval;
+        try {
+            retrieval = knowledgeRetrievalService.retrieve(actor, query);
+        } catch (UnauthorizedException | ForbiddenException denied) {
+            throw denied;
+        } catch (RuntimeException unavailable) {
+            log.warn("MyHR chat knowledge retrieval failed ({})", unavailable.getClass().getSimpleName());
+            return WaviAgentLoop.PolicyRead.unavailable();
+        }
+        if (retrieval == null || retrieval.status() == KnowledgeRetrievalService.RetrievalStatus.DISABLED
+                || retrieval.status() == KnowledgeRetrievalService.RetrievalStatus.UNAVAILABLE) {
+            return WaviAgentLoop.PolicyRead.unavailable();
+        }
+        retrieval = sameOrganizationOnly(retrieval, actor);
+        Set<ChunkAccessLevel> allowedLevels = KnowledgeRetrievalService.allowedAccessLevels(actor);
+        // Passages outside the user's audience are not theirs to know about; of the rest, each passage is checked on its
+        // own for AI processing, so one restricted passage never hides the approved ones (mixed-access retrieval).
+        List<KnowledgeRetrievalService.RetrievedChunk> visible = retrieval.chunks().stream()
+                .filter(chunk -> chunk != null && allowedLevels.contains(chunk.accessLevel())).toList();
+        List<KnowledgeRetrievalService.RetrievedChunk> shareable = visible.stream()
+                .filter(chunk -> externalPolicyDecision(actor, List.of(chunk)) == ExternalPolicyDecision.PERMITTED).toList();
+        int restricted = visible.size() - shareable.size();
+        MyHrKnowledgeGrounding.Grounding grounding = MyHrKnowledgeGrounding.prepare(message, conversation.external(),
+                new KnowledgeRetrievalService.RetrievalResult(shareable.isEmpty()
+                        ? KnowledgeRetrievalService.RetrievalStatus.NO_RELEVANT_KNOWLEDGE : retrieval.status(),
+                        shareable, retrieval.candidateCount(),
+                        retrieval.timings()), allowedLevels);
+        log.info("{} request={} policy-read state={} sources={} restricted={} modelQuery={}", PROVIDER_USED_MARKER,
+                requestId(), grounding.state(), grounding.sources().size(), restricted, modelQuery != null);
+        String restrictedNote = restricted == 0 ? "" : "\nRESTRICTED: " + restricted + " other matching approved "
+                + (restricted == 1 ? "passage" : "passages") + " may not be processed by the AI assistant here; they exist "
+                + "and the user can read them in the Knowledge Base.";
+        if (grounding.state() == MyHrKnowledgeGrounding.ContextState.FOUND && !grounding.sources().isEmpty()) {
+            StringBuilder text = new StringBuilder();
+            for (MyHrKnowledgeGrounding.Source source : grounding.sources()) {
+                text.append("[S").append(source.number()).append("] ").append(source.title());
+                if (source.approvedOn() != null) text.append(" (approved ").append(source.approvedOn()).append(')');
+                text.append(":\n");
+                for (String excerpt : source.excerpts()) text.append("- ").append(excerpt.strip()).append('\n');
             }
-        };
+            return new WaviAgentLoop.PolicyRead("POLICY", text.toString().strip() + restrictedNote, grounding.sources());
+        }
+        if (restricted > 0) {
+            return new WaviAgentLoop.PolicyRead("RESTRICTED", "Approved policy passages match this question, but they "
+                    + "may not be processed by the AI assistant here. Tell the user to read them in the Knowledge Base.",
+                    List.of());
+        }
+        if (grounding.state() == MyHrKnowledgeGrounding.ContextState.UNAVAILABLE) return WaviAgentLoop.PolicyRead.unavailable();
+        return new WaviAgentLoop.PolicyRead("NONE", "No approved policy passage matched this question. This says nothing "
+                + "about whether such a policy exists outside the approved documents.", List.of());
     }
 
     /**
@@ -9375,9 +9791,10 @@ public class MyHrChatService {
             var own = employeeManagementService.getOwnDetail(actor.userId());
             if (own != null) {
                 // The name the user's own record shows (a Company Admin without an employee profile: their admin name),
-                // so it is exchanged for a handle like every other name.
+                // so it is exchanged for a handle like every other name; include own employeeId for local ID resolution.
                 people.add(new WaviPersonHandles.Person(own.userId(),
-                        own.role() == UserRole.COMPANY_ADMIN ? companyAdminName(own) : own.name()));
+                        own.role() == UserRole.COMPANY_ADMIN ? companyAdminName(own) : own.name(),
+                        own.employeeId(), own.loginId()));
                 if (own.reportingManager() != null) {
                     people.add(new WaviPersonHandles.Person(own.reportingManager().userId(), own.reportingManager().name()));
                     // Also by name alone: the manager's name appears in text whether or not they are in the review scope.
@@ -9389,12 +9806,77 @@ public class MyHrChatService {
         }
         if (isReviewer(actor)) {
             for (var person : teamScope(actor)) {
-                people.add(new WaviPersonHandles.Person(person.userId(), person.name()));
+                people.add(new WaviPersonHandles.Person(person.userId(), person.name(), person.employeeId()));
                 people.add(new WaviPersonHandles.Person(null, person.reportingManagerName()));
+            }
+            // Login IDs resolve only for the people whose login ID the reviewer's own Document Requests page lists.
+            if (documentRequestService != null) {
+                try {
+                    for (var person : documentRequestService.requestableEmployees(actor.userId())) {
+                        if (person != null && person.loginId() != null && person.name() != null) {
+                            people.add(new WaviPersonHandles.Person(person.userId(), person.name(), person.employeeId(),
+                                    person.loginId()));
+                        }
+                    }
+                } catch (UnauthorizedException | com.waypoint.exception.BusinessException unavailable) {
+                    // No requestable people for this actor right now.
+                }
+            }
+        }
+        if (wavyAccessReader != null) {
+            try {
+                // Employee IDs are attached ONLY for people authorized under DIRECTORY_VIEW.
+                Map<String, String> delegatedEmployeeIds = new java.util.HashMap<>();
+                for (var entry : wavyAccessReader.delegatedDirectoryAll(actor.userId())) {
+                    if (entry != null && entry.userId() != null && entry.employeeId() != null && !entry.employeeId().isBlank()) {
+                        delegatedEmployeeIds.put(entry.userId(), entry.employeeId());
+                    }
+                    if (entry != null && entry.name() != null && !entry.name().isBlank()) {
+                        people.add(new WaviPersonHandles.Person(entry.userId(), entry.name(), entry.employeeId()));
+                    }
+                }
+                for (var person : wavyAccessReader.delegatedHandlePeople(actor.userId())) {
+                    people.add(new WaviPersonHandles.Person(person.id(), person.name(), delegatedEmployeeIds.get(person.id())));
+                }
+            } catch (UnauthorizedException | com.waypoint.exception.BusinessException unavailable) {
+                // No delegated people accessible for this actor right now.
             }
         }
         people.removeIf(person -> person.name() == null || person.name().isBlank());
         return people;
+    }
+
+    /**
+     * Compact summary of the signed-in user's active delegated grants, for this request's context. Empty for a Company
+     * Admin (who has no delegated grants; get_organization_access describes itself) and for anyone without grants.
+     */
+    private String delegatedAccessNote(VerifiedMyHrActor actor) {
+        if (wavyAccessReader == null || actor == null || actor.role() == UserRole.COMPANY_ADMIN) return "";
+        try {
+            var own = wavyAccessReader.ownAccess(actor.userId());
+            Map<OrganizationAccessService.Permission, OrganizationAccessService.Grant> grants =
+                    own == null || own.grants() == null ? Map.of() : own.grants();
+            List<String> granted = new ArrayList<>();
+            for (var perm : OrganizationAccessService.Permission.values()) {
+                var grant = grants.get(perm);
+                if (grant == null) continue;
+                String scopeLabel = grant.scope() == null ? "UNKNOWN" : grant.scope().name();
+                String toolHint = switch (perm) {
+                    case DIRECTORY_VIEW -> "get_people";
+                    case DOCUMENT_VIEW, DOCUMENT_DOWNLOAD -> "get_document_requests";
+                    case TIMESHEET_VIEW -> "get_timesheets";
+                    case TIMESHEET_REVIEW -> "get_timesheets, get_review_queue, get_work_totals";
+                    case PAYROLL_READINESS_VIEW -> "get_payroll, get_timesheet_coverage";
+                    case PAYROLL_READINESS_SEND_REMINDERS -> "the Payroll Readiness page; Wavy does not send reminders";
+                };
+                granted.add(perm.name() + " [scope " + scopeLabel + ", via " + toolHint + "]");
+            }
+            if (granted.isEmpty()) return "";
+            return "Additional Delegated Access currently granted to this user: " + String.join("; ", granted)
+                    + ". Use get_organization_access for full details.";
+        } catch (RuntimeException unavailable) {
+            return "";
+        }
     }
 
     // --- Semantic routing (Phase P2) ----------------------------------------------------------------------------------
@@ -10123,6 +10605,17 @@ public class MyHrChatService {
                     .append(managers.size() == 1 ? " is" : " are").append(" assigned as a reporting manager.");
         }
         return new MyHrChatResponse(reply.toString()).withActions(actions);
+    }
+
+    /** Whom production's PayrollReadinessService serves: HR, Company Admin, or an employee holding View payroll readiness. */
+    private boolean readinessViewer(VerifiedMyHrActor actor) {
+        return isReviewer(actor)
+                || liveDelegatedCapabilities(actor).contains(OrganizationAccessService.Permission.PAYROLL_READINESS_VIEW);
+    }
+
+    /** Whether the My HR menu shows this user Payroll Readiness (HR, Company Admin, or either payroll readiness grant). */
+    private boolean payrollReadinessPageOpen(VerifiedMyHrActor actor) {
+        return MyHrConversationIntents.Page.PAYROLL_READINESS.availableTo(actor.role(), liveDelegatedCapabilities(actor));
     }
 
     private static boolean isReviewer(VerifiedMyHrActor actor) {
@@ -11510,6 +12003,12 @@ public class MyHrChatService {
     static final int MAX_LISTED_REVIEW_ITEMS = 10;
 
     /**
+     * Wavy's list of a queue names every item up to this many: a user who asks for the details of what is pending gets
+     * all of it, not the first ten of a count stated beside it.
+     */
+    static final int MAX_AGENT_LISTED_REVIEW_ITEMS = 100;
+
+    /**
      * Who and what is waiting for the verified reviewer, from the same service lookups that power the review pages,
      * filtered to exactly the scope the queue counts use: HR - timesheets naming them as reviewer from their ACTIVE
      * direct reports, profile changes assigned to them, document requests addressed to them; Company Admin - their
@@ -11525,40 +12024,67 @@ public class MyHrChatService {
      * queue's own scope rules still decide what is visible; the person only filters it further.
      */
     MyHrChatResponse reviewQueueItemsResponse(VerifiedMyHrActor actor, WaviTools.ReviewQueue queue, ScopedPerson person) {
+        return reviewQueueList(actor, queue, person, MAX_LISTED_REVIEW_ITEMS, false).response();
+    }
+
+    /**
+     * The queue's items for Wavy's tool: every item (up to {@link #MAX_AGENT_LISTED_REVIEW_ITEMS}), each starting with
+     * its kind so items of several queues are never filed under another kind's heading, and a date the question names
+     * is never a reason to list nothing for a queue that has no such filter.
+     */
+    private WaviRecordAnswers.ReviewList reviewQueueListForAgent(VerifiedMyHrActor actor, WaviTools.ReviewQueue queue) {
+        return reviewQueueList(actor, queue, null, MAX_AGENT_LISTED_REVIEW_ITEMS, true);
+    }
+
+    /** A reply that lists nothing. */
+    private static WaviRecordAnswers.ReviewList noItems(MyHrChatResponse reply) {
+        return new WaviRecordAnswers.ReviewList(reply, List.of(), true);
+    }
+
+    private WaviRecordAnswers.ReviewList reviewQueueList(VerifiedMyHrActor actor, WaviTools.ReviewQueue queue,
+                                                         ScopedPerson person, int cap, boolean forAgent) {
         log.info("{} provider=none review-list={} person={}", PROVIDER_USED_MARKER, queue, person != null);
-        if (actor.role() != UserRole.HR && actor.role() != UserRole.COMPANY_ADMIN) {
-            return new MyHrChatResponse(reviewQueueOutsideRoleReply(queue));
+        boolean delegatedTimesheetReviewer = actor.role() == UserRole.EMPLOYEE
+                && queue == WaviTools.ReviewQueue.TIMESHEETS
+                && liveDelegatedCapabilities(actor).contains(OrganizationAccessService.Permission.TIMESHEET_REVIEW);
+        if (actor.role() != UserRole.HR && actor.role() != UserRole.COMPANY_ADMIN && !delegatedTimesheetReviewer) {
+            return noItems(new MyHrChatResponse(reviewQueueOutsideRoleReply(queue)));
         }
-        boolean hr = actor.role() == UserRole.HR;
+        boolean hr = actor.role() == UserRole.HR || delegatedTimesheetReviewer;
         QueueItems collected = queueItems(actor, queue, person);
-        List<String[]> items = collected.items();
+        List<QueueItem> items = collected.items();
         String noun = collected.noun();
         String page = collected.page();
-        String scope = hr ? "waiting for your review"
-                : queue == WaviTools.ReviewQueue.DOCUMENT_REQUESTS ? "waiting for you"
-                : "waiting for review in your organization";
+        // A document request waits for any step (prepare, provide, revise, send), not only a review.
+        String scope = queue == WaviTools.ReviewQueue.DOCUMENT_REQUESTS
+                ? hr ? "waiting for your action" : "waiting for action in your organization"
+                : hr ? "waiting for your review" : "waiting for review in your organization";
         // The question's period or age condition: applied to timesheets and said; other queues can't apply one.
         QueueFilter filter = queueFilter(REQUEST_QUESTION.get());
+        String unfiltered = "";
         if (filter != null) {
             if (queue == WaviTools.ReviewQueue.TIMESHEETS) {
                 scope = scope + filter.label();
+            } else if (forAgent) {
+                unfiltered = "\nThe question's date condition applies only to timesheets; every " + noun
+                        + " waiting is listed, each with its date.";
             } else {
-                return new MyHrChatResponse("I can't filter " + collected.noun() + "s by date in chat: " + (items.isEmpty()
+                return noItems(new MyHrChatResponse("I can't filter " + collected.noun() + "s by date in chat: " + (items.isEmpty()
                         ? "none are " + scope + " right now." : items.size() + " " + plural(items.size(), collected.noun())
                         + (items.size() == 1 ? " is " : " are ") + scope + " in total, whatever their date.")
-                        + " Open the page below to see their dates.").withActions(List.of(page));
+                        + " Open the page below to see their dates.").withActions(List.of(page)));
             }
         }
         // A Company Admin approves documents HR has submitted; a request someone else is still preparing is not waiting
         // for them, but is said, so the stages are never silently merged or dropped.
         String preparing = collected.note();
         if (items.isEmpty()) {
-            return new MyHrChatResponse("No " + noun + "s " + (person == null ? "" : "from "
+            return noItems(new MyHrChatResponse("No " + noun + "s " + (person == null ? "" : "from "
                     + displayName(person.person().name()) + " ") + "are " + scope + " right now." + preparing)
-                    .withActions(List.of(page));
+                    .withActions(List.of(page)));
         }
-        long people = items.stream().map(item -> item[0]).distinct().count();
-        int shown = Math.min(items.size(), MAX_LISTED_REVIEW_ITEMS);
+        long people = items.stream().map(QueueItem::personKey).distinct().count();
+        int shown = Math.min(items.size(), cap);
         StringBuilder reply = new StringBuilder().append(items.size()).append(' ').append(plural(items.size(), noun))
                 .append(" from ").append(person != null ? displayName(person.person().name())
                         : people + " " + (people == 1 ? "person" : "people")).append(' ')
@@ -11566,18 +12092,36 @@ public class MyHrChatService {
         // Rows with identical visible details are separate records (for example two submissions made the same minute):
         // say so instead of showing what looks like a duplicate.
         java.util.Map<String, Integer> sameDetails = new java.util.HashMap<>();
-        for (String[] item : items) sameDetails.merge(item[1], 1, Integer::sum);
+        for (QueueItem item : items) sameDetails.merge(item.text(), 1, Integer::sum);
         java.util.Map<String, Integer> seenDetails = new java.util.HashMap<>();
         for (int index = 0; index < shown; index++) {
-            String text = items.get(index)[1];
-            reply.append("\n- ").append(text);
+            String text = items.get(index).text();
+            reply.append("\n- ").append(forAgent ? noun + ": " : "").append(text).append(forAgent ? items.get(index).detail() : "");
             int count = sameDetails.get(text);
             if (count > 1) reply.append(" [separate record ").append(seenDetails.merge(text, 1, Integer::sum))
                     .append(" of ").append(count).append(" with these details]");
         }
         if (items.size() > shown) reply.append("\n...and ").append(items.size() - shown).append(" more.");
-        reply.append("\nOpen the page below to review them.").append(preparing);
-        return new MyHrChatResponse(reply.toString()).withActions(List.of(page));
+        if (forAgent) {
+            // Every count an answer may group the list by, over all waiting items.
+            reply.append(queueCounts("By person they are about", items, item -> item.record().subject()))
+                    .append(queueCounts("By kind", items, QueueItem::kind)).append(queueCounts("By step", items, QueueItem::step));
+        }
+        reply.append("\nOpen the page below to review them.").append(preparing).append(unfiltered);
+        return new WaviRecordAnswers.ReviewList(new MyHrChatResponse(reply.toString()).withActions(List.of(page)),
+                items.subList(0, shown).stream().map(QueueItem::record).toList(), shown == items.size());
+    }
+
+    /** A line such as "By kind: Signed I-983: 2; Experience letter: 1."; empty when the items do not carry it. */
+    private static String queueCounts(String label, List<QueueItem> items, java.util.function.Function<QueueItem, String> by) {
+        Map<String, Integer> counts = new java.util.LinkedHashMap<>();
+        for (QueueItem item : items) {
+            String value = by.apply(item);
+            if (value != null && !value.isBlank()) counts.merge(value, 1, Integer::sum);
+        }
+        return counts.isEmpty() ? "" : "\n" + label + ": " + counts.entrySet().stream()
+                .map(entry -> entry.getKey() + ": " + entry.getValue())
+                .collect(java.util.stream.Collectors.joining("; ")) + ".";
     }
 
     /**
@@ -11645,8 +12189,24 @@ public class MyHrChatService {
         };
     }
 
-    /** One review queue's waiting items: {person key, display line, person name}, in the queue's own scope. */
-    private record QueueItems(String noun, String page, List<String[]> items, String breakdown, String note) { }
+    /** One review queue's waiting items, in the queue's own scope. */
+    private record QueueItems(String noun, String page, List<QueueItem> items, String breakdown, String note) { }
+
+    /**
+     * One waiting item: who it came from, its display line, whether it is the user's own step, what Wavy's tool adds to
+     * the line ({@code detail}), its typed record, and what it and its step are called (null when the queue has one kind).
+     */
+    private record QueueItem(String personKey, String text, String person, boolean yours, String detail,
+                             WaviToolResult.Row record, String kind, String step) { }
+
+    /**
+     * The queue's items that wait on this reviewer. A document request another person is preparing is on a Company
+     * Admin's "Needs action" list, but the person who asked for it is not waiting for the Admin's review.
+     */
+    private static List<QueueItem> waitingForReviewer(QueueItems collected, WaviTools.ReviewQueue queue) {
+        return queue != WaviTools.ReviewQueue.DOCUMENT_REQUESTS ? collected.items()
+                : collected.items().stream().filter(QueueItem::yours).toList();
+    }
 
     /**
      * How many distinct PEOPLE have items waiting in one queue (not how many items): "how many employees have
@@ -11656,14 +12216,15 @@ public class MyHrChatService {
         if (!isReviewer(actor)) return new MyHrChatResponse(reviewQueueOutsideRoleReply(queue));
         QueueItems collected = queueItems(actor, queue, null);
         java.util.LinkedHashMap<String, String> people = new java.util.LinkedHashMap<>();
-        for (String[] item : collected.items()) people.putIfAbsent(item[0], displayName(item[2]));
+        List<QueueItem> waitingItems = waitingForReviewer(collected, queue);
+        for (QueueItem item : waitingItems) people.putIfAbsent(item.personKey(), displayName(item.person()));
         String scope = actor.role() == UserRole.HR ? "waiting for your review" : "waiting for review in your organization";
         log.info("{} provider=none review-people-count={} people={}", PROVIDER_USED_MARKER, queue, people.size());
         if (people.isEmpty()) {
             return new MyHrChatResponse("No one has " + collected.noun() + "s " + scope + " right now.")
                     .withActions(List.of(collected.page()));
         }
-        int items = collected.items().size();
+        int items = waitingItems.size();
         return new MyHrChatResponse(people.size() + " " + (people.size() == 1 ? "employee has " : "employees have ")
                 + items + " " + plural(items, collected.noun()) + " " + scope + ": "
                 + String.join(", ", people.values().stream().limit(MAX_LISTED_REVIEW_ITEMS).toList())
@@ -11685,10 +12246,11 @@ public class MyHrChatService {
         List<String> pages = new ArrayList<>();
         for (WaviTools.ReviewQueue queue : WaviTools.ReviewQueue.values()) {
             QueueItems collected = queueItems(actor, queue, null);
-            if (!collected.items().isEmpty()) pages.add(collected.page());
-            for (String[] item : collected.items()) {
-                names.putIfAbsent(item[0], displayName(item[2]));
-                waiting.computeIfAbsent(item[0], ignored -> new java.util.LinkedHashMap<>())
+            List<QueueItem> items = waitingForReviewer(collected, queue);
+            if (!items.isEmpty()) pages.add(collected.page());
+            for (QueueItem item : items) {
+                names.putIfAbsent(item.personKey(), displayName(item.person()));
+                waiting.computeIfAbsent(item.personKey(), ignored -> new java.util.LinkedHashMap<>())
                         .merge(collected.noun(), 1, Integer::sum);
             }
         }
@@ -11853,7 +12415,7 @@ public class MyHrChatService {
     private QueueItems queueItems(VerifiedMyHrActor actor, WaviTools.ReviewQueue queue, ScopedPerson person) {
         String onlyUserId = person == null ? null : person.person().userId();
         boolean hr = actor.role() == UserRole.HR;
-        List<String[]> items = new ArrayList<>();
+        List<QueueItem> items = new ArrayList<>();
         String noun;
         String page;
         String breakdown = "";
@@ -11861,25 +12423,27 @@ public class MyHrChatService {
         switch (queue) {
             case TIMESHEETS -> {
                 noun = "timesheet";
-                page = MyHrConversationIntents.Page.TIMESHEETS.name();
-                java.util.Set<String> reports = hr ? activeDirectReportIds(actor) : null;
+                page = actor.role() == UserRole.EMPLOYEE
+                        ? MyHrConversationIntents.Page.DELEGATED_ACCESS.name()
+                        : MyHrConversationIntents.Page.TIMESHEETS.name();
                 QueueFilter filter = queueFilter(REQUEST_QUESTION.get());
-                List<com.waypoint.dto.myhr.TimesheetResponse> visible = timesheetService.listForUser(actor.userId());
-                for (com.waypoint.dto.myhr.TimesheetResponse timesheet : visible == null
-                        ? List.<com.waypoint.dto.myhr.TimesheetResponse>of() : visible) {
-                    if (timesheet == null || timesheet.status() != com.waypoint.enums.TimesheetStatus.SUBMITTED
-                            || actor.userId().equals(timesheet.employeeUserId())) continue;
-                    if (hr && (!actor.userId().equals(timesheet.reportingManagerUserId())
-                            || !reports.contains(timesheet.employeeUserId()))) continue;
+                // The shared approval rule (reviewableTimesheets): the list is exactly what the counts count.
+                for (ReviewableTimesheet reviewable : reviewableTimesheets(actor)) {
+                    var timesheet = reviewable.timesheet();
                     if (onlyUserId != null && !onlyUserId.equals(timesheet.employeeUserId())) continue;
                     if (filter != null && !filter.keeps(timesheet, LocalDate.now(clock))) continue;
                     // Each submission is its own record: the submission time tells same-period submissions apart.
-                    boolean assignedToYou = actor.userId().equals(timesheet.reportingManagerUserId());
-                    items.add(new String[]{personKey(timesheet.employeeUserId(), timesheet.employeeName()),
+                    // A delegated item is reviewable through the user's grant, not assigned to them: its assigned
+                    // reviewer (the reporting manager on the record) is named when that is someone else.
+                    boolean assignedToYou = !reviewable.delegated() && actor.userId().equals(timesheet.reportingManagerUserId());
+                    String access = reviewable.delegated() ? " (delegated access" + (timesheet.reportingManagerName() == null
+                            || actor.userId().equals(timesheet.reportingManagerUserId()) ? ""
+                            : "; assigned reviewer " + displayName(timesheet.reportingManagerName())) + ")"
+                            : hr ? "" : assignedToYou ? " (assigned to you)" : " (assigned to another reviewer)";
+                    items.add(new QueueItem(personKey(timesheet.employeeUserId(), timesheet.employeeName()),
                             displayName(timesheet.employeeName()) + " - " + periodText(timesheet.periodStartDate(),
-                                    timesheet.periodEndDate()) + ", " + submittedText(timesheet.submittedAt())
-                                    + (hr ? "" : assignedToYou ? " (assigned to you)" : " (assigned to another reviewer)"),
-                            timesheet.employeeName(), assignedToYou ? "you" : "other"});
+                                    timesheet.periodEndDate()) + ", " + submittedText(timesheet.submittedAt()) + access,
+                            timesheet.employeeName(), assignedToYou, "", WaviRecordTools.queueRow(timesheet), null, null));
                 }
             }
             case PROFILE_CHANGES -> {
@@ -11893,12 +12457,13 @@ public class MyHrChatService {
                     if (hr && !actor.userId().equals(request.assignedToUserId())) continue;
                     if (onlyUserId != null && !onlyUserId.equals(request.requesterUserId())) continue;
                     boolean assignedToYou = actor.userId().equals(request.assignedToUserId());
-                    items.add(new String[]{personKey(request.requesterUserId(), request.employeeName()),
+                    items.add(new QueueItem(personKey(request.requesterUserId(), request.employeeName()),
                             displayName(request.employeeName()) + " - " + fieldLabel(request.fieldName()) + " change"
                                     + (request.requestedAt() == null ? ""
                                     : ", requested " + formatDay(request.requestedAt().toLocalDate()))
                                     + (hr ? "" : assignedToYou ? " (assigned to you)" : " (assigned to another reviewer)"),
-                            request.employeeName(), assignedToYou ? "you" : "other"});
+                            request.employeeName(), assignedToYou, "", WaviRecordTools.queueRow(request),
+                            fieldLabel(request.fieldName()), null));
                 }
             }
             default -> {
@@ -11907,48 +12472,72 @@ public class MyHrChatService {
                         : MyHrConversationIntents.Page.DOCUMENT_APPROVALS.name();
                 List<com.waypoint.dto.myhr.DocumentRequestResponse> visible =
                         documentRequestService == null ? List.of() : documentRequestService.list(actor.userId());
-                List<String[]> approvals = new ArrayList<>();
-                List<String[]> assigned = new ArrayList<>();
+                List<QueueItem> approvals = new ArrayList<>();
+                List<QueueItem> assigned = new ArrayList<>();
+                List<QueueItem> others = new ArrayList<>();
+                Map<String, com.waypoint.dto.myhr.OfferLetterApprovalResponse> signatories = offerLetterApprovalsById(actor);
                 for (com.waypoint.dto.myhr.DocumentRequestResponse request : visible == null
                         ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
                     if (request == null) continue;
                     // One workflow definition for every count and list of waiting work (DocumentRequestWorkflow, the
                     // same rule as the record tools' waitingOn filter): every open step this user takes (prepare,
                     // provide, revise, send, I-983 review or correction), and for a Company Admin every step any
-                    // Company Admin may take. A step assigned to someone else is not waiting for them.
+                    // Company Admin may take. A Company Admin's queue also holds what their "Needs action" page
+                    // lists for others, said as such; any other step of someone else is not waiting for them.
                     DocumentRequestWorkflow.Step step = documentStep(request);
-                    if (WaviRecordTools.documentWaiter(actor, request) != WaviRecordTools.Waiter.ME) continue;
+                    boolean yours = WaviRecordTools.documentWaiter(actor, request, signatories) == WaviRecordTools.Waiter.ME;
+                    if (!yours && !WaviRecordTools.needsActionOnPage(actor, request)) continue;
                     boolean approval = step == DocumentRequestWorkflow.Step.ADMIN_APPROVAL;
                     if (onlyUserId != null && !onlyUserId.equals(request.requestedByUserId())
                             && !onlyUserId.equals(request.requestedForUserId())) continue;
                     String what = request.requestTitle() != null && !request.requestTitle().isBlank()
                             ? request.requestTitle() : request.documentType() == null ? "document"
                             : fieldLabel(request.documentType());
-                    (approval ? approvals : assigned).add(new String[]{personKey(request.requestedByUserId(), request.requestedByName()),
+                    boolean toEmployee = "TO_EMPLOYEE".equals(request.requestDirection());
+                    String about = queuePerson(actor, toEmployee ? request.requestedForUserId() : request.requestedByUserId(),
+                            toEmployee ? request.requestedForName() : request.requestedByName());
+                    (approval ? approvals : yours ? assigned : others).add(new QueueItem(personKey(request.requestedByUserId(), request.requestedByName()),
                             displayName(request.requestedByName()) + " - " + what
                                     + (request.requestedAt() == null ? ""
                                     : ", requested " + formatDay(request.requestedAt().toLocalDate()))
-                                    + " (" + yourStep(step) + ")",
-                            request.requestedByName()});
+                                    + " (" + (yours ? yourStep(step) : DocumentRequestWorkflow.describe(step) + " by "
+                                    + queuePerson(actor, request.requestedForUserId(), request.requestedForName())
+                                    + "; you can also handle it as Company Admin") + ")",
+                            request.requestedByName(), yours,
+                            "; about " + about + ", requested by "
+                                    + queuePerson(actor, request.requestedByUserId(), request.requestedByName())
+                                    + (request.status() == null ? "" : ", status " + request.status().name())
+                                    + (request.requiredBy() == null ? "" : ", due " + formatDay(request.requiredBy())
+                                    + (request.overdue() ? " (overdue)" : "")),
+                            WaviRecordTools.queueRow(request, yours), what,
+                            yours ? yourStep(step) : DocumentRequestWorkflow.describe(step) + " by someone else"));
                 }
                 items.addAll(approvals);
                 items.addAll(assigned);
+                items.addAll(others);
                 if (!hr) {
                     if (!items.isEmpty()) breakdown = " (" + approvals.size() + " awaiting Company Admin approval in your "
-                            + "organization; " + assigned.size() + " assigned to you to act on)";
-                    note = documentsWaitingOnOthers(actor, visible, onlyUserId, items.size());
+                            + "organization; " + assigned.size() + " assigned to you to act on; " + others.size() + " assigned to "
+                            + (others.size() == 1 ? "someone else" : "others") + ", which you can also handle as Company Admin)";
+                    note = documentsWaitingOnOthers(actor, visible, signatories, onlyUserId, items.size());
+                }
+                if (onlyUserId == null) {
+                    String figures = WaviRecordTools.documentFigures(actor, visible, signatories).text().strip();
+                    if (!figures.isEmpty()) note += "\n" + figures;
                 }
             }
         }
-        if (!hr && !items.isEmpty() && queue != WaviTools.ReviewQueue.DOCUMENT_REQUESTS) {
-            // A Company Admin may review every one of these (TimesheetService.canReview, ProfileChangeRequestService);
-            // which of them are assigned to the Admin is said, never merged silently.
-            long mine = items.stream().filter(item -> item.length > 3 && "you".equals(item[3])).count();
-            breakdown = " (" + mine + " assigned to you; " + (items.size() - mine) + " assigned to "
-                    + (items.size() - mine == 1 ? "another reviewer, which" : "other reviewers, which")
-                    + " you can also review as Company Admin)";
+        // Only a Company Admin may decide items assigned to someone else by role; a delegate's items are assigned to
+        // their reporting managers (stated on each item), never to the delegate.
+        if (actor.role() == UserRole.COMPANY_ADMIN && !items.isEmpty() && queue != WaviTools.ReviewQueue.DOCUMENT_REQUESTS) {
+            breakdown = assignedPart(items.stream().filter(QueueItem::yours).count(), items.size());
         }
         return new QueueItems(noun, page, items, breakdown, note);
+    }
+
+    /** A person on a queue item: "you" for the user, otherwise their display name. */
+    private static String queuePerson(VerifiedMyHrActor actor, String userId, String name) {
+        return userId != null && userId.equals(actor.userId()) ? "you" : displayName(name);
     }
 
     /** The workflow step of one document request, from the shared definition the queue counts use. */
@@ -11977,26 +12566,30 @@ public class MyHrChatService {
      */
     private String documentsWaitingOnOthers(VerifiedMyHrActor actor,
                                                    List<com.waypoint.dto.myhr.DocumentRequestResponse> visible,
-                                                   String onlyUserId, int waitingForYou) {
-        Map<DocumentRequestWorkflow.Step, Integer> others = new java.util.EnumMap<>(DocumentRequestWorkflow.Step.class);
+                                                   Map<String, com.waypoint.dto.myhr.OfferLetterApprovalResponse> approvals,
+                                                   String onlyUserId, int listed) {
+        Map<String, Integer> others = new java.util.LinkedHashMap<>();
         for (com.waypoint.dto.myhr.DocumentRequestResponse request : visible == null
                 ? List.<com.waypoint.dto.myhr.DocumentRequestResponse>of() : visible) {
             if (request == null) continue;
             if (onlyUserId != null && !onlyUserId.equals(request.requestedByUserId())
                     && !onlyUserId.equals(request.requestedForUserId())) continue;
             DocumentRequestWorkflow.Step step = documentStep(request);
-            if (!DocumentRequestWorkflow.isOpen(step) || step == DocumentRequestWorkflow.Step.ADMIN_APPROVAL) continue;
-            if (actor.userId().equals(DocumentRequestWorkflow.actingUserId(step, request.requestedByUserId(),
-                    request.requestedForUserId()))) continue;
-            others.merge(step, 1, Integer::sum);
+            if (!DocumentRequestWorkflow.isOpen(step) || WaviRecordTools.needsActionOnPage(actor, request)) continue;
+            WaviRecordTools.Waiter waiter = WaviRecordTools.documentWaiter(actor, request, approvals);
+            if (waiter == WaviRecordTools.Waiter.ME) continue;
+            others.merge(step != DocumentRequestWorkflow.Step.ADMIN_APPROVAL ? DocumentRequestWorkflow.describe(step)
+                    : waiter == WaviRecordTools.Waiter.OTHER ? "awaiting approval by the designated signatory"
+                    : "marked submitted with no document submitted for approval, so not on the Document Approvals page",
+                    1, Integer::sum);
         }
         if (others.isEmpty()) return "";
         int other = others.values().stream().mapToInt(Integer::intValue).sum();
-        int open = other + waitingForYou;
+        int open = other + listed;
         List<String> parts = new ArrayList<>();
-        others.forEach((step, count) -> parts.add(count + " " + DocumentRequestWorkflow.describe(step)));
+        others.forEach((step, count) -> parts.add(count + " " + step));
         return "\nIn all, " + open + " document " + plural(open, "request") + (open == 1 ? " is" : " are")
-                + " open in your organization; " + (waitingForYou == 0 ? "" : "the other ") + other
+                + " open in your organization; " + (listed == 0 ? "" : "the other ") + other
                 + (other == 1 ? " isn't" : " aren't") + " waiting for you (the step is someone else's, or none is "
                 + "defined): " + String.join("; ", parts) + ".";
     }
@@ -12681,7 +13274,7 @@ public class MyHrChatService {
         if (unordered != null) return new SemanticOutcome(unordered, true, true, false);
         if (outcome.externallyShareable()) turn.permitExternalUse();
         if ("UNSUPPORTED_WRITE".equals(result.reasonCode())) {
-            WorkflowIntent workflow = classifyWorkflowIntent(message);
+            WaviWorkflowGuide.Topic workflow = classifyWorkflowIntent(message);
             String guidance = workflow == null ? null : workflowGuidance(workflow, actor.role());
             if (guidance != null) return new SemanticOutcome(
                     new MyHrChatResponse(ACTION_REQUEST_REPLY + " " + guidance), true, true, false);
@@ -13003,8 +13596,7 @@ public class MyHrChatService {
             return switch (queue) {
                 case TIMESHEETS -> timesheetQueueResponse(actor, actor.userId(), TimesheetQueueQuestion.MY_QUEUE);
                 case PROFILE_CHANGES -> profileChangeQueueResponse(actor, actor.userId(), ProfileChangeQueueQuestion.MY_QUEUE);
-                case DOCUMENT_REQUESTS -> documentRequestQueueResponse(actor, actor.userId(),
-                        DocumentRequestQueueQuestion.MY_QUEUE);
+                case DOCUMENT_REQUESTS -> documentQueueCount(actor);
             };
         }
 
@@ -13047,25 +13639,18 @@ public class MyHrChatService {
         }
 
         @Override
+        public boolean hasDelegatedAccess(VerifiedMyHrActor actor) {
+            return !liveDelegatedCapabilities(actor).isEmpty();
+        }
+
+        @Override
+        public Set<OrganizationAccessService.Permission> delegatedCapabilities(VerifiedMyHrActor actor) {
+            return liveDelegatedCapabilities(actor);
+        }
+
+        @Override
         public WorkTotals workTotals(VerifiedMyHrActor actor) {
-            if (!isReviewer(actor)) return null;
-            boolean admin = actor.role() == UserRole.COMPANY_ADMIN;
-            // The same three queue summaries the review pages and the overview use, scoped by the services to this reviewer.
-            MyHrTimesheetQueueSummary timesheets = timesheetService.queueSummary(actor.userId());
-            MyHrProfileChangeQueueSummary profileChanges = profileChangeRequestService.queueSummary(actor.userId());
-            // Document work: every request whose current workflow step this reviewer takes, the same definition as
-            // the review-queue list and the record tools' waitingOn filter, so the count and the list always agree.
-            long documents = documentsWaitingOnUser(actor);
-            long total = timesheets.submitted() + profileChanges.pending() + documents;
-            String text = "Waiting for you (" + (admin ? "in your organization" : "assigned to you") + "): "
-                    + timesheets.submitted() + " submitted " + plural(timesheets.submitted(), "timesheet") + " to review; "
-                    + profileChanges.pending() + " pending profile change " + plural(profileChanges.pending(), "request") + "; "
-                    + documents + " document " + plural((int) documents, "request") + " to act on. In total: " + total + " "
-                    + plural((int) total, "item") + ".";
-            return new WorkTotals(text, List.of(MyHrConversationIntents.Page.TIMESHEETS.name(),
-                    MyHrConversationIntents.Page.PROFILE_CHANGE_REQUESTS.name(),
-                    admin ? MyHrConversationIntents.Page.DOCUMENT_APPROVALS.name() : MyHrConversationIntents.Page.DOCUMENT_REQUESTS.name()),
-                    List.of((long) timesheets.submitted(), (long) profileChanges.pending(), documents, total));
+            return pendingWorkTotals(actor);
         }
 
         @Override
@@ -13087,17 +13672,13 @@ public class MyHrChatService {
 
         @Override
         public String workflowGuidance(String topic, UserRole role) {
-            for (WorkflowIntent intent : WorkflowIntent.values()) {
-                if (intent.name().equals(topic)) return MyHrChatService.this.workflowGuidance(intent, role);
-            }
-            return null;
+            return WaviWorkflowGuide.guidance(topic, role);
         }
 
         @Override
         public List<String> workflowTopics() {
-            // Knowledge Base management is answered by the question frame, not offered to the router (prompt budget).
-            return java.util.Arrays.stream(WorkflowIntent.values()).filter(intent -> intent != WorkflowIntent.KNOWLEDGE_BASE)
-                    .map(Enum::name).toList();
+            // Knowledge Base management has its own tool (knowledge_base_help); every other catalog topic is offered.
+            return WaviWorkflowGuide.offeredTopicNames();
         }
 
         @Override
@@ -13132,7 +13713,13 @@ public class MyHrChatService {
 
         @Override
         public MyHrChatResponse reviewQueueItems(VerifiedMyHrActor actor, WaviTools.ReviewQueue queue) {
-            return reviewQueueItemsResponse(actor, queue);
+            return reviewQueueList(actor, queue).response();
+        }
+
+        @Override
+        public WaviRecordAnswers.ReviewList reviewQueueList(VerifiedMyHrActor actor, WaviTools.ReviewQueue queue) {
+            return agentActive() ? reviewQueueListForAgent(actor, queue)
+                    : MyHrChatService.this.reviewQueueList(actor, queue, null, MAX_LISTED_REVIEW_ITEMS, false);
         }
 
         @Override

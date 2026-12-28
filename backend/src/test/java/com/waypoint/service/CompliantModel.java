@@ -52,6 +52,7 @@ final class CompliantModel {
         String answer = input.substring(answerAt + 17, citedAt);
         String cited = input.substring(citedAt);
         boolean record = cited.contains("status FOUND") || cited.contains("status NONE") || cited.contains("status PARTIAL")
+                || cited.contains("status EARLIER")
                 || cited.contains("status POLICY");
         boolean guidance = cited.contains("status GUIDANCE");
         if (!record && !guidance) return cited.contains("cites none") ? "UNSUPPORTED" : "CONVERSATION";

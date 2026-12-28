@@ -30,7 +30,7 @@ final class WaviToolArguments {
     /** At most this many arguments in one decision, whatever the schema says. */
     // The team-timesheet contract needs its status, person ordinal and one compact typed period selector.
     // Every value remains schema-bound and identity arguments remain prohibited.
-    static final int MAX_ARGUMENTS = 9;
+    static final int MAX_ARGUMENTS = 12;
     private static final int MAX_VALUE_LENGTH = 40;
 
     /**

@@ -57,9 +57,10 @@ class WaviPersonHandlesTest {
     void aTypedNamePartIsHiddenOnlyWhenItBelongsToOnePersonAndIsCapitalisedMidSentence() {
         var handles = handles("hr", "s1", ASHA, RAVI, new Person("u-will", "Will Smith"));
         assertThat(handles.hideMessage("show me Ravi's timesheets")).isEqualTo("show me [P1]'s timesheets");
-        // A common word that happens to be a name part is not touched, and neither is a name at the very start.
+        // A common word that happens to be a name part is not touched. A name part that is not an ordinary word belongs
+        // to exactly one person in scope, so it is resolved wherever it stands (shared person resolution).
         assertThat(handles.hideMessage("will you show me Asha Rao's hours")).startsWith("will you show me [P").doesNotContain("Asha");
-        assertThat(handles.hideMessage("Ravi, please show hours")).startsWith("Ravi,");
+        assertThat(handles.hideMessage("Ravi, please show hours")).isEqualTo("[P1], please show hours");
     }
 
     @Test

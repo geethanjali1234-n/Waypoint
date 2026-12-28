@@ -105,7 +105,8 @@ class MyHrChatServiceWaviConsistencyTest {
     @Test
     void documentRequestStatusIsOnTheDocumentRequestsPage() {
         assertThat(ask(employee, "How can I check my document request status?"))
-                .startsWith("Open Document Requests").contains("Pending, Completed or Rejected");
+                .startsWith("Open Document Requests")
+                .contains("Pending, Overdue, Submitted, Returned for Correction, Approved, Completed or Rejected");
         assertThat(ask(hr, "Where can I see the status of my document requests?"))
                 .contains("choose My requests").contains("Received requests");
         assertThat(ask(admin, "How do I track document request status?")).contains("Document Approvals");

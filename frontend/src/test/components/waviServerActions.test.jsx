@@ -37,14 +37,17 @@ describe('Wavi server page keys', () => {
   it('match the backend page catalogue, with role-restricted pages unavailable to other roles', () => {
     // MyHrConversationIntents.Page: keep in step.
     expect(WAVI_PAGE_KEYS).toEqual(['DOCUMENT_REQUESTS', 'TIMESHEETS', 'MY_PROFILE', 'PROFILE_CHANGE_REQUESTS',
-      'DASHBOARD', 'EMPLOYEES', 'REPORTS', 'KNOWLEDGE_BASE', 'PAYROLL_READINESS', 'DOCUMENT_APPROVALS', 'AUDIT_LOG',
+      'DASHBOARD', 'DELEGATED_ACCESS', 'EMPLOYEES', 'REPORTS', 'KNOWLEDGE_BASE', 'PAYROLL_READINESS', 'DOCUMENT_APPROVALS', 'AUDIT_LOG',
       'ORGANIZATION_SETTINGS']);
-    for (const key of ['EMPLOYEES', 'REPORTS', 'KNOWLEDGE_BASE', 'PAYROLL_READINESS', 'DOCUMENT_APPROVALS', 'AUDIT_LOG']) {
+    for (const key of ['EMPLOYEES', 'REPORTS', 'KNOWLEDGE_BASE', 'DOCUMENT_APPROVALS', 'AUDIT_LOG']) {
       expect(waviPagePath(key, 'EMPLOYEE'), key).toBeNull();
     }
+    // Production shows an employee Payroll Readiness only with a payroll readiness grant; the backend decides that.
+    expect(waviPagePath('PAYROLL_READINESS', 'EMPLOYEE')).toBe('/myhr/employee/payroll-readiness');
     for (const key of ['DOCUMENT_APPROVALS', 'AUDIT_LOG', 'ORGANIZATION_SETTINGS']) {
       expect(waviPagePath(key, 'HR'), key).toBeNull();
     }
+    expect(waviPagePath('DELEGATED_ACCESS', 'COMPANY_ADMIN')).toBeNull();
   });
 
   it('drop unknown, unavailable, duplicate and malformed keys and keep at most three', () => {

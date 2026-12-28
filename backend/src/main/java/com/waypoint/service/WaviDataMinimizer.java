@@ -25,10 +25,61 @@ final class WaviDataMinimizer {
     private static final Pattern DATABASE_ID = Pattern.compile(
             "\\b[0-9a-fA-F]{24}\\b|\\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\\b");
     /** Letters, a hyphen and digits, like WPT-1001: how employee codes are written. */
-    private static final Pattern CODE = Pattern.compile("\\b[A-Z]{2,6}-\\d{2,}\\b");
+    private static final Pattern CODE = Pattern.compile("\\b([A-Z]{2,6})-\\d{2,}\\b");
+    /**
+     * Public form and standard series written in the same shape (DS-2019, ETA-9089, SS-5, AR-11, SF-50, ISO-9001):
+     * names of documents, not identifiers of anyone, so they stay readable. Single-letter series (I-983, I-9, W-2, H-1B)
+     * never match the code shape at all.
+     */
+    private static final java.util.Set<String> PUBLIC_SERIES = java.util.Set.of(
+            "DS", "ETA", "SS", "AR", "CBP", "DD", "OF", "SF", "WH", "ISO", "COVID");
+    /** Nine digits as 3-2-4: how Social Security and taxpayer identification numbers are written. */
+    private static final Pattern NATIONAL_ID = Pattern.compile("(?<![\\w-])\\d{3}-\\d{2}-\\d{4}(?![\\w-])");
+    /**
+     * One to three capital letters followed by at least eight digits: how case and record numbers are written (USCIS
+     * receipt numbers, A-numbers, SEVIS IDs). Form numbers are far shorter (I-983, Form 8843).
+     */
+    private static final Pattern CASE_NUMBER = Pattern.compile("\\b[A-Z]{1,3}\\d{8,}\\b");
+
+    /**
+     * Public form, visa and period designators by shape: one letter with a short number (I-140, W-9, O-1, L-1A, H-1B,
+     * I983), a public series (DS-2019, ETA-9089, SS-5, ISO-9001), a tax form with a suffix (1099-NEC) or a fiscal period
+     * (FY2026, Q4). Employee IDs never take these shapes (an organization code has at least two letters and is not a
+     * public series), so every sanitizer keeps them as words.
+     */
+    private static final Pattern PUBLIC_DESIGNATOR = Pattern.compile("(?i)(?:[A-Z]-?\\d{1,4}[A-Z]?"
+            + "|(?:" + "DS|ETA|SS|AR|CBP|DD|OF|SF|WH|ISO|COVID" + ")-\\d{1,5}[A-Z]?|\\d{3,4}-[A-Z]{2,4}"
+            + "|(?:FY|CY)\\d{2,4}|Q[1-4](?:-?\\d{2,4})?)");
+
+    static boolean publicDesignator(String token) {
+        return token != null && PUBLIC_DESIGNATOR.matcher(token).matches();
+    }
+
+    /** Whether a code-shaped match identifies someone, rather than naming a public form or standard. */
+    private static boolean identifierCode(Matcher code) {
+        return !PUBLIC_SERIES.contains(code.group(1));
+    }
+
+    private static boolean anyIdentifierCode(String text) {
+        for (Matcher code = CODE.matcher(text); code.find(); ) if (identifierCode(code)) return true;
+        return false;
+    }
+
+    private static String replaceIdentifierCodes(String text, java.util.function.Function<String, String> token) {
+        Matcher matcher = CODE.matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (matcher.find()) {
+            matcher.appendReplacement(out, Matcher.quoteReplacement(identifierCode(matcher) ? token.apply(matcher.group())
+                    : matcher.group()));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
     private static final Pattern PHONE_CANDIDATE = Pattern.compile("(?<![\\w])\\+?\\(?\\d[\\d ().-]{7,}\\d(?![\\w])");
     /** Dates and times are answer content, and look like numbers with separators. */
-    private static final Pattern DATE_TIME = Pattern.compile("\\d{4}-\\d{2}-\\d{2}(?:[ T]\\d{2}:\\d{2}(?::\\d{2})?)?");
+    private static final Pattern DATE_TIME = Pattern.compile("\\d{4}-\\d{2}-\\d{2}(?:[ T]\\d{2}:\\d{2}(?::\\d{2})?)?"
+            // A date typed day or month first ("12-01-2026 - 12-15-2026"), standing alone: never the tail of a longer number.
+            + "|(?<![\\w+().-])(?:(?<![\\d)] )|(?<=[-.](?:19|20)\\d{2} ))(?:0?[1-9]|[12]\\d|3[01])([-.])(?:0?[1-9]|[12]\\d|3[01])\\1(?:19|20)\\d{2}(?![\\w-]|\\.\\d| ?\\d+\\b(?![-.]\\d))");
     private static final Pattern SECRET = Pattern.compile("(?i)\\b(password|passcode|otp|token|secret|api[-_ ]?key)\\b\\s*[:=]?\\s*\\S+");
 
     private WaviDataMinimizer() {
@@ -48,7 +99,9 @@ final class WaviDataMinimizer {
         if (EMAIL_ADDRESS.matcher(text).find()) return "EMAIL";
         if (URL.matcher(text).find()) return "LINK";
         if (DATABASE_ID.matcher(text).find()) return "DATABASE_ID";
-        if (CODE.matcher(text).find()) return "EMPLOYEE_CODE";
+        if (anyIdentifierCode(text)) return "EMPLOYEE_CODE";
+        if (NATIONAL_ID.matcher(text).find()) return "NATIONAL_ID";
+        if (CASE_NUMBER.matcher(text).find()) return "CASE_NUMBER";
         if (OPAQUE_TOKEN.matcher(text).find()) return "OPAQUE_TOKEN";
         String withoutDates = DATE_TIME.matcher(text).replaceAll(" ");
         Matcher phones = PHONE_CANDIDATE.matcher(withoutDates);
@@ -109,9 +162,47 @@ final class WaviDataMinimizer {
         return any.matcher(segment).replaceAll(match -> Matcher.quoteReplacement(privateValue(match.group())));
     }
 
-    /** The text as the user may see it: private-value markers removed, values kept. */
+    /** The text as the user may see it: private-value markers removed, values kept; person references as their names. */
     static String unmark(String text) {
-        return text == null ? null : PRIVATE_VALUE.matcher(text).replaceAll(match -> Matcher.quoteReplacement(match.group(1)));
+        if (text == null) return null;
+        String named = PERSON.matcher(text).replaceAll(match -> Matcher.quoteReplacement(match.group(2)));
+        return PRIVATE_VALUE.matcher(named).replaceAll(match -> Matcher.quoteReplacement(match.group(1)));
+    }
+
+    /**
+     * A person on a record, by the account the service record names: who the record belongs to (or who acts on it) is
+     * carried as that account id, never inferred from the name. The user sees the name ({@link #unmark}); the agent
+     * resolves the account against the user's current scope ({@link #resolvePeople}): the user themselves, a handle for
+     * someone they may see, or no one. The id itself never reaches the model ({@link #minimize}).
+     */
+    static final char PERSON_OPEN = '\u0004';
+    static final char PERSON_SEPARATOR = '\u001F';
+    static final char PERSON_CLOSE = '\u0005';
+    private static final Pattern PERSON = Pattern.compile(PERSON_OPEN + "([^" + PERSON_OPEN + PERSON_SEPARATOR + PERSON_CLOSE
+            + "]*)" + PERSON_SEPARATOR + "([^" + PERSON_OPEN + PERSON_SEPARATOR + PERSON_CLOSE + "]*)" + PERSON_CLOSE);
+
+    /** A person reference for {@code userId}, shown as {@code name}; just the name when the record names no account. */
+    static String person(String userId, String name) {
+        String shown = name == null ? "" : strip(name.strip());
+        if (userId == null || userId.isBlank()) return shown;
+        return PERSON_OPEN + strip(userId.strip()) + PERSON_SEPARATOR + shown + PERSON_CLOSE;
+    }
+
+    private static String strip(String text) {
+        return text.replace(String.valueOf(PERSON_OPEN), "").replace(String.valueOf(PERSON_SEPARATOR), "")
+                .replace(String.valueOf(PERSON_CLOSE), "").replace(String.valueOf(PRIVATE_OPEN), "")
+                .replace(String.valueOf(PRIVATE_CLOSE), "");
+    }
+
+    /** The text with each person reference shown as its name (private-value markers left as they are). */
+    static String named(String text) {
+        return resolvePeople(text, (userId, name) -> name);
+    }
+
+    /** Each person reference replaced by what {@code resolve} gives for its (account id, name). */
+    static String resolvePeople(String text, java.util.function.BiFunction<String, String, String> resolve) {
+        if (text == null || text.indexOf(PERSON_OPEN) < 0) return text;
+        return PERSON.matcher(text).replaceAll(match -> Matcher.quoteReplacement(resolve.apply(match.group(1), match.group(2))));
     }
 
     /**
@@ -152,7 +243,9 @@ final class WaviDataMinimizer {
         }
         marked.appendTail(unmarked);
         String result = replaceEach(EMAIL_ADDRESS, unmarked.toString(), token);
-        result = replaceEach(CODE, result, token);
+        result = replaceIdentifierCodes(result, token);
+        result = replaceEach(NATIONAL_ID, result, token);
+        result = replaceEach(CASE_NUMBER, result, token);
         // Dates and times are answer content: set them aside so they are never read as phone numbers.
         List<String> kept = new ArrayList<>();
         Matcher dates = DATE_TIME.matcher(result);
@@ -225,13 +318,23 @@ final class WaviDataMinimizer {
 
     static String minimize(String text) {
         if (text == null || text.isEmpty()) return "";
+        // A person reference that was not resolved to "you" or a handle is no one the model may be told about: its
+        // account id never leaves, and neither does the name.
+        String result = PERSON.matcher(text).replaceAll(Matcher.quoteReplacement(WaviPersonHandles.OUTSIDER));
+        result = result.replace(String.valueOf(PERSON_OPEN), "").replace(String.valueOf(PERSON_SEPARATOR), "")
+                .replace(String.valueOf(PERSON_CLOSE), "");
         // A private value that did not become a placeholder is removed entirely, never sent.
-        String result = PRIVATE_VALUE.matcher(text).replaceAll(Matcher.quoteReplacement(IDENTIFIER));
+        result = PRIVATE_VALUE.matcher(result).replaceAll(Matcher.quoteReplacement(IDENTIFIER));
         result = result.replace(String.valueOf(PRIVATE_OPEN), "").replace(String.valueOf(PRIVATE_CLOSE), "");
         result = EMAIL_ADDRESS.matcher(result).replaceAll(EMAIL);
         result = URL.matcher(result).replaceAll(LINK);
         result = DATABASE_ID.matcher(result).replaceAll(IDENTIFIER);
-        result = CODE.matcher(result).replaceAll(IDENTIFIER);
+        result = replaceIdentifierCodes(result, code -> IDENTIFIER);
+        result = NATIONAL_ID.matcher(result).replaceAll(IDENTIFIER);
+        result = CASE_NUMBER.matcher(result).replaceAll(IDENTIFIER);
+        // sensitiveShape refuses a request holding an opaque token; removing it here, like every other shape it checks,
+        // keeps one such token (a reference code, a pasted key) from declining the whole question.
+        result = OPAQUE_TOKEN.matcher(result).replaceAll(IDENTIFIER);
         result = SECRET.matcher(result).replaceAll("$1 [removed]");
         // Set dates and times aside, scrub phone numbers, put them back.
         List<String> kept = new ArrayList<>();

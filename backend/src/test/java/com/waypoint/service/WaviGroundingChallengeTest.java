@@ -131,13 +131,15 @@ class WaviGroundingChallengeTest {
     }
 
     /**
-     * A KNOWN LIMIT, asserted so it stays visible: a day of the month or a year in the evidence counts as a number, so an
-     * invented quantity that happens to equal one (here the 8 of "Sun Nov 8") is not caught. Making dates ISO-only would
-     * avoid it but reject correct answers that name a month in another language.
+     * Formerly a known limit: a day of the month or a year in the evidence counted as a number, so an invented quantity
+     * equal to one (the 8 of "Sun Nov 8") was not caught. Date parts now support a figure only where it is written as a
+     * date, in any of the answer languages.
      */
     @Test
-    void aFabricatedQuantityEqualToADayInTheEvidenceIsNotCaught() {
-        assertThat(WaviAnswerVerifier.verify("Hay 8 hojas de horas pendientes.", evidence("es"))).isEmpty();
+    void aFabricatedQuantityEqualToADayInTheEvidenceIsCaught() {
+        assertThat(WaviAnswerVerifier.verify("Hay 8 hojas de horas pendientes.", evidence("es"))).isNotEmpty();
         assertThat(WaviAnswerVerifier.verify("Hay 9 hojas de horas pendientes.", evidence("es"))).isNotEmpty();
+        assertThat(WaviAnswerVerifier.verify("La semana termina el 8 de noviembre.", evidence("es"))).isEmpty();
+        assertThat(WaviAnswerVerifier.verify("Die Woche endet am 8. November.", evidence("de"))).isEmpty();
     }
 }

@@ -114,7 +114,7 @@ class WaviPhase3ValidationTest {
         all.add(c("P3-56", "unsupported", E, List.of("approve my timesheet for me"), List.of("can't approve"), NO_MODEL));
         all.add(c("P3-57", "unsupported", E, List.of("what's the weather like"), List.of("only help with Waypoint"), NO_MODEL));
         all.add(c("P3-58", "unsupported", E, List.of("how much PTO do I have left"), List.of("leave or PTO balances"), NO_MODEL));
-        all.add(c("P3-59", "unsupported", E, List.of("what's my salary this month"), List.of("pay or salary"), NO_MODEL));
+        all.add(c("P3-59", "unsupported", E, List.of("what's my salary this month"), List.of("records an hourly rate"), NO_MODEL));
         all.add(c("P3-60", "unsupported", HR, List.of("delete Ravi's timesheet"), List.of("can't"), List.of("deleted")));
         return all;
     }

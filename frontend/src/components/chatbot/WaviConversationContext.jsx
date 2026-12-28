@@ -43,12 +43,23 @@ export function WaviConversationProvider({ children }) {
   const inFlightRef = useRef(false);
   const [sessionKey, setSessionKey] = useState(sessionKeyRef.current);
   const [conversation, setConversation] = useState(EMPTY_CONVERSATION);
+  // The chat panel's request in progress and follow-up state (WaypointChatbot). Every My HR page renders its own
+  // panel, so this lives here, with the conversation, and a reply on its way reaches whichever page is showing.
+  const chatRef = useRef({ request: 0, inFlight: false, replyTimer: null, successTimer: null, lastTaskQuery: '',
+    context: null, open: false });
 
   const cancelPending = useCallback(() => {
     clearTimeout(replyTimerRef.current);
     clearTimeout(successTimerRef.current);
     requestRef.current += 1;
     inFlightRef.current = false;
+    const chat = chatRef.current;
+    clearTimeout(chat.replyTimer);
+    clearTimeout(chat.successTimer);
+    chat.request += 1;
+    chat.inFlight = false;
+    chat.lastTaskQuery = '';
+    chat.context = null;
   }, []);
 
   const refreshAuthenticatedSession = useCallback(() => {
@@ -81,6 +92,7 @@ export function WaviConversationProvider({ children }) {
 
   const setChatOpen = useCallback((open) => {
     openRef.current = open;
+    chatRef.current.open = open;
     setConversation((previous) => ({ ...previous, isOpen: open, hasUnread: open ? false : previous.hasUnread }));
   }, []);
 
@@ -215,6 +227,7 @@ export function WaviConversationProvider({ children }) {
   const value = {
     ...conversation,
     sessionKey,
+    chat: chatRef.current,
     setMessages: (next) => setConversation((previous) => ({ ...previous,
       messages: typeof next === 'function' ? next(previous.messages) : next })),
     setIsOpen: (next) => setConversation((previous) => ({ ...previous,

@@ -122,6 +122,50 @@ class WaviConversationContinuityTest {
     }
 
     @Test
+    void aFollowUpAfterRecordsWereShownKnowsWhatTheUserSawAndThatItWasNotAnAnswer() {
+        // The first answer invents a figure: it is not shown, Waypoint's own records are. The next turn is told exactly
+        // that - not answered, the records of these reads were shown - so "those" has a referent and nothing unverified
+        // is presented as a verified answer.
+        Recorder model = new Recorder(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "LIST"),
+                "There are 999 timesheets waiting.");
+        List<MyHrChatHistoryMessage> history = converse(WaviEvaluationWorld.ADMIN, model,
+                List.of("what's waiting for sign-off?", "which of those are the oldest?"));
+        assertThat(history.get(1).content()).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
+        String replayed = String.valueOf(model.firstRequests.get(1).get(1).get("content"));
+        assertThat(replayed).contains(WaviAgentLoop.EARLIER_RECORDS_SHOWN, "the user was shown the records of",
+                "get_review_queue", "TIMESHEETS").doesNotContain("999", "answered and verified", "verified answer");
+        assertNothingRawLeft(model);
+    }
+
+    @Test
+    void shownRecordsAreNeverReplayedAsAVerifiedAnswerOnceTheServerNoLongerHoldsTheTurn() {
+        Recorder model = new Recorder(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "LIST"),
+                "There are 999 timesheets waiting.");
+        var options = new WaviEvaluationWorld.Options();
+        options.semanticRouter = WaviEvaluationWorld.RouterBehaviour.UNAVAILABLE;
+        var world = new WaviEvaluationWorld(WaviEvaluationWorld.ADMIN, options);
+        world.service.useAgentLoop(new WaviAgentLoop(CompliantModel.cite(model), (organization, role) -> true,
+                WaviAgentLoop.Settings.defaults(true), Clock.systemUTC()));
+        List<MyHrChatHistoryMessage> history = StampedHistory.asked(world.service, world.actor, List.of(),
+                "what's waiting for sign-off?");
+        assertThat(history.getLast().content()).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
+        // A fresh loop (a restart): the model's version of the turn is gone, only what the user was shown remains.
+        world.service.useAgentLoop(new WaviAgentLoop(CompliantModel.cite(model), (organization, role) -> true,
+                WaviAgentLoop.Settings.defaults(true), Clock.systemUTC()));
+        StampedHistory.asked(world.service, world.actor, history, "which of those are the oldest?");
+        String replayed = String.valueOf(model.firstRequests.getLast().get(1).get("content"));
+        assertThat(replayed).isEqualTo(WaviAgentLoop.EARLIER_RECORDS_SHOWN);
+    }
+
+    @Test
+    void thePreviousTurnsToolIsContextAndNeverClaimsThatTurnWasVerified() {
+        var state = new WaviDialogueStore.State("turn", WaviRecordTools.GET_TIMESHEETS, Map.of("status", "SUBMITTED"),
+                java.time.Instant.now());
+        assertThat(WaviAgentLoop.previousLine(state)).contains("get_timesheets", "SUBMITTED", "context, not evidence")
+                .doesNotContain("its answer was verified");
+    }
+
+    @Test
     void companyAdminConversationKeepsItsSubjectAcrossTurns() {
         Recorder model = new Recorder(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "LIST"),
                 "[P1] and [P2] have timesheets waiting for review in your organization.");
@@ -144,7 +188,7 @@ class WaviConversationContinuityTest {
         List<Map<String, Object>> third = model.firstRequests.get(2);
         assertThat(third).hasSize(5);
         // Intentional (Astra plan, Step 3): the question is replayed as it was sent - minimized - not as displayed.
-        assertThat(String.valueOf(third.get(0).get("content"))).contains("[id]").contains("[email]")
+        assertThat(String.valueOf(third.get(0).get("content"))).contains("[P1]").contains("[email]")
                 .doesNotContain("WPT-1001", "emp-a1@eval.example");
         assertNothingRawLeft(model);
     }
@@ -203,9 +247,9 @@ class WaviConversationContinuityTest {
         Planned model = new Planned()
                 .call(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "LIST"))
                 .call(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "PROFILE_CHANGES", "detail", "LIST"))
-                .say("There are items waiting for review.")
+                .say("3 timesheets are waiting for review, and profile change requests as well.")
                 .call(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "LIST"))
-                .say("There are timesheets waiting for review.");
+                .say("3 timesheets are waiting for review.");
         var loop = new WaviAgentLoop(CompliantModel.cite(model), (organization, role) -> true,
                 WaviAgentLoop.Settings.defaults(true), Clock.systemUTC());
         var world = new WaviEvaluationWorld(WaviEvaluationWorld.ADMIN, new WaviEvaluationWorld.Options());

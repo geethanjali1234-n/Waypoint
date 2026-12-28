@@ -182,7 +182,8 @@ class WaviToolLayerTest {
         List<String> topics = (List<String>) ((Map<String, Object>) ((Map<String, Object>) workflow.schema()
                 .toJsonSchema().get("properties")).get("topic")).get("enum");
         assertThat(topics).contains("TIMESHEET_UPLOAD", "TIMESHEET_ENTRY", "PROFILE_CHANGE", "DOCUMENT_REQUEST",
-                "REPORTS", "AUDIT_LOG", "CHANGE_PASSWORD").hasSize(19);
+                "REPORTS", "AUDIT_LOG", "CHANGE_PASSWORD", "PAYROLL_READINESS", "I983", "EMPLOYEE_ACCOUNT", "NOTIFICATIONS")
+                .hasSize(WaviWorkflowGuide.offeredTopicNames().size());
         for (WaviEvaluationWorld.Person person : PEOPLE) {
             WaviEvaluationWorld someone = world(person);
             for (String topic : topics) {
@@ -252,7 +253,7 @@ class WaviToolLayerTest {
             assertThat(run.lookups()).isEmpty();
         }
         Map<String, Object> tooMany = new LinkedHashMap<>();
-        for (int index = 0; index < 10; index++) tooMany.put("a" + index, "x");
+        for (int index = 0; index <= WaviToolArguments.MAX_ARGUMENTS; index++) tooMany.put("a" + index, "x");
         assertThat(run(WaviEvaluationWorld.EMPLOYEE, fast(WaviTools.GET_MY_PROFILE_FIELD, tooMany))
                 .outcome().result().reasonCode()).isEqualTo("TOO_MANY_ARGUMENTS");
 

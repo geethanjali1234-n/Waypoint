@@ -181,10 +181,19 @@
 .wp-wavi-group__title { margin:0; font-size:11px; font-weight:600; color:var(--wp-color-text-muted); }
 .wp-wavi-rows { display:flex; flex-direction:column; gap:4px; margin:0; padding:0; list-style:none; }
 .wp-wavi-row { padding:7px 10px; border-left:3px solid var(--wp-color-primary-soft); border-radius:6px; background:var(--wp-color-bg); font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+.wp-wavi-row__number { font-weight:600; color:var(--wp-color-text-muted); }
+.wp-wavi-row__more { display:block; margin-top:2px; }
+.wp-wavi-rows--nested { margin-top:6px; }
+.wp-wavi-rows--nested .wp-wavi-row { padding:4px 8px; background:var(--wp-color-surface); }
+.wp-wavi-table-wrap { max-width:100%; overflow-x:auto; border:1px solid var(--wp-color-border); border-radius:6px; }
+.wp-wavi-table { min-width:100%; border-collapse:collapse; font-size:12px; line-height:1.45; }
+.wp-wavi-table th, .wp-wavi-table td { padding:5px 8px; border-bottom:1px solid var(--wp-color-border); text-align:left; vertical-align:top; overflow-wrap:normal; }
+.wp-wavi-table th { font-weight:600; background:var(--wp-color-bg); white-space:nowrap; }
+.wp-wavi-table tr:last-child td { border-bottom:none; }
 .wp-wavi-toggle { align-self:flex-start; min-height:32px; padding:4px 10px; border:1px solid var(--wp-color-border); border-radius:var(--wp-radius-pill, 999px); background:var(--wp-color-surface); color:var(--wp-color-primary); font-size:11px; font-weight:600; cursor:pointer; }
 .wp-wavi-toggle:hover { background:var(--wp-color-hover); }
 .wp-wavi-toggle:focus-visible, .wp-wavi-retry:focus-visible { outline:2px solid var(--wp-color-primary); outline-offset:2px; }
-.wp-wavi-note { margin:0; font-size:11px; line-height:1.5; color:var(--wp-color-text-muted); }
+.wp-wavi-note { margin:0; font-size:12px; line-height:1.5; color:var(--wp-color-text); }
 .wp-wavi-retry { display:inline-flex; align-items:center; gap:6px; margin-top:8px; min-height:34px; padding:6px 12px; border:1px solid var(--wp-color-border); border-radius:var(--wp-radius-pill, 999px); background:var(--wp-color-surface); color:var(--wp-color-primary); font-size:11px; font-weight:600; cursor:pointer; }
 .wp-wavi-retry:disabled { opacity:.55; cursor:default; }
 @media (max-width: 640px) { .wp-wavi-row { font-size:12.5px; padding:8px 10px; } .wp-wavi-toggle, .wp-wavi-retry { min-height:40px; } }

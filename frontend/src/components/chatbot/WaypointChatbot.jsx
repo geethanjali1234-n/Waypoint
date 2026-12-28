@@ -39,13 +39,12 @@ export default function WaypointChatbot({ displayName } = {}) {
   const [localUnread, setLocalUnread] = useState(false);
   const hasUnread = shared?.hasUnread ?? localUnread;
   const setHasUnread = shared?.setHasUnread ?? setLocalUnread;
-  const openRef = useRef(false);
-  const replyTimerRef = useRef(null);
-  const requestRef = useRef(0);
-  const inFlightRef = useRef(false);
-  const lastTaskQueryRef = useRef('');
-  const conversationContextRef = useRef(null);
-  const successTimerRef = useRef(null);
+  // The request in progress and the conversation's follow-up state. With the shared provider they belong to the
+  // conversation, not to this page: every My HR page renders its own copy of the chat, so leaving a page while a reply
+  // is on its way must not lose the reply (it used to be dropped silently). Only a restart or a new login cancels it.
+  const ownState = useRef({ request: 0, inFlight: false, replyTimer: null, successTimer: null, lastTaskQuery: '',
+    context: null, open: false });
+  const chat = shared?.chat ?? ownState.current;
   const [localFeedback, setLocalFeedback] = useState('');
   const feedback = shared?.feedback ?? localFeedback;
   const setFeedback = shared?.setFeedback ?? setLocalFeedback;
@@ -71,9 +70,9 @@ export default function WaypointChatbot({ displayName } = {}) {
   useEffect(() => {
     const checkSession = () => {
       if (previousSessionKeyRef.current === waviSessionKey(getMyHrSession())) return;
-      clearTimeout(replyTimerRef.current);
-      requestRef.current += 1;
-      inFlightRef.current = false;
+      clearTimeout(chat.replyTimer);
+      chat.request += 1;
+      chat.inFlight = false;
       setMessages([]);
       setIsTyping(false);
       setFeedback('');
@@ -89,12 +88,12 @@ export default function WaypointChatbot({ displayName } = {}) {
   useEffect(() => {
     if (previousSessionKeyRef.current === sessionKey) return;
     previousSessionKeyRef.current = sessionKey;
-    clearTimeout(replyTimerRef.current);
-    clearTimeout(successTimerRef.current);
-    requestRef.current += 1;
-    inFlightRef.current = false;
-    lastTaskQueryRef.current = '';
-    conversationContextRef.current = null;
+    clearTimeout(chat.replyTimer);
+    clearTimeout(chat.successTimer);
+    chat.request += 1;
+    chat.inFlight = false;
+    chat.lastTaskQuery = '';
+    chat.context = null;
     setMessages([]);
     setIsTyping(false);
     setFeedback('');
@@ -117,18 +116,19 @@ export default function WaypointChatbot({ displayName } = {}) {
   }, [isOpen, isMobile]);
 
   const toggleOpen = useCallback((open) => {
-    openRef.current = open;
+    chat.open = open;
     setIsOpen(open);
     setMenuOpen(false);
     if (open) { setHasUnread(false); animateMascot({ type: 'OPEN_CHAT' }); }
   }, [animateMascot]);
 
   useEffect(() => () => {
-    clearTimeout(replyTimerRef.current);
-    clearTimeout(successTimerRef.current);
-    requestRef.current += 1;
-    inFlightRef.current = false;
-    if (shared) shared.setIsTyping(false);
+    // A shared conversation outlives this page: its pending reply is delivered to the next page's chat.
+    if (shared) return;
+    clearTimeout(chat.replyTimer);
+    clearTimeout(chat.successTimer);
+    chat.request += 1;
+    chat.inFlight = false;
   }, []);
 
   // Auto-scroll to latest message
@@ -176,13 +176,13 @@ export default function WaypointChatbot({ displayName } = {}) {
 
   const handleSend = (textToSend, retry = false) => {
     const query = (textToSend || inputValue).trim();
-    if (!query || isTyping || inFlightRef.current) return;
+    if (!query || isTyping || chat.inFlight) return;
     if (sessionKey !== waviSessionKey(getMyHrSession())) {
       setMessages([]);
       shared?.refreshAuthenticatedSession();
       return;
     }
-    inFlightRef.current = true;
+    chat.inFlight = true;
 
     const priorQuestion = retry ? [...messages].reverse().find((message) => message.sender === 'user' && message.text === query) : null;
     const userMessage = priorQuestion || {
@@ -199,23 +199,22 @@ export default function WaypointChatbot({ displayName } = {}) {
     animateMascot({ type: 'REQUEST_SENT' });
 
     setFeedback('');
-    clearTimeout(successTimerRef.current);
-    const requestId = ++requestRef.current;
-    const previousQuery = lastTaskQueryRef.current;
+    clearTimeout(chat.successTimer);
+    const requestId = ++chat.request;
+    const previousQuery = chat.lastTaskQuery;
     const pendingReply = askWavi(query, { role, route: location.pathname + location.search, previousQuery,
-      context: conversationContextRef.current, history: messages.slice(-12), sessionKey })
+      context: chat.context, history: messages.slice(-12), sessionKey })
       .catch(() => ({ text: "I couldn't finish that request. Try again, or open the relevant workspace.",
         error: true, actions: [{ label: 'Try again', query }] }));
-    replyTimerRef.current = setTimeout(async () => {
+    chat.replyTimer = setTimeout(async () => {
       const response = await pendingReply;
-      if (requestId !== requestRef.current) return;
+      if (requestId !== chat.request) return;
       if (sessionKey !== waviSessionKey(getMyHrSession())) return; // the login changed while the answer was on its way
-      if (response.clearTask) lastTaskQueryRef.current = '';
-      else if (!response.social && !response.preserveTask && !isFollowUp(query)) lastTaskQueryRef.current = query;
-      if ('context' in response) conversationContextRef.current = response.context;
-      else if (!response.social && !response.error) conversationContextRef.current = null;
+      if (response.clearTask) chat.lastTaskQuery = '';
+      else if (!response.social && !response.preserveTask && !isFollowUp(query)) chat.lastTaskQuery = query;
+      if ('context' in response) chat.context = response.context;
+      else if (!response.social && !response.error) chat.context = null;
       const botMessage = {
-        id: ++messageIdRef.current,
         sender: 'assistant',
         text: response.text,
         timestamp: new Date().toISOString(),
@@ -231,15 +230,17 @@ export default function WaypointChatbot({ displayName } = {}) {
         provenance: response.provenance?.assistant,
       };
       // The server's opaque stamp for this question is kept with it so the next turn can be verified.
+      // The id is taken from the conversation itself: this page's chat may have been replaced by another page's.
       setMessages((prev) => [...prev.map((message) => message.id === userMessage.id
-        ? { ...message, provenance: response.provenance?.user } : message), botMessage]);
+        ? { ...message, provenance: response.provenance?.user } : message),
+      { id: Math.max(0, ...prev.map((message) => Number(message.id) || 0)) + 1, ...botMessage }]);
       setIsTyping(false);
-      inFlightRef.current = false;
+      chat.inFlight = false;
       animateMascot({ type: 'RESPONSE_RECEIVED', error: response.error === true, needsClarification: response.needsClarification === true });
       if (response.actionCompleted === true) animateMascot({ type: 'TASK_CONFIRMED', kind: 'mutation', confirmed: response.confirmed === true });
       setFeedback(response.error ? 'error' : response.confirmed ? 'success' : '');
-      successTimerRef.current = setTimeout(() => setFeedback(''), 1800);
-      if (!openRef.current) setHasUnread(true);
+      chat.successTimer = setTimeout(() => setFeedback(''), 1800);
+      if (!chat.open) setHasUnread(true);
     }, 250);
   };
 
@@ -264,12 +265,12 @@ export default function WaypointChatbot({ displayName } = {}) {
   };
 
   const handleClearChat = () => {
-    clearTimeout(replyTimerRef.current);
-    clearTimeout(successTimerRef.current);
-    requestRef.current += 1;
-    inFlightRef.current = false;
-    lastTaskQueryRef.current = '';
-    conversationContextRef.current = null;
+    clearTimeout(chat.replyTimer);
+    clearTimeout(chat.successTimer);
+    chat.request += 1;
+    chat.inFlight = false;
+    chat.lastTaskQuery = '';
+    chat.context = null;
     setFeedback('');
     setIsTyping(false);
     setMessages([]);

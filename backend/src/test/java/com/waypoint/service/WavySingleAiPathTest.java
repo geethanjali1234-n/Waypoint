@@ -156,12 +156,37 @@ class WavySingleAiPathTest {
     }
 
     @Test
-    void anAnswerThatCannotBeVerifiedIsNeverReplacedByToolText() {
+    void anAnswerThatCannotBeVerifiedIsNeverShownTheRecordsItWasBasedOnAreShownInstead() {
         ScriptedClaude claude = new ScriptedClaude(Step.tool("get_work_totals", Map.of()),
                 Step.answer("You have 17 items waiting."));
         String answer = ask(world(WaviEvaluationWorld.ADMIN, claude), "how much is waiting for me?");
-        assertThat(answer).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
-        assertThat(answer).doesNotContain("submitted timesheets");
+        // Never the unverified wording and never an answer written in its place: the user is told no verified answer
+        // could be given, followed by the authorized records the turn read, exactly as Waypoint renders them.
+        assertThat(answer).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO).doesNotContain("17 items");
+    }
+
+    @Test
+    void theVerifiedPartOfAnAnswerIsGivenDirectlyAndOnlyTheUnconfirmedStatementIsLeftOut() {
+        // The first sentence is Waypoint's own figure; the second is not, and the correction repeats it. The user gets
+        // the confirmed sentence as the answer, with the limitation said - not a page of records.
+        ScriptedClaude claude = new ScriptedClaude(Step.tool("get_work_totals", Map.of()),
+                Step.answer("You have 3 submitted timesheets to review.\nYou also have 9 profile changes waiting."));
+        String answer = ask(world(WaviEvaluationWorld.ADMIN, claude), "what's waiting for me?");
+        assertThat(answer).startsWith("You have 3 submitted timesheets to review.")
+                .endsWith(WaviAgentLoop.PARTIAL_LIMITATION).doesNotContain("9 profile changes");
+    }
+
+    @Test
+    void whenNothingCanBeConfirmedTheFallbackIsShortTheResultsOwnSummaryAndAFewRecords() {
+        String result = "Timesheets you can see that match: 9 (by status: SUBMITTED 9).\n"
+                + "Population searched: the whole organization; a note written for the model.\n"
+                + "Records (newest first):\n"
+                + "- a | 1\n- b | 2\n- c | 3\n- d | 4\n- e | 5\n- f | 6\n- g | 7\n  - 2026-11-03: 8 h\n- h | 8\n- i | 9\n"
+                + "(Rows 1 to 9 of 9.)";
+        String brief = WaviAgentLoop.brief(result, 112);
+        assertThat(brief).startsWith("Timesheets you can see that match: 9 (by status: submitted 9).")
+                .contains("- a | 1", "- f | 6", "...and 3 more records")
+                .doesNotContain("Population searched", "- g | 7", "2026-11-03", "Rows 1 to 9");
     }
 
     // --- Claude may calculate from the facts it was given ------------------------------------------------------------

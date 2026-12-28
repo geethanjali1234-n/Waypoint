@@ -369,7 +369,8 @@ class WaviAgentRolesTest {
                     || tool.name().equals(WaviTools.UNSUPPORTED_FIELD);
             if (tool.name().equals(WaviRecordTools.GET_NOTIFICATIONS) || tool.name().equals(WaviRecordTools.GET_I983_WORKFLOWS)
                     || tool.name().equals(WaviRecordTools.GET_WORKFORCE_REPORT) || tool.name().equals(WaviRecordTools.GET_TIMESHEET_REPORT)) {
-                assertThat(level).as(tool.name()).isEqualTo(WaviExternalDisclosure.Level.LOCAL_ONLY);
+                // Field-level disclosure: free text and identifiers are value placeholders, people are handles.
+                assertThat(level).as(tool.name()).isEqualTo(WaviExternalDisclosure.Level.NAMED);
             } else if (!fieldBased) {
                 assertThat(level).as("unclassified tool: " + tool.name()).isNotEqualTo(WaviExternalDisclosure.Level.LOCAL_ONLY);
             } else {

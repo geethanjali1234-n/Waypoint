@@ -481,7 +481,7 @@ class WaviAgentWireIntegrationTest {
             String answer = session.ask("who is waiting and since when?").message();
             // Never shown: the user is told honestly that no verified answer could be given.
             assertThat(answer).as(fabricated).doesNotContain("Maria", "2026-12-01", "7 timesheets", "5 people")
-                    .isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+                    .startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
         }
     }
 

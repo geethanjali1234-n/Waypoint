@@ -44,7 +44,10 @@ class WaviFrontendContractTest {
             MyHrConversationIntents.Page page = MyHrConversationIntents.Page.valueOf(key);
             for (UserRole role : List.of(UserRole.EMPLOYEE, UserRole.HR, UserRole.COMPANY_ADMIN)) {
                 boolean routed = row.group(2).contains(role.name() + ": '");
-                assertThat(routed).as(key + " route for " + role).isEqualTo(page.availableTo(role));
+                // A role has a route when the page can be its own: by role, or (Payroll Readiness for an employee)
+                // through a delegated grant production's My HR menu shows it for. The server sends the key only then.
+                assertThat(routed).as(key + " route for " + role).isEqualTo(page.availableTo(role,
+                        java.util.EnumSet.allOf(OrganizationAccessService.Permission.class)));
             }
         }
         Set<String> serverKeys = new TreeSet<>(Arrays.stream(MyHrConversationIntents.Page.values()).map(Enum::name).toList());

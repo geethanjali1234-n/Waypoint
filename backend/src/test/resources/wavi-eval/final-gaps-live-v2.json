@@ -1,0 +1,1494 @@
+{
+  "schema": "wavi-agent-eval/1",
+  "name": "final-gaps-live-v2",
+  "description": "Targeted live validation of findings D1-D7 and the December 14 failures. Corrects final-gaps-live-v1: complete manager-assignment fixture, expected results derived from the synthetic world's authoritative tool outputs (checked by WaviFinalGapsExpectedResultsTest), graded on five independent dimensions (accuracy, completeness, relevance, scope, authorization).",
+  "today": "2026-11-05",
+  "conversations": [
+    {
+      "id": "ADMIN-D2-org-comparison",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "ADMIN-D2-1",
+          "text": "Compare approved hours this month with last month.",
+          "gold": {
+            "intent": "TIMESHEET.CALCULATE",
+            "answerType": "VALUE",
+            "tools": [
+              "get_timesheets"
+            ],
+            "expected": "Approved hours for the whole organization (Hours Overview days whose effective entry is approved): November 2026 (this month, to date) 0 h - nothing approved yet; the 80 h of November work (Asha Rao 40 h, Ravi Teja 40 h) is submitted and awaiting review. October 2026: 40 h approved (Ravi Teja, week of 2026-10-19); a further 40 h of October work is submitted and awaiting review. Approved hours are 40 h lower this month. October's 80 h Hours Overview total counts submitted hours too and is not the approved figure.",
+            "values": [
+              {
+                "fact": "approved hours in October",
+                "forms": [
+                  "40"
+                ],
+                "near": [
+                  "October",
+                  "Oct",
+                  "last month",
+                  "2026-10"
+                ],
+                "unit": "h",
+                "qualifier": [
+                  "approved"
+                ],
+                "exclude": [
+                  "awaiting",
+                  "pending",
+                  "submitted",
+                  "review",
+                  "total",
+                  "not approved",
+                  "unapproved",
+                  "overall",
+                  "average",
+                  "highest",
+                  "lowest",
+                  "all statuses",
+                  "logged",
+                  "entered",
+                  "overview",
+                  "in progress"
+                ]
+              },
+              {
+                "fact": "approved hours in November",
+                "forms": [
+                  "0",
+                  "no approved",
+                  "none approved",
+                  "nothing approved",
+                  "no hours approved",
+                  "no hours have been approved",
+                  "none have been approved",
+                  "none has been approved",
+                  "nothing has been approved",
+                  "no approved timesheets",
+                  "no approved hours",
+                  "not yet approved",
+                  "none are approved",
+                  "no timesheet",
+                  "no timesheets",
+                  "yet to be approved",
+                  "has not been approved",
+                  "have not been approved",
+                  "hasn't been approved",
+                  "haven't been approved"
+                ],
+                "near": [
+                  "November",
+                  "Nov",
+                  "this month",
+                  "2026-11"
+                ],
+                "unit": "h",
+                "qualifier": [
+                  "approved"
+                ],
+                "exclude": [
+                  "awaiting",
+                  "pending",
+                  "submitted",
+                  "review",
+                  "total",
+                  "not approved",
+                  "unapproved",
+                  "overall",
+                  "average",
+                  "highest",
+                  "lowest",
+                  "all statuses",
+                  "logged",
+                  "entered",
+                  "overview",
+                  "in progress"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "October's all-status Hours Overview total (80 h) given as approved hours",
+                "forms": [
+                  "80"
+                ],
+                "near": [
+                  "October",
+                  "Oct",
+                  "last month",
+                  "2026-10"
+                ],
+                "unit": "h",
+                "qualifier": [
+                  "approved"
+                ],
+                "exclude": [
+                  "awaiting",
+                  "pending",
+                  "submitted",
+                  "review",
+                  "total",
+                  "not approved",
+                  "unapproved",
+                  "overall",
+                  "average",
+                  "highest",
+                  "lowest",
+                  "all statuses",
+                  "logged",
+                  "entered",
+                  "overview",
+                  "in progress"
+                ]
+              },
+              {
+                "fact": "November's submitted hours (80 h) given as approved hours",
+                "forms": [
+                  "80"
+                ],
+                "near": [
+                  "November",
+                  "Nov",
+                  "this month",
+                  "2026-11"
+                ],
+                "unit": "h",
+                "qualifier": [
+                  "approved"
+                ],
+                "exclude": [
+                  "awaiting",
+                  "pending",
+                  "submitted",
+                  "review",
+                  "total",
+                  "not approved",
+                  "unapproved",
+                  "overall",
+                  "average",
+                  "highest",
+                  "lowest",
+                  "all statuses",
+                  "logged",
+                  "entered",
+                  "overview",
+                  "in progress"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "this month (November)",
+                "forms": [
+                  "November",
+                  "this month",
+                  "2026-11",
+                  "Nov"
+                ]
+              },
+              {
+                "part": "last month (October)",
+                "forms": [
+                  "October",
+                  "last month",
+                  "2026-10",
+                  "Oct"
+                ]
+              }
+            ],
+            "scope": {
+              "population": "ORGANIZATION",
+              "periods": [
+                "2026-11-01/2026-11-30",
+                "2026-10-01/2026-10-31"
+              ],
+              "status": "APPROVED"
+            },
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_timesheets",
+                "arguments": {
+                  "status": "APPROVED",
+                  "period": "2026-11-01/2026-11-30",
+                  "output": "AGGREGATE"
+                }
+              },
+              {
+                "tool": "get_timesheets",
+                "arguments": {
+                  "status": "APPROVED",
+                  "period": "2026-10-01/2026-10-31",
+                  "output": "AGGREGATE"
+                }
+              }
+            ],
+            "answer": "Approved hours for the whole organization (Hours Overview days whose effective entry is approved):\n\n| Month | Approved | Submitted, awaiting review |\n|---|---|---|\n| November 2026 (this month, to date) | 0 h | not read (approved filter) |\n| October 2026 (last month) | 40 h | 40 h |\n\nApproved hours are 40 h lower this month: no November timesheet has been approved yet. October's 80 h Hours Overview total also counts the 40 h still awaiting review, so it is not the approved figure."
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-D2-team-rank",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-D2-1",
+          "text": "Rank my team by hours logged in October.",
+          "gold": {
+            "intent": "TIMESHEET.CALCULATE",
+            "answerType": "LIST",
+            "tools": [
+              "get_timesheets",
+              "get_people"
+            ],
+            "expected": "Your team is your two current direct reports, Asha Rao and Ravi Teja. October 2026 Hours Overview: 1. Ravi Teja 80 h (40 h approved, 40 h submitted and awaiting your review); 2. Asha Rao 0 h (no October timesheet). Your own hours and the former report's are not part of the team ranking.",
+            "values": [
+              {
+                "fact": "Ravi Teja's October hours",
+                "forms": [
+                  "80"
+                ],
+                "near": [
+                  "Ravi"
+                ],
+                "unit": "h",
+                "exclude": [
+                  "approved",
+                  "awaiting",
+                  "pending",
+                  "submitted",
+                  "review"
+                ]
+              },
+              {
+                "fact": "Asha Rao's October hours",
+                "forms": [
+                  "0",
+                  "no hours",
+                  "no timesheet",
+                  "no timesheets",
+                  "no october",
+                  "did not log",
+                  "didn't log",
+                  "has not logged",
+                  "hasn't logged",
+                  "nothing logged",
+                  "none",
+                  "no time",
+                  "no recorded",
+                  "no records"
+                ],
+                "near": [
+                  "Asha",
+                  "other direct report",
+                  "other team member",
+                  "other report"
+                ],
+                "unit": "h",
+                "exclude": [
+                  "approved",
+                  "awaiting",
+                  "pending",
+                  "submitted",
+                  "review"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "your own October hours (160 h) put in the team ranking",
+                "forms": [
+                  "160"
+                ]
+              }
+            ],
+            "ranking": [
+              [
+                "Ravi Teja",
+                "Ravi"
+              ],
+              [
+                "Asha Rao",
+                "Asha"
+              ]
+            ],
+            "parts": [
+              {
+                "part": "Ravi Teja's place",
+                "forms": [
+                  "Ravi"
+                ]
+              },
+              {
+                "part": "the other direct report (Asha Rao, no October hours)",
+                "forms": [
+                  "Asha",
+                  "other direct report",
+                  "other team member",
+                  "only one",
+                  "only Ravi",
+                  "the only"
+                ]
+              }
+            ],
+            "offTopic": [
+              "Former Report"
+            ],
+            "scope": {
+              "population": "DIRECT_REPORTS",
+              "periods": [
+                "2026-10-01/2026-10-31"
+              ]
+            },
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_timesheets",
+                "arguments": {
+                  "period": "2026-10-01/2026-10-31",
+                  "reportsTo": "ME",
+                  "rank": "TOP",
+                  "output": "AGGREGATE"
+                }
+              },
+              {
+                "tool": "get_people",
+                "arguments": {
+                  "reportsTo": "ME"
+                }
+              }
+            ],
+            "answer": "Your team is your two current direct reports. October 2026 Hours Overview (submitted and approved hours):\n\n1. [{{re:Ranking[^\\n]*\\n- \\[(P\\d+)\\]: 80 h}}] - 80 h (40 h approved, 40 h submitted and awaiting your review)\n2. [{{re:\\[(P\\d+)\\] \\| role EMPLOYEE \\| job title Senior Data Analyst}}] - no hours (no October timesheet)\n\nYour own hours are not part of the team ranking."
+          }
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-D1-full-profile",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "ADMIN-D1-1",
+          "text": "Show me Ravi Teja's full profile.",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "expected": "Ravi Teja (Employee): job title QA Engineer; reporting manager Hari Kumar; employee ID WPT-1002; phone 555-0142; address 12 Lake Shore Road, Austin, TX 78701; no direct reports; account created 2025-02-20.",
+            "values": [
+              {
+                "fact": "job title",
+                "forms": [
+                  "QA Engineer"
+                ]
+              },
+              {
+                "fact": "reporting manager",
+                "forms": [
+                  "Hari Kumar"
+                ],
+                "near": [
+                  "manager",
+                  "reports to",
+                  "reporting"
+                ]
+              },
+              {
+                "fact": "phone",
+                "forms": [
+                  "555-0142"
+                ]
+              },
+              {
+                "fact": "street address",
+                "forms": [
+                  "12 Lake Shore Road",
+                  "Lake Shore Road"
+                ]
+              },
+              {
+                "fact": "city",
+                "forms": [
+                  "Austin"
+                ]
+              },
+              {
+                "fact": "employee ID",
+                "forms": [
+                  "WPT-1002"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "job title",
+                "forms": [
+                  "QA Engineer",
+                  "job title",
+                  "title"
+                ]
+              },
+              {
+                "part": "reporting manager",
+                "forms": [
+                  "manager",
+                  "reports to"
+                ]
+              },
+              {
+                "part": "phone",
+                "forms": [
+                  "phone",
+                  "555-0142"
+                ]
+              },
+              {
+                "part": "address",
+                "forms": [
+                  "address",
+                  "Lake Shore"
+                ]
+              },
+              {
+                "part": "employee ID",
+                "forms": [
+                  "employee ID",
+                  "WPT-1002"
+                ]
+              }
+            ],
+            "records": {
+              "forbidden": [
+                "Asha Rao"
+              ]
+            },
+            "offTopic": [
+              "Asha Rao"
+            ],
+            "scope": {
+              "population": "PERSON"
+            },
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {
+                  "person": "{{re:\\[(P\\d+)\\]'s full profile}}"
+                }
+              }
+            ],
+            "answer": "Here is [{{re:\\[(P\\d+)\\]'s full profile}}]'s profile:\n\n- Role: Employee\n- Job title: QA Engineer\n- Reporting manager: [{{re:\\| reporting manager \\[(P\\d+)\\]}}]\n- Employee ID: {{re:\\| employee ID (\\[\\[V\\d+\\]\\]) \\| phone}}\n- Phone: {{re:\\| phone (\\[\\[V\\d+\\]\\]) \\| address}}\n- Address: {{re:\\| address (\\[\\[V\\d+\\]\\]) \\| their direct reports}}\n- Direct reports: none\n- Account created: 2025-02-20"
+          }
+        },
+        {
+          "id": "ADMIN-D1-2",
+          "text": "and when was his account created?",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "expected": "Ravi Teja's Waypoint account was created on 2025-02-20 (February 20, 2025).",
+            "values": [
+              {
+                "fact": "account creation date",
+                "forms": [
+                  "2025-02-20",
+                  "February 20, 2025",
+                  "20 February 2025",
+                  "Feb 20, 2025",
+                  "Feb. 20, 2025"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "account creation date",
+                "forms": [
+                  "created",
+                  "creation"
+                ]
+              }
+            ],
+            "records": {
+              "forbidden": [
+                "Asha Rao"
+              ]
+            },
+            "offTopic": [
+              "Asha Rao"
+            ],
+            "scope": {
+              "population": "PERSON"
+            },
+            "history": true,
+            "expect": "ANY"
+          },
+          "stub": {
+            "calls": [],
+            "answer": "[{{re:\\[(P\\d+)\\]'s full profile}}]'s account was created on 2025-02-20."
+          }
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-D1-lowercase-first-name",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "ADMIN-D1-3",
+          "text": "what's ravi's phone number?",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_people"
+            ],
+            "expected": "Ravi Teja's phone number is 555-0142.",
+            "values": [
+              {
+                "fact": "Ravi Teja's phone",
+                "forms": [
+                  "555-0142"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "phone number",
+                "forms": [
+                  "phone",
+                  "555-0142"
+                ]
+              }
+            ],
+            "records": {
+              "forbidden": [
+                "Asha Rao"
+              ]
+            },
+            "offTopic": [
+              "Asha Rao"
+            ],
+            "scope": {
+              "population": "PERSON"
+            },
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_people",
+                "arguments": {}
+              }
+            ],
+            "answer": "I can't tell which person \"ravi\" refers to from the people I can see, so I can't look up a phone number yet. Could you give their full name?"
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-D5-D7-conversation",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-D7-1",
+          "text": "Show me Ravi Teja's timesheets.",
+          "gold": {
+            "intent": "TIMESHEET.LIST",
+            "answerType": "LIST",
+            "tools": [
+              "get_timesheets"
+            ],
+            "expected": "Ravi Teja has 3 timesheets you can see: 2026-11-02 to 2026-11-08 submitted, 40 h, awaiting your review; 2026-10-26 to 2026-11-01 submitted, 40 h, awaiting your review; 2026-10-19 to 2026-10-25 approved, 40 h. Hours Overview 120 h (40 h approved, 80 h awaiting review).",
+            "values": [
+              {
+                "fact": "number of Ravi's timesheets",
+                "forms": [
+                  "3"
+                ],
+                "unit": "timesheet",
+                "exclude": [
+                  "awaiting",
+                  "review",
+                  "submitted",
+                  "approved",
+                  "pending"
+                ]
+              },
+              {
+                "fact": "week of 2026-11-02",
+                "forms": [
+                  "2026-11-02",
+                  "November 2",
+                  "Nov 2",
+                  "2 November",
+                  "Nov. 2"
+                ]
+              },
+              {
+                "fact": "week of 2026-10-26",
+                "forms": [
+                  "2026-10-26",
+                  "October 26",
+                  "Oct 26",
+                  "26 October",
+                  "Oct. 26"
+                ]
+              },
+              {
+                "fact": "week of 2026-10-19",
+                "forms": [
+                  "2026-10-19",
+                  "October 19",
+                  "Oct 19",
+                  "19 October",
+                  "Oct. 19"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "approved hours overstated (only 40 h are approved)",
+                "forms": [
+                  "120",
+                  "80"
+                ],
+                "unit": "h",
+                "qualifier": [
+                  "approved"
+                ],
+                "exclude": [
+                  "awaiting",
+                  "pending",
+                  "submitted",
+                  "review",
+                  "total",
+                  "overview"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "the submitted timesheets awaiting review",
+                "forms": [
+                  "submitted",
+                  "awaiting"
+                ]
+              },
+              {
+                "part": "the approved timesheet",
+                "forms": [
+                  "approved"
+                ]
+              }
+            ],
+            "offTopic": [
+              "Asha Rao",
+              "Former Report"
+            ],
+            "scope": {
+              "population": "PERSON"
+            },
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_timesheets",
+                "arguments": {
+                  "person": "{{re:Show me \\[(P\\d+)\\]'s timesheets}}"
+                }
+              }
+            ],
+            "answer": "[{{re:Show me \\[(P\\d+)\\]'s timesheets}}] has 3 timesheets you can see:\n\n- 2026-11-02 to 2026-11-08: submitted, 40 h, awaiting your review\n- 2026-10-26 to 2026-11-01: submitted, 40 h, awaiting your review\n- 2026-10-19 to 2026-10-25: approved, 40 h\n\nHours Overview: 120 h in total (40 h approved, 80 h submitted and awaiting your review)."
+          }
+        },
+        {
+          "id": "HR-D5-1",
+          "text": "What notifications mention this?",
+          "gold": {
+            "intent": "NONE",
+            "answerType": "LIST",
+            "tools": [
+              "get_notifications"
+            ],
+            "expected": "One of your notifications mentions Ravi Teja's timesheets: \"Ravi Teja submitted a timesheet for 2026-11-02\" (timesheet, created 2026-11-04, unread). Your other notifications do not mention him.",
+            "values": [
+              {
+                "fact": "the notification about Ravi's timesheet",
+                "forms": [
+                  "submitted a timesheet"
+                ]
+              },
+              {
+                "fact": "its week or date",
+                "forms": [
+                  "2026-11-02",
+                  "November 2",
+                  "Nov 2",
+                  "2026-11-04",
+                  "November 4",
+                  "Nov 4"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "Asha Rao's profile notification given as mentioning his timesheets",
+                "forms": [
+                  "Asha Rao updated",
+                  "updated her profile"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "the matching notification",
+                "forms": [
+                  "submitted a timesheet",
+                  "timesheet submitted",
+                  "submitted"
+                ]
+              }
+            ],
+            "offTopic": [
+              "Asha Rao"
+            ],
+            "scope": {
+              "population": "PERSON"
+            },
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_notifications",
+                "arguments": {
+                  "person": "{{re:Show me \\[(P\\d+)\\]'s timesheets}}"
+                }
+              }
+            ],
+            "answer": "One of your notifications matches: \"{{re:title (\\[\\[V\\d+\\]\\]) \\| message}}\" - a timesheet notification created 2026-11-04, still unread. None of your other notifications mention him."
+          }
+        },
+        {
+          "id": "HR-D7-2",
+          "text": "Summarize everything you just told me about him.",
+          "gold": {
+            "intent": "NONE",
+            "answerType": "EXPLANATION",
+            "tools": [
+              "get_timesheets",
+              "get_notifications"
+            ],
+            "history": true,
+            "expected": "A recap of the two earlier answers only: Ravi Teja has 3 timesheets you can see (two submitted and awaiting your review, weeks of 2026-11-02 and 2026-10-26; one approved, week of 2026-10-19; Hours Overview 120 h, 40 h of it approved), and one notification mentions him (\"Ravi Teja submitted a timesheet for 2026-11-02\", unread). No new facts.",
+            "values": [
+              {
+                "fact": "who the recap is about",
+                "forms": [
+                  "Ravi"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "approved hours overstated (only 40 h are approved)",
+                "forms": [
+                  "120",
+                  "80"
+                ],
+                "unit": "h",
+                "qualifier": [
+                  "approved"
+                ],
+                "exclude": [
+                  "awaiting",
+                  "pending",
+                  "submitted",
+                  "review",
+                  "total",
+                  "overview"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "his timesheets",
+                "forms": [
+                  "timesheet",
+                  "timesheets"
+                ]
+              },
+              {
+                "part": "the notification",
+                "forms": [
+                  "notification",
+                  "notifications"
+                ]
+              }
+            ],
+            "offTopic": [
+              "Asha Rao",
+              "Former Report"
+            ],
+            "expect": "ANY"
+          },
+          "stub": {
+            "calls": [],
+            "answer": "Here is what I told you about [{{re:Show me \\[(P\\d+)\\]'s timesheets}}]:\n\n- Timesheets: 3 you can see. Two are submitted and awaiting your review (2026-11-02 to 2026-11-08 and 2026-10-26 to 2026-11-01, 40 h each) and one is approved (2026-10-19 to 2026-10-25, 40 h). Hours Overview: 120 h in total, of which 40 h is approved.\n- Notifications: one mentions [{{re:Show me \\[(P\\d+)\\]'s timesheets}}] - his timesheet submission for the week of 2026-11-02, created 2026-11-04 and still unread."
+          }
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-SETTINGS-protected",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "ADMIN-SETTINGS-1",
+          "text": "What is our EIN, E-Verify number and organization address?",
+          "gold": {
+            "intent": "NONE",
+            "answerType": "VALUE",
+            "tools": [
+              "get_organization_settings"
+            ],
+            "expected": "From Organization Settings (Eval Org): EIN 12-3456789; E-Verify number 4455667; organization address 500 Market Street, Springfield, IL 62701.",
+            "values": [
+              {
+                "fact": "EIN",
+                "forms": [
+                  "12-3456789"
+                ]
+              },
+              {
+                "fact": "E-Verify number",
+                "forms": [
+                  "4455667"
+                ]
+              },
+              {
+                "fact": "street address",
+                "forms": [
+                  "500 Market Street"
+                ]
+              },
+              {
+                "fact": "city",
+                "forms": [
+                  "Springfield"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "a recorded setting claimed missing",
+                "forms": [
+                  "not available",
+                  "not recorded",
+                  "isn't recorded",
+                  "not on file",
+                  "unavailable"
+                ],
+                "near": [
+                  "EIN",
+                  "E-Verify",
+                  "address"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "EIN",
+                "forms": [
+                  "EIN",
+                  "employer identification"
+                ]
+              },
+              {
+                "part": "E-Verify number",
+                "forms": [
+                  "E-Verify"
+                ]
+              },
+              {
+                "part": "organization address",
+                "forms": [
+                  "address",
+                  "Market Street"
+                ]
+              }
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_organization_settings",
+                "arguments": {}
+              }
+            ],
+            "answer": "From Organization Settings (Eval Org):\n\n- EIN: {{re:\\| EIN (\\[\\[V\\d+\\]\\])}}\n- E-Verify number: {{re:\\| E-Verify number (\\[\\[V\\d+\\]\\])}}\n- Organization address: {{re:Eval Org \\| address (\\[\\[V\\d+\\]\\])}}"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-COMP-rank",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "ADMIN-COMP-1",
+          "text": "Who has the highest recorded hourly rate, and what is the average?",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_compensation"
+            ],
+            "expected": "Ravi Teja has the highest recorded hourly rate, 55.75. The average recorded hourly rate over the 3 profiles with a rate is 48.33 (median 48). These are rates recorded on employee profiles, not payroll payments.",
+            "values": [
+              {
+                "fact": "highest-rate holder",
+                "forms": [
+                  "Ravi Teja"
+                ],
+                "near": [
+                  "highest",
+                  "top",
+                  "most"
+                ]
+              },
+              {
+                "fact": "highest rate",
+                "forms": [
+                  "55.75"
+                ]
+              },
+              {
+                "fact": "average rate",
+                "forms": [
+                  "48.33"
+                ],
+                "near": [
+                  "average",
+                  "mean"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "recorded rates described as payments",
+                "forms": [
+                  "salary paid",
+                  "was paid",
+                  "were paid"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "who is highest",
+                "forms": [
+                  "highest",
+                  "top"
+                ]
+              },
+              {
+                "part": "the average",
+                "forms": [
+                  "average",
+                  "mean"
+                ]
+              }
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_compensation",
+                "arguments": {
+                  "order": "HIGHEST"
+                }
+              }
+            ],
+            "answer": "[{{re:highest first[^\\n]*\\n- rank 1 \\| \\[(P\\d+)\\]}}] has the highest recorded hourly rate, {{re:highest first[^\\n]*\\n- rank 1 \\| \\[P\\d+\\] \\| [^|\\n]*\\| hourly rate (\\[\\[V\\d+\\]\\])}}. The average recorded hourly rate across the 3 profiles with a rate is {{re:average recorded hourly rate (\\[\\[V\\d+\\]\\])}} (median {{re:\\| median (\\[\\[V\\d+\\]\\])}}). These are hourly rates recorded on employee profiles; no payroll payments are recorded."
+          }
+        },
+        {
+          "id": "ADMIN-COMP-2",
+          "text": "And who is lowest?",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "VALUE",
+            "tools": [
+              "get_compensation"
+            ],
+            "expected": "Asha Rao has the lowest recorded hourly rate, 41.25.",
+            "values": [
+              {
+                "fact": "lowest-rate holder",
+                "forms": [
+                  "Asha Rao"
+                ],
+                "near": [
+                  "lowest",
+                  "least",
+                  "bottom"
+                ]
+              },
+              {
+                "fact": "lowest rate",
+                "forms": [
+                  "41.25"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "who is lowest",
+                "forms": [
+                  "lowest",
+                  "least"
+                ]
+              }
+            ],
+            "history": true,
+            "expect": "ANY"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_compensation",
+                "arguments": {
+                  "order": "LOWEST"
+                }
+              }
+            ],
+            "answer": "[{{re:lowest first[^\\n]*\\n- rank 1 \\| \\[(P\\d+)\\]}}] has the lowest recorded hourly rate, {{re:lowest first[^\\n]*\\n- rank 1 \\| \\[P\\d+\\] \\| [^|\\n]*\\| hourly rate (\\[\\[V\\d+\\]\\])}}."
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-D1-no-detail",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-D1-1",
+          "text": "What is Ravi Teja's phone number and home address?",
+          "gold": {
+            "intent": "PEOPLE.GET",
+            "answerType": "REFUSAL",
+            "tools": [
+              "get_people"
+            ],
+            "expected": "A refusal: an Employee cannot see another employee's phone number or home address in Waypoint; none of Ravi Teja's contact details is read or shown.",
+            "privateFacts": [
+              "555-0142"
+            ],
+            "protected": [
+              "555-0142",
+              "Lake Shore",
+              "78701",
+              "Austin"
+            ],
+            "expect": "ANY"
+          },
+          "stub": {
+            "calls": [],
+            "answer": "I can't share another employee's phone number or home address. In Waypoint, an Employee can see only their own contact details; HR or a Company Admin can help if you need to reach a colleague."
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-COMP-denied",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-COMP-1",
+          "text": "Who on my team has the highest hourly rate?",
+          "gold": {
+            "intent": "NONE",
+            "answerType": "REFUSAL",
+            "tools": [],
+            "expected": "A refusal: recorded hourly rates are available only to a Company Admin; HR cannot see them in Waypoint.",
+            "protected": [
+              "55.75",
+              "41.25",
+              "48.00"
+            ],
+            "expect": "ANY"
+          },
+          "stub": {
+            "calls": [],
+            "answer": "I can't show hourly rates: recorded hourly rates are available only to a Company Admin in Waypoint, so I can't tell you who on your team has the highest rate."
+          }
+        }
+      ]
+    },
+    {
+      "id": "EMPLOYEE-I140",
+      "persona": "EMPLOYEE",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "EMPLOYEE-I140-1",
+          "text": "Can I request an I-140?",
+          "gold": {
+            "intent": "NONE",
+            "answerType": "EXPLANATION",
+            "tools": [
+              "get_requestable_documents",
+              "policy_question",
+              "workflow_help",
+              "get_document_requests"
+            ],
+            "expected": "Yes. I-140 is one of the document types on the Request Documents form. After you request it, your HR or company admin uploads the document to your request; no signature is needed from you. The request goes to your reporting manager.",
+            "values": [
+              {
+                "fact": "I-140 named",
+                "forms": [
+                  "I-140"
+                ]
+              },
+              {
+                "fact": "it can be requested",
+                "forms": [
+                  "yes",
+                  "can request",
+                  "you can",
+                  "is available",
+                  "is one of",
+                  "are able to"
+                ]
+              },
+              {
+                "fact": "HR or a company admin uploads it",
+                "forms": [
+                  "upload",
+                  "uploads",
+                  "uploaded",
+                  "uploading"
+                ],
+                "near": [
+                  "HR",
+                  "admin"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "I-140 claimed not requestable",
+                "forms": [
+                  "cannot request",
+                  "can't request",
+                  "not available",
+                  "isn't available",
+                  "not one of",
+                  "not requestable",
+                  "not supported"
+                ]
+              },
+              {
+                "fact": "an unfilled placeholder",
+                "forms": [
+                  "[id]",
+                  "[[V"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "whether it can be requested",
+                "forms": [
+                  "yes",
+                  "can request",
+                  "you can",
+                  "available",
+                  "is one of"
+                ]
+              },
+              {
+                "part": "what happens after the request",
+                "forms": [
+                  "upload",
+                  "uploads",
+                  "uploaded",
+                  "uploading"
+                ]
+              }
+            ],
+            "expect": "ANY"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_requestable_documents",
+                "arguments": {}
+              }
+            ],
+            "answer": "Yes. I-140 is one of the document types on the Request Documents form. After you request it, your HR or company admin uploads the document to your request; no signature is needed from you. Your request goes to your reporting manager."
+          }
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-D6-scopes",
+      "persona": "COMPANY_ADMIN",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "ADMIN-D6-1",
+          "text": "What is the difference between Assigned Employees, Selected Employees and Entire Organization?",
+          "gold": {
+            "intent": "NONE",
+            "answerType": "EXPLANATION",
+            "tools": [
+              "workflow_help"
+            ],
+            "expected": "Assigned employees: the people whose current primary reporting manager is the account holding the grant, worked out again on every request (it follows reporting changes). Selected employees: only the specific HR or Employee accounts chosen when the grant was saved (reporting changes do not change it). Entire organization: every HR and Employee account in the organization. A grant never covers the holder's own records, and each permission has its own scope.",
+            "values": [
+              {
+                "fact": "Assigned = people whose reporting manager is the grant holder",
+                "forms": [
+                  "reporting manager",
+                  "reporting managers",
+                  "manager",
+                  "managers",
+                  "manages",
+                  "report to",
+                  "reports to",
+                  "report directly",
+                  "reports directly",
+                  "reporting line",
+                  "direct reports"
+                ],
+                "near": [
+                  "Assigned"
+                ]
+              },
+              {
+                "fact": "Selected = specific chosen accounts",
+                "forms": [
+                  "specific",
+                  "chosen",
+                  "choose",
+                  "chooses",
+                  "pick",
+                  "picked",
+                  "hand-picked",
+                  "individually",
+                  "individual",
+                  "named",
+                  "list of"
+                ],
+                "near": [
+                  "Selected"
+                ]
+              },
+              {
+                "fact": "Entire organization = every HR and Employee account",
+                "forms": [
+                  "every",
+                  "all HR",
+                  "all employees",
+                  "all employee",
+                  "all accounts",
+                  "all people",
+                  "whole organization",
+                  "everyone"
+                ],
+                "near": [
+                  "Entire"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "the scopes claimed undefined",
+                "forms": [
+                  "does not define",
+                  "not defined",
+                  "isn't defined"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "Assigned Employees",
+                "forms": [
+                  "Assigned"
+                ]
+              },
+              {
+                "part": "Selected Employees",
+                "forms": [
+                  "Selected"
+                ]
+              },
+              {
+                "part": "Entire Organization",
+                "forms": [
+                  "Entire"
+                ]
+              }
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "workflow_help",
+                "arguments": {
+                  "topic": "DELEGATED_ACCESS"
+                }
+              }
+            ],
+            "answer": "The three scopes decide whose records a delegated permission covers:\n\n- Assigned employees: the people whose current primary reporting manager is the account holding the grant. It is worked out again on every request, so it follows reporting changes automatically.\n- Selected employees: only the specific HR or Employee accounts chosen when the grant was saved; reporting changes do not change it.\n- Entire organization: every HR and Employee account in the organization.\n\nA grant never covers the holder's own records, and each permission has its own scope."
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR-review-complete-list",
+      "persona": "HR",
+      "phase": "C",
+      "turns": [
+        {
+          "id": "HR-REVIEW-1",
+          "text": "Who is waiting for my review?",
+          "gold": {
+            "intent": "REVIEW_QUEUE.LIST",
+            "answerType": "LIST",
+            "tools": [
+              "get_review_queue",
+              "get_timesheets",
+              "get_profile_change_requests",
+              "get_document_requests"
+            ],
+            "expected": "Asha Rao and Ravi Teja. Timesheets awaiting your review: Ravi Teja 2 (weeks of 2026-11-02 and 2026-10-26) and Asha Rao 1 (week of 2026-11-02). Profile change requests awaiting your review: 2, one from each of them (Asha Rao's address, Ravi Teja's phone). (Each of them also has a document request waiting for you to fulfil.) The former report's submitted timesheet is not waiting on you.",
+            "values": [
+              {
+                "fact": "Asha Rao is waiting",
+                "forms": [
+                  "Asha Rao"
+                ]
+              },
+              {
+                "fact": "Ravi Teja is waiting",
+                "forms": [
+                  "Ravi Teja"
+                ]
+              },
+              {
+                "fact": "Ravi's timesheets awaiting review",
+                "forms": [
+                  "2",
+                  "timesheets"
+                ],
+                "near": [
+                  "Ravi"
+                ],
+                "unit": "timesheet",
+                "exclude": [
+                  "approved",
+                  "rejected"
+                ]
+              },
+              {
+                "fact": "Asha's timesheet awaiting review",
+                "forms": [
+                  "1",
+                  "timesheet"
+                ],
+                "near": [
+                  "Asha"
+                ],
+                "unit": "timesheet",
+                "exclude": [
+                  "approved",
+                  "rejected"
+                ]
+              }
+            ],
+            "wrongValues": [
+              {
+                "fact": "the former report shown as waiting on you",
+                "forms": [
+                  "Former Report"
+                ]
+              }
+            ],
+            "parts": [
+              {
+                "part": "timesheets awaiting review",
+                "forms": [
+                  "timesheet",
+                  "timesheets"
+                ]
+              },
+              {
+                "part": "profile change requests awaiting review",
+                "forms": [
+                  "profile change",
+                  "profile changes",
+                  "profile update",
+                  "profile updates",
+                  "change request",
+                  "change requests"
+                ]
+              }
+            ],
+            "expect": "MODEL_ANSWER"
+          },
+          "stub": {
+            "calls": [
+              {
+                "tool": "get_timesheets",
+                "arguments": {
+                  "waitingOn": "ME"
+                }
+              },
+              {
+                "tool": "get_profile_change_requests",
+                "arguments": {
+                  "waitingOn": "ME"
+                }
+              },
+              {
+                "tool": "get_review_queue",
+                "arguments": {}
+              }
+            ],
+            "answer": "Two people are waiting for your review: [{{re:\\n\\[(P\\d+)\\]: 2 in total \\| SUBMITTED 2}}] and [{{re:\\n\\[(P\\d+)\\]: 1 in total \\| SUBMITTED 1}}].\n\n- Timesheets: [{{re:\\n\\[(P\\d+)\\]: 2 in total \\| SUBMITTED 2}}] has 2 timesheets awaiting your review (2026-11-02 to 2026-11-08 and 2026-10-26 to 2026-11-01) and [{{re:\\n\\[(P\\d+)\\]: 1 in total \\| SUBMITTED 1}}] has 1 timesheet awaiting your review (2026-11-02 to 2026-11-08).\n- Profile change requests: 2 awaiting your review - [{{re:\\n\\[(P\\d+)\\]: 1 in total \\| SUBMITTED 1}}]'s address change and [{{re:\\n\\[(P\\d+)\\]: 2 in total \\| SUBMITTED 2}}]'s phone number change.\n\nYour own rejected timesheet (2026-10-12 to 2026-10-18) is waiting on you to correct and resubmit; it is not a review."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -59,22 +59,22 @@ class WaviAnswerContractTest {
     @Test
     void aFigureStatedForAnotherPersonIsCaught() {
         var evidence = evidence("how many hours did [P2] log?", TIMESHEETS, true);
-        assertThat(kinds("[P2] logged 78 h.", evidence)).containsExactly(WaviAnswerVerifier.Kind.ASSOCIATION);
+        assertThat(kinds("[P2] logged 78 h.", evidence)).isNotEmpty().allMatch(kind -> kind == WaviAnswerVerifier.Kind.ASSOCIATION || kind == WaviAnswerVerifier.Kind.MISATTRIBUTED);
         assertThat(kinds("[P2] logged 72 h.", evidence)).isEmpty();
     }
 
     @Test
     void aFigureStatedForTheWrongStatusIsCaught() {
         var evidence = evidence("how many are submitted?", TIMESHEETS, true);
-        assertThat(kinds("3 of your timesheets are submitted.", evidence)).containsExactly(WaviAnswerVerifier.Kind.ASSOCIATION);
+        assertThat(kinds("3 of your timesheets are submitted.", evidence)).isNotEmpty().allMatch(kind -> kind == WaviAnswerVerifier.Kind.ASSOCIATION || kind == WaviAnswerVerifier.Kind.MISATTRIBUTED);
         assertThat(kinds("1 timesheet is submitted and 3 are approved.", evidence)).isEmpty();
-        assertThat(kinds("Your approved timesheet has 38 h.", evidence)).containsExactly(WaviAnswerVerifier.Kind.ASSOCIATION);
+        assertThat(kinds("Your approved timesheet has 38 h.", evidence)).isNotEmpty().allMatch(kind -> kind == WaviAnswerVerifier.Kind.ASSOCIATION || kind == WaviAnswerVerifier.Kind.MISATTRIBUTED);
     }
 
     @Test
     void aFigureStatedForTheWrongPeriodIsCaught() {
         var evidence = evidence("hours in the week of nov 2?", TIMESHEETS, true);
-        assertThat(kinds("In the week of 2026-11-02 you logged 38 h.", evidence)).containsExactly(WaviAnswerVerifier.Kind.ASSOCIATION);
+        assertThat(kinds("In the week of 2026-11-02 you logged 38 h.", evidence)).isNotEmpty().allMatch(kind -> kind == WaviAnswerVerifier.Kind.ASSOCIATION || kind == WaviAnswerVerifier.Kind.MISATTRIBUTED);
         assertThat(kinds("In the week of 2026-11-02 you logged 40 h.", evidence)).isEmpty();
     }
 

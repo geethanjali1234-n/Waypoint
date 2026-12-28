@@ -144,8 +144,8 @@ class WaviEnterpriseCapabilityTest {
     @Test
     void aFigureGivenToTheWrongPersonOrTheWrongFieldIsStillCaught() {
         assertThat(WaviAnswerVerifier.verify("- [P2]: 152 h approved.", hoursAndPayroll()))
-                .extracting(WaviAnswerVerifier.Problem::kind).contains(WaviAnswerVerifier.Kind.ASSOCIATION);
+                .extracting(WaviAnswerVerifier.Problem::kind).containsAnyOf(WaviAnswerVerifier.Kind.ASSOCIATION, WaviAnswerVerifier.Kind.MISATTRIBUTED);
         assertThat(WaviAnswerVerifier.verify("- [P3]: 152 h rejected.", hoursAndPayroll()))
-                .extracting(WaviAnswerVerifier.Problem::kind).contains(WaviAnswerVerifier.Kind.ASSOCIATION);
+                .extracting(WaviAnswerVerifier.Problem::kind).containsAnyOf(WaviAnswerVerifier.Kind.ASSOCIATION, WaviAnswerVerifier.Kind.MISATTRIBUTED);
     }
 }

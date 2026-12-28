@@ -192,7 +192,7 @@ class WaviAnswerTypeConversationTest {
     void adminKnowledgeBaseGuidanceIsTheRealPageFlowAndTheCatalogIsByAudience() {
         Chat anil = new Chat(WaviEvaluationWorld.ADMIN);
         assertThat(anil.ask("how do I upload a new policy to the knowledge base?"))
-                .contains("Add policy", "Ingest", "Activate", "Replace file", "Revoke");
+                .contains("Add policy", "Process for AI Search", "Publish policy", "Replace file", "Retire policy");
         String visible = anil.ask("which policies are employees able to see?");
         assertThat(visible).contains("Annual Leave Policy", "Sick Leave Policy").doesNotContain("Severance",
                 "Travel Policy (draft)");

@@ -46,7 +46,7 @@ final class WaviMongoDialogueStore extends WaviDialogueStore {
 
     private record Pending(String question, String subject, boolean submission, boolean date, boolean own) { }
     private record Stored(String turnId, String tool, Map<String, Object> arguments, String recordedAt,
-                          Pending pending, String referenceDate, List<CitationRef> citations) { }
+                          Pending pending, String referenceDate, List<CitationRef> citations, ReplaySnapshot replay) { }
 
     private final MongoOperations mongo;
     private final Duration lifetime;
@@ -68,7 +68,7 @@ final class WaviMongoDialogueStore extends WaviDialogueStore {
         }
         this.mongo = mongo;
         this.lifetime = lifetime;
-        this.encryptionKey = provenance.derivedKey("dialogue-encryption");
+        this.encryptionKey = provenance.derivedKey("dialogue-encryption"); org.slf4j.LoggerFactory.getLogger(WaviMongoDialogueStore.class).info("Wavy shared dialogue store active: MongoDB collection {}, lifetime {}", COLLECTION, lifetime);
     }
 
     @Override
@@ -132,16 +132,29 @@ final class WaviMongoDialogueStore extends WaviDialogueStore {
 
     private byte[] encode(String owner, long revision, Date expiry, State state) {
         WaviClarification pending = state.pending();
-        Stored stored = new Stored(state.turnId(), state.tool(), state.arguments(),
-                state.recordedAt() == null ? null : state.recordedAt().toString(),
-                pending == null ? null : new Pending(pending.question(), pending.subject(), pending.submission(),
-                        pending.date(), pending.own()), state.referenceDate() == null ? null : state.referenceDate().toString(),
-                state.citations());
+        Pending storedPending = pending == null ? null : new Pending(pending.question(), pending.subject(),
+                pending.submission(), pending.date(), pending.own());
+        String recordedAt = state.recordedAt() == null ? null : state.recordedAt().toString();
+        String refDate = state.referenceDate() == null ? null : state.referenceDate().toString();
+        ReplaySnapshot replay = state.replay();
         try {
+            byte[] json = JSON.writeValueAsBytes(new Stored(state.turnId(), state.tool(), state.arguments(),
+                    recordedAt, storedPending, refDate, state.citations(), replay));
+            // Keep encrypted state bounded within MAX_CIPHERTEXT_BYTES by dropping oldest replay exchanges first.
+            while (replay != null && json.length + NONCE_BYTES + 32 > MAX_CIPHERTEXT_BYTES) {
+                if (!replay.exchanges().isEmpty()) {
+                    replay = new ReplaySnapshot(replay.keyToHandle(), replay.nextHandle(), replay.nextRead(),
+                            replay.exchanges().subList(1, replay.exchanges().size()));
+                } else {
+                    replay = null;
+                }
+                json = JSON.writeValueAsBytes(new Stored(state.turnId(), state.tool(), state.arguments(),
+                        recordedAt, storedPending, refDate, state.citations(), replay));
+            }
             byte[] nonce = new byte[NONCE_BYTES];
             random.nextBytes(nonce);
             Cipher cipher = cipher(Cipher.ENCRYPT_MODE, nonce, owner, revision, expiry);
-            byte[] encrypted = cipher.doFinal(JSON.writeValueAsBytes(stored));
+            byte[] encrypted = cipher.doFinal(json);
             if (nonce.length + encrypted.length > MAX_CIPHERTEXT_BYTES) throw unavailable();
             byte[] result = Arrays.copyOf(nonce, nonce.length + encrypted.length);
             System.arraycopy(encrypted, 0, result, nonce.length, encrypted.length);
@@ -163,7 +176,8 @@ final class WaviMongoDialogueStore extends WaviDialogueStore {
                     stored.recordedAt() == null ? null : Instant.parse(stored.recordedAt()),
                     pending == null ? null : new WaviClarification(pending.question(), pending.subject(), pending.submission(),
                             pending.date(), pending.own()),
-                    stored.referenceDate() == null ? null : LocalDate.parse(stored.referenceDate()), null, stored.citations());
+                    stored.referenceDate() == null ? null : LocalDate.parse(stored.referenceDate()), null,
+                    stored.citations(), stored.replay());
         } catch (GeneralSecurityException | RuntimeException invalid) {
             throw unavailable();
         }

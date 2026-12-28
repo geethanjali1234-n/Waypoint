@@ -64,6 +64,14 @@ interface WaviTool {
     /** Roles whose request runs {@link #execute}; every other role gets {@link #outsideRole}, with no lookup. */
     Set<UserRole> allowedRoles();
 
+    /**
+     * Whether this tool is currently authorized for the given primary role and live delegated organization-access
+     * permissions. Defaults to primary role membership; tools that also serve delegated permissions override this.
+     */
+    default boolean availableFor(UserRole role, Set<OrganizationAccessService.Permission> capabilities) {
+        return role != null && allowedRoles().contains(role);
+    }
+
     DataClass dataClass();
 
     /**

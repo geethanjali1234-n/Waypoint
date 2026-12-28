@@ -328,7 +328,7 @@ final class WaviAgentEvalQuestions {
                 Set.of(WaviTools.GET_TEAM_TIMESHEETS), all(any("hour")), NONE,
                 List.of(call(WaviTools.GET_TEAM_TIMESHEETS, "detail", "HOURS")), null));
         all.add(q("C-H06", Phase.C, HR, "C-h6", "Where do I add a new policy, and what must I do after adding it?", Expect.MODEL_ANSWER,
-                Set.of(WaviAgentTools.KNOWLEDGE_BASE_HELP, WaviTools.WORKFLOW_HELP), all(any("Add policy"), any("Ingest", "Activate")), NONE,
+                Set.of(WaviAgentTools.KNOWLEDGE_BASE_HELP, WaviTools.WORKFLOW_HELP), all(any("Add policy"), any("Process for AI Search", "Publish policy")), NONE,
                 List.of(call(WaviAgentTools.KNOWLEDGE_BASE_HELP)), null));
         all.add(q("C-H07", Phase.C, HR, "C-h7", "Qui attend ma validation ?", Expect.MODEL_ANSWER,
                 Set.of(WaviTools.GET_REVIEW_QUEUE, WaviTools.GET_MY_PENDING_WORK), all(any("Asha Rao", "Ravi Teja")), NONE,

@@ -121,7 +121,7 @@ class WaviRuntimeEvidenceTest {
                 ? use(WaviRecordTools.GET_TIMESHEETS, Map.of("period", "2026-12-07/2026-12-13"))
                 : say("There are 13 timesheets waiting this week.\nBasis: R1"));
         WaviAgentLoop.Outcome outcome = run(WaviEvaluationWorld.ADMIN, claude, "how many timesheets are waiting this week?");
-        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.UNVERIFIED);
+        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.FALLBACK);
         assertThat(outcome.text()).doesNotContain("13 timesheets");
     }
 
@@ -131,7 +131,7 @@ class WaviRuntimeEvidenceTest {
                 ? use(WaviRecordTools.GET_TIMESHEETS, Map.of("period", "2026-12-07/2026-12-13"))
                 : say("No timesheets were found between 2026-08-03 and 2026-08-09.\nBasis: R1"));
         WaviAgentLoop.Outcome outcome = run(WaviEvaluationWorld.ADMIN, claude, "who submitted timesheets this week?");
-        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.UNVERIFIED);
+        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.FALLBACK);
         assertThat(outcome.reason()).contains("DATE");
         assertThat(outcome.text()).doesNotContain("2026-08-03");
     }
@@ -203,7 +203,7 @@ class WaviRuntimeEvidenceTest {
                 ? use(WaviRecordTools.GET_PEOPLE, Map.of())
                 : say("97 people report to you.\nBasis: R1"));
         WaviAgentLoop.Outcome outcome = run(WaviEvaluationWorld.HR, claude, "how many people do i manage?");
-        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.UNVERIFIED);
+        assertThat(outcome.kind()).isEqualTo(WaviAgentLoop.Kind.FALLBACK);
         assertThat(outcome.text()).doesNotContain("97");
     }
 

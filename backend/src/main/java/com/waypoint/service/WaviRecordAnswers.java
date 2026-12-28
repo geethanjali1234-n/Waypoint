@@ -42,7 +42,7 @@ interface WaviRecordAnswers {
         return pendingWork(actor);
     }
 
-    /** HR only: the user's own active direct reports. */
+    /** HR only: the user's own direct reports by active reporting assignment, any account status. */
     String directReports(VerifiedMyHrActor actor);
 
     /** The fixed direct-reports reply for a role without that lookup. */
@@ -60,13 +60,24 @@ interface WaviRecordAnswers {
      */
     MyHrChatResponse reviewQueueItems(VerifiedMyHrActor actor, WaviTools.ReviewQueue queue);
 
-    /** Counts over the people the reviewer may see (HR: active direct reports; Company Admin: organization). */
+    /**
+     * The same list with each listed item as a typed record, in the order listed.
+     *
+     * @param complete every waiting item is listed
+     */
+    record ReviewList(MyHrChatResponse response, java.util.List<WaviToolResult.Row> rows, boolean complete) { }
+
+    default ReviewList reviewQueueList(VerifiedMyHrActor actor, WaviTools.ReviewQueue queue) {
+        return new ReviewList(reviewQueueItems(actor, queue), java.util.List.of(), true);
+    }
+
+    /** Counts over the people the reviewer may see (HR: direct reports by active reporting assignment, any account status; Company Admin: organization). */
     MyHrChatResponse peopleSummary(VerifiedMyHrActor actor);
 
     /** Review decisions the reviewer has already made (from each record's own reviewer), newest first. */
     MyHrChatResponse reviewHistory(VerifiedMyHrActor actor, String queue, String decision);
 
-    /** One person in the reviewer's own scope (HR: active direct reports; Company Admin: the organization). */
+    /** One person in the reviewer's own scope (HR: direct reports by active reporting assignment, any account status; Company Admin: the organization). */
     MyHrChatResponse teamMember(VerifiedMyHrActor actor, String field, Integer ordinal, String message);
 
     /** The verified user's own phone, email, address, start date or employment type; null when not supported. */
@@ -88,6 +99,16 @@ interface WaviRecordAnswers {
     default MyHrChatResponse timesheetHours(VerifiedMyHrActor actor, MyHrConversationIntents.TimesheetRange range,
                                             String message) {
         return timesheetHours(actor, range);
+    }
+
+    /** Whether the actor currently holds at least one additional organization-access grant (controls Delegated Access page). */
+    default boolean hasDelegatedAccess(VerifiedMyHrActor actor) {
+        return false;
+    }
+
+    /** The actor's current additional organization-access permissions (read live), for page availability. */
+    default java.util.Set<OrganizationAccessService.Permission> delegatedCapabilities(VerifiedMyHrActor actor) {
+        return java.util.Set.of();
     }
 
     /** The document types the user can request on Request Documents, or whether a named one is available. */
@@ -151,12 +172,12 @@ interface WaviRecordAnswers {
     /** What is waiting for a reviewer, queue by queue, with the SERVER-calculated total and the typed numbers behind it. */
     record WorkTotals(String text, List<String> pages, List<Long> facts) {
     }
-    /** Reviewers only; null for anyone else or when this implementation cannot answer. */
+    /** Every role's pending work with server-calculated totals; null when this implementation cannot answer. */
     default WorkTotals workTotals(VerifiedMyHrActor actor) {
         return null;
     }
     /**
-     * The people a reviewer may already see (HR: active direct reports; Company Admin: the organization) with job title
+     * The people a reviewer may already see (HR: direct reports by active reporting assignment, any account status; Company Admin: the organization) with job title
      * and kind only: no e-mail, ID, manager or dates. Null when unavailable.
      */
     default MyHrChatResponse listPeople(VerifiedMyHrActor actor) {

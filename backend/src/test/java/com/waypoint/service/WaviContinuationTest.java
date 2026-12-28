@@ -369,8 +369,9 @@ class WaviContinuationTest {
             assertThat(chat.ask("What is my address?").text()).as(role).isEqualTo("Your address in Waypoint is 1 Main St, Austin, TX 73301.");
             assertThat(chat.ask("What is my start date?").text()).as(role).isEqualTo("Your start date in Waypoint is 2024-03-01.");
             assertThat(chat.ask("What is my employment type?").text()).as(role).startsWith("Your employment type in Waypoint is ");
-            // Unchanged: pay and leave balance are not recorded in Waypoint.
-            assertThat(chat.ask("What is my salary?").text()).as(role).contains("can't see pay or salary information");
+            // Pay: hourly rates are recorded (Company Admin only); payslips and payments are not.
+            assertThat(chat.ask("What is my salary?").text()).as(role).contains("records an hourly rate on employee profiles")
+                    .contains("doesn't record payslips or payroll payments").doesNotContain("doesn't record salaries");
         }
     }
 
@@ -612,7 +613,8 @@ class WaviContinuationTest {
     void payrollReadinessStaysWithReviewersAndTheOriginalFixedPhrasesStillAnswer() {
         Conversation employee = payroll(WaviEvaluationWorld.EMPLOYEE);
         assertThat(tool(employee, WaviTools.GET_PAYROLL_READINESS, Map.of(), "Is payroll ready?"))
-                .isEqualTo("Payroll readiness is available only to HR and Company Admin accounts.");
+                .isEqualTo("Payroll readiness is available to HR and Company Admin accounts, and to employees a "
+                        + "Company Admin has given View payroll readiness access.");
         verify(readiness, never()).getReadiness(anyString(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
         assertThat(payroll(WaviEvaluationWorld.HR).ask("When is the payroll cutoff?").text())
@@ -2051,7 +2053,7 @@ class WaviContinuationTest {
         PayrollReadinessService service = readinessFixture();
         employee.world.service.usePayrollReadinessService(service);
         assertThat(employee.ask("What is our current payroll readiness percentage?").text())
-                .contains("only to HR and Company Admin").doesNotContain("25%");
+                .contains("available to HR and Company Admin accounts, and to employees").doesNotContain("25%");
         Mockito.verifyNoInteractions(service);
     }
 
@@ -3805,7 +3807,9 @@ class WaviContinuationTest {
                         + "(0 assigned to you; 3 assigned to other reviewers, which you can also review as Company Admin):")
                 .contains("Sowmya Grandhi", "Sam Coder").doesNotContain(OWN_ADMIN);
         assertThat(askScoped(WaviEvaluationWorld.HR, "HIGH", "Which employees have pending timesheets?").text())
-                .isEqualTo("No timesheets are waiting for your review right now.");
+                .isEqualTo("1 timesheet from 1 person is waiting for your review:\n"
+                        + "- Asha Rao - Mon Nov 2, 2026 to Sun Nov 8, 2026, submitted Fri Oct 30, 2026 at 09:00\n"
+                        + "Open the page below to review them.");
         for (String confidence : List.of("HIGH", "LOW")) {
             assertThat(askScoped(WaviEvaluationWorld.EMPLOYEE, confidence, "Which employees have pending timesheets?").text())
                     .as(confidence).doesNotContain("Sowmya Grandhi", "Sam Coder", "Your timesheets", "Your approved");

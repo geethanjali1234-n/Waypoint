@@ -176,10 +176,24 @@ final class WaviTools {
     /** One tool, declared as data plus its executor. */
     record Definition(String name, String description, Schema schema, Set<UserRole> allowedRoles,
                       WaviTool.DataClass dataClass, boolean shareable, ArgumentCheck argumentCheck, Executor executor,
-                      OutsideRole outside) implements WaviTool {
+                      OutsideRole outside, Set<OrganizationAccessService.Permission> delegatedPermissions) implements WaviTool {
+
+        Definition(String name, String description, Schema schema, Set<UserRole> allowedRoles,
+                   WaviTool.DataClass dataClass, boolean shareable, ArgumentCheck argumentCheck, Executor executor,
+                   OutsideRole outside) {
+            this(name, description, schema, allowedRoles, dataClass, shareable, argumentCheck, executor, outside, Set.of());
+        }
 
         Definition {
             allowedRoles = Set.copyOf(allowedRoles);
+            delegatedPermissions = delegatedPermissions == null ? Set.of() : Set.copyOf(delegatedPermissions);
+        }
+
+        @Override
+        public boolean availableFor(UserRole role, Set<OrganizationAccessService.Permission> capabilities) {
+            if (role != null && allowedRoles.contains(role)) return true;
+            if (capabilities == null || capabilities.isEmpty() || delegatedPermissions.isEmpty()) return false;
+            return delegatedPermissions.stream().anyMatch(capabilities::contains);
         }
 
         @Override
@@ -224,6 +238,13 @@ final class WaviTools {
         return WaviTimesheetPeriod.range(arguments, today) == null ? "INCONSISTENT_PERIOD" : null;
     }
 
+    /** The outside-role reply when no single queue was named: each queue's own reply, once each. */
+    private static String outsideRoleForAll(WaviRecordAnswers answers) {
+        java.util.LinkedHashSet<String> replies = new java.util.LinkedHashSet<>();
+        for (ReviewQueue queue : ReviewQueue.values()) replies.add(answers.reviewQueueOutsideRole(queue));
+        return String.join(" ", replies);
+    }
+
     static List<WaviTool> catalog(WaviRecordAnswers answers) {
         List<WaviTool> tools = new ArrayList<>();
 
@@ -232,11 +253,17 @@ final class WaviTools {
                 ALL_ROLES, WaviTool.DataClass.PUBLIC_APP, true, null,
                 (actor, arguments, context) -> {
                     MyHrConversationIntents.Page page = arguments.enumValue("page", MyHrConversationIntents.Page.class);
-                    // A page the verified role does not have: said plainly, with no button.
-                    return page.availableTo(actor.role())
-                            ? WaviToolResult.answer(MyHrConversationIntents.navigationReply(page), List.of(page.name()))
-                            : WaviToolResult.notAvailable("PAGE_NOT_AVAILABLE",
-                            MyHrConversationIntents.unavailablePageReply(page, actor.role()), List.of());
+                    boolean available = page.availableTo(actor.role(), answers.delegatedCapabilities(actor))
+                            && (page != MyHrConversationIntents.Page.DELEGATED_ACCESS || answers.hasDelegatedAccess(actor));
+                    // A page the verified user does not currently have: said plainly, with no button.
+                    if (!available) {
+                        String unavailable = page == MyHrConversationIntents.Page.DELEGATED_ACCESS
+                                && page.availableTo(actor.role())
+                                ? "Delegated Access is only available when a Company Admin has granted you additional organization access."
+                                : MyHrConversationIntents.unavailablePageReply(page, actor.role());
+                        return WaviToolResult.notAvailable("PAGE_NOT_AVAILABLE", unavailable, List.of());
+                    }
+                    return WaviToolResult.answer(MyHrConversationIntents.navigationReply(page), List.of(page.name()));
                 }, null));
 
         tools.add(new Definition(GET_MY_ROLE, "The user's own Waypoint account role (Employee, HR, Company Admin), or whether they have a given role. "
@@ -360,31 +387,64 @@ final class WaviTools {
                         role == UserRole.EMPLOYEE ? List.of() : List.of(EMPLOYEES_PAGE))));
 
         tools.add(new Definition(GET_REVIEW_QUEUE,
-                "HR and Company Admin: the timesheets, profile change requests or document requests waiting for the "
-                        + "user's review RIGHT NOW, including items waiting longer than N days (detail LIST). "
+                "HR, Company Admin, and users with delegated timesheet review access: the timesheets, profile change "
+                        + "requests or document requests waiting for the user's review RIGHT NOW, including items waiting "
+                        + "longer than N days (detail LIST). "
                         + "detail COUNT (default): how many. detail LIST: who and what is "
                         + "waiting (employee names with periods, change types or document types and dates), e.g. \"who "
-                        + "needs my approval\", \"for whom?\", \"who submitted them?\". Only the user's own review "
-                        + "scope. Not history, not past date ranges, not other employees' details.",
-                Schema.of(Spec.enumOf("queue", true, ReviewQueue.class, "Which review queue"),
+                        + "needs my approval\", \"for whom?\", \"who submitted them?\". Only the user's own effective "
+                        + "review scope (including delegated timesheet review when granted). Not history, not past date ranges. "
+                        + "Omit queue to read every queue the user reviews in one call (\"what needs my attention?\", "
+                        + "\"anything pending for me?\").",
+                Schema.of(Spec.enumOf("queue", false, ReviewQueue.class,
+                                "Which review queue; omit for all the user's queues"),
                         Spec.enumOf("detail", false, ReviewDetail.class, "COUNT (default) or LIST")),
                 REVIEWERS, WaviTool.DataClass.ORG_AGGREGATE, false, null,
                 (actor, arguments, context) -> {
                     ReviewQueue queue = arguments.enumValue("queue", ReviewQueue.class);
-                    if (arguments.has("detail")
-                            && arguments.enumValue("detail", ReviewDetail.class) == ReviewDetail.LIST) {
-                        var listed = answers.reviewQueueItems(actor, queue);
-                        return listed == null ? WaviToolResult.notAvailable("QUEUE_UNAVAILABLE",
-                                WaviRouterPolicyGate.CANNOT_HELP_REPLY, null)
-                                : WaviToolResult.answer(listed.message(), listed.actions());
+                    boolean list = arguments.has("detail")
+                            && arguments.enumValue("detail", ReviewDetail.class) == ReviewDetail.LIST;
+                    // No queue: each queue is read through its own scoped call, and a queue the user does not
+                    // review (its own outside-role reply) is left out rather than reported.
+                    List<ReviewQueue> queues = queue != null ? List.of(queue) : List.of(ReviewQueue.values());
+                    List<String> parts = new ArrayList<>();
+                    java.util.LinkedHashSet<String> pages = new java.util.LinkedHashSet<>();
+                    List<WaviToolResult.Row> rows = new ArrayList<>();
+                    boolean complete = true;
+                    for (ReviewQueue each : queues) {
+                        String text;
+                        if (list) {
+                            var items = answers.reviewQueueList(actor, each);
+                            var listed = items.response();
+                            text = listed == null ? null : listed.message();
+                            if (listed != null && listed.actions() != null) pages.addAll(listed.actions());
+                            rows.addAll(items.rows());
+                            complete &= items.complete();
+                        } else {
+                            text = answers.reviewQueue(actor, each);
+                        }
+                        if (text == null || text.isBlank()) continue;
+                        if (queue == null && text.equals(answers.reviewQueueOutsideRole(each))) continue;
+                        parts.add(text);
                     }
-                    String text = answers.reviewQueue(actor, queue);
-                    return text == null
-                            ? WaviToolResult.notAvailable("QUEUE_UNAVAILABLE", WaviRouterPolicyGate.CANNOT_HELP_REPLY, null)
-                            : WaviToolResult.answer(text, null);
+                    if (parts.isEmpty()) {
+                        return queue == null
+                                ? WaviToolResult.notAvailable("REVIEWERS_ONLY", outsideRoleForAll(answers), List.of())
+                                : WaviToolResult.notAvailable("QUEUE_UNAVAILABLE", WaviRouterPolicyGate.CANNOT_HELP_REPLY, null);
+                    }
+                    List<String> pageKeys = list && !pages.isEmpty() ? List.copyOf(pages) : null;
+                    if (rows.isEmpty()) return WaviToolResult.answer(String.join("\n\n", parts), pageKeys);
+                    // The listed items as typed records: whose, which kind, its dates and the step that is the user's.
+                    return new WaviToolResult(WaviToolResult.Kind.ANSWER, String.join("\n\n", parts), pageKeys, "ANSWERED",
+                            null, List.of(), new WaviToolResult.Evidence(complete ? WaviToolResult.Completeness.COMPLETE
+                                    : WaviToolResult.Completeness.PARTIAL, complete ? rows.size() : null, rows));
                 },
-                (role, arguments, context) -> WaviToolResult.notAvailable("REVIEWERS_ONLY",
-                        answers.reviewQueueOutsideRole(arguments.enumValue("queue", ReviewQueue.class)), List.of())));
+                (role, arguments, context) -> {
+                    ReviewQueue queue = arguments.enumValue("queue", ReviewQueue.class);
+                    return WaviToolResult.notAvailable("REVIEWERS_ONLY", queue == null ? outsideRoleForAll(answers)
+                            : answers.reviewQueueOutsideRole(queue), List.of());
+                },
+                Set.of(OrganizationAccessService.Permission.TIMESHEET_REVIEW)));
 
         tools.add(new Definition(GET_MY_REQUESTS,
                 "The user's OWN profile change, document or offer letter requests: status, dates or rejection. Not anyone "
@@ -412,43 +472,49 @@ final class WaviTools {
                 Schema.NONE, ALL_ROLES, WaviTool.DataClass.PERSONAL, false, null,
                 (actor, arguments, context) -> WaviToolResult.answer(answers.payrollSchedule(actor), null), null));
 
-        tools.add(new Definition(EXPLAIN_TERM, "What a Waypoint concept means: PAYROLL, PAYROLL_READINESS, or TIMESHEET_PERIOD (how "
-                        + "Waypoint timesheet periods and days work, e.g. \"does every timesheet have 6 days?\", \"why do "
-                        + "two of my timesheets overlap?\"). Only these concepts.",
+        tools.add(new Definition(EXPLAIN_TERM, "What a Waypoint concept means: PAYROLL, PAYROLL_READINESS, TIMESHEET_PERIOD (how "
+                        + "timesheet periods and days work, \"why do two of my timesheets overlap?\") or HOURS_OVERVIEW "
+                        + "(how hours are counted: overlapping, rejected and draft timesheets, weeks). Only these concepts.",
                 Schema.of(Spec.enumOf("term", true, MyHrConversationIntents.Term.class, "The term")),
                 ALL_ROLES, WaviTool.DataClass.PUBLIC_APP, true, null,
                 (actor, arguments, context) -> {
                     MyHrConversationIntents.Term term = arguments.enumValue("term", MyHrConversationIntents.Term.class);
-                    boolean reviewer = actor.role() == UserRole.HR || actor.role() == UserRole.COMPANY_ADMIN;
+                    boolean readinessPage = MyHrConversationIntents.Page.PAYROLL_READINESS.availableTo(actor.role(),
+                            answers.delegatedCapabilities(actor));
                     return WaviToolResult.answer(MyHrConversationIntents.definitionReply(term, actor.role()),
-                            term == MyHrConversationIntents.Term.PAYROLL_READINESS && reviewer
+                            term == MyHrConversationIntents.Term.PAYROLL_READINESS && readinessPage
                                     ? List.of(MyHrConversationIntents.Page.PAYROLL_READINESS.name())
                                     : List.of(TIMESHEETS_PAGE));
                 }, null));
 
-        List<String> topics = new ArrayList<>();
-        topics.add(TIMESHEET_UPLOAD_TOPIC);
-        topics.addAll(answers.workflowTopics());
-        tools.add(new Definition(WORKFLOW_HELP, "How the user does something in Waypoint (role-specific), "
-                        + "including actions Wavi can't do itself. Topics: TIMESHEET_ENTRY = enter and submit a "
-                        + "timesheet; TIMESHEET_UPLOAD = ONLY file upload problems; TIMESHEET_CORRECTION = fix and "
-                        + "resubmit; TIMESHEET_REJECTED = after rejection; TIMESHEET_REVIEW = approve or reject timesheets; "
-                        + "TIMESHEET_STATUS = timesheet history; PROFILE_CHANGE = request a profile change; "
-                        + "PROFILE_CHANGE_REVIEW = approve profile changes; DOCUMENT_REQUEST = request a document; "
-                        + "DOCUMENT_REQUEST_STATUS = document request history; DOCUMENT_APPROVAL = approve documents; "
-                        + "OFFER_LETTER = request an offer letter; OFFER_LETTER_COPY = copy of one; "
-                        + "ONBOARDING_UPLOAD = upload onboarding documents; EMPLOYEE_CREATE = add an employee; "
-                        + "ORGANIZATION_SETTINGS = payroll period etc.; REPORTS = generate or download workforce and "
-                        + "timesheet reports; AUDIT_LOG = find events in the audit log; CHANGE_PASSWORD = change your "
-                        + "own password.",
-                Schema.of(Spec.enumOf("topic", true, topics, "The workflow")),
+        // One catalog (WaviWorkflowGuide) supplies the topics, their descriptions and the role-specific guidance.
+        java.util.LinkedHashSet<String> topicSet = new java.util.LinkedHashSet<>();
+        topicSet.add(TIMESHEET_UPLOAD_TOPIC);
+        topicSet.addAll(answers.workflowTopics());
+        List<String> topics = new ArrayList<>(topicSet);
+        tools.add(new Definition(WORKFLOW_HELP, "How Waypoint works: where to go, steps, required and optional "
+                        + "fields, validation, who can act, approval conditions and what happens next. For the signed-in "
+                        + "user's role by default; set forRole when the question is about another role. Application "
+                        + "functionality, not company policy or the user's permissions. "
+                        + "Topics: " + WaviWorkflowGuide.topicDescriptions() + ".",
+                Schema.of(Spec.enumOf("topic", true, topics, "The workflow"),
+                        Spec.enumOf("forRole", false, List.of("EMPLOYEE", "HR", "COMPANY_ADMIN", "ALL"),
+                                "The role the question is about; omit for the signed-in user's own role"),
+                        Spec.enumOf("detail", false, List.of("WITH_FIELD_RULES"),
+                                "Add the form's validated field rules (required fields, limits, allowed values)")),
                 ALL_ROLES, WaviTool.DataClass.PUBLIC_APP, true, null,
                 (actor, arguments, context) -> {
                     String topic = arguments.text("topic");
                     if (TIMESHEET_UPLOAD_TOPIC.equals(topic)) {
                         return WaviToolResult.answer(MyHrConversationIntents.TIMESHEET_UPLOAD_HELP, List.of(TIMESHEETS_PAGE));
                     }
-                    String text = answers.workflowGuidance(topic, actor.role());
+                    String forRole = arguments.has("forRole") ? arguments.text("forRole") : null;
+                    String text = forRole == null ? answers.workflowGuidance(topic, actor.role())
+                            : WaviWorkflowGuide.guidanceAbout(topic, forRole, actor.role());
+                    // The field rules come from the request validation Waypoint enforces, not from this text.
+                    boolean withRules = arguments.has("detail") && "WITH_FIELD_RULES".equals(arguments.text("detail"));
+                    String rules = text == null || !withRules ? null : WaviWorkflowGuide.formRules(topic);
+                    if (rules != null) text = text + "\n\n" + rules;
                     return text == null
                             ? WaviToolResult.notAvailable("NO_GUIDANCE", WaviRouterPolicyGate.CANNOT_HELP_REPLY, null)
                             : WaviToolResult.answer(text, null);
@@ -472,7 +538,7 @@ final class WaviTools {
 
         tools.add(new Definition(GET_TEAM_TIMESHEETS,
                 "HR and Company Admin: timesheets of people in the user's review scope (HR: timesheets naming them as "
-                        + "reviewer from their active direct reports; Company Admin: the organization), each submission "
+                        + "reviewer from their direct reports by active reporting assignment, any account status; Company Admin: the organization), each submission "
                         + "with status, period, submission time and hours, optionally for one person named in the message "
                         + "(\"show Mani's timesheets\") or by ordinal, one status (\"which ones were rejected\") and one "
                         + "day, week, month or explicit range (period/date/month/range/relative/weeksAgo, as get_my_timesheets). detail HOURS "
@@ -511,7 +577,7 @@ final class WaviTools {
                 (role, arguments, context) -> WaviToolResult.notAvailable("UNSUPPORTED_PEOPLE_AGGREGATE",
                         PEOPLE_AGGREGATE_REPLY, List.of())));
 
-        tools.add(new Definition(GET_PAYROLL_READINESS, "HR/Admin operational payroll readiness: ready %, blockers, cutoff "
+        tools.add(new Definition(GET_PAYROLL_READINESS, "Payroll readiness in the user's scope: ready %, blockers, cutoff "
                 + "status, next steps. Not pay or policy.",
                 Schema.of(Spec.enumOf("ask", false, PayrollReadinessAsk.class, "EXPLAIN=why; ACTIONS=next steps"),
                         Spec.month("month", false, 12, 1, "")),
@@ -521,7 +587,10 @@ final class WaviTools {
                         arguments.has("month") ? arguments.month("month") : null),
                         List.of(MyHrConversationIntents.Page.PAYROLL_READINESS.name())),
                 (role, arguments, context) -> WaviToolResult.notAvailable("PAYROLL_READINESS_REVIEWERS",
-                        "Payroll readiness is available only to HR and Company Admin accounts.", List.of())));
+                        "Payroll readiness is available to HR and Company Admin accounts, and to employees a Company "
+                                + "Admin has given View payroll readiness access.", List.of()),
+                // Production's PayrollReadinessService serves these employees, for the people their grant covers.
+                Set.of(OrganizationAccessService.Permission.PAYROLL_READINESS_VIEW)));
 
         tools.add(new Definition(GET_REQUESTABLE_DOCUMENTS, "Document types the user can request, or whether a named type "
                 + "(e.g. I-140) can be requested.",

@@ -91,6 +91,71 @@ class WaviAgentGroundingFlowTest {
                 new WaviAgentLoop.Scope("session-1", visible));
     }
 
+    // --- Record ownership by account ----------------------------------------------------------------------------------------
+
+    /** The tool results the model was shown in this run. */
+    private static String shownResults(Script model) {
+        StringBuilder out = new StringBuilder();
+        for (var request : model.requests) {
+            for (var message : request) {
+                if (message.get("content") instanceof List<?> blocks) {
+                    for (Object block : blocks) {
+                        if (block instanceof Map<?, ?> map && "tool_result".equals(map.get("type"))) out.append(map.get("content")).append('\n');
+                    }
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    @Test
+    void aRecordIsNeverGivenTheHandleOfAnotherAccountWithTheSameName() {
+        // HR sees Ravi Teja's timesheets, but the current scope holds a DIFFERENT account that is also named Ravi Teja
+        // (and not Ravi's own). Matching names would hand Ravi's records to that account; by account, they are no one's
+        // the model may be told about.
+        Script model = new Script(call -> call == 1 ? use(WaviRecordTools.GET_TIMESHEETS, Map.of()) : say("Done."));
+        var loop = WaviAgentLoop.withRecordTools(CompliantModel.cite(model), ALLOW, DEFAULTS, Clock.systemUTC());
+        var world = world(WaviEvaluationWorld.HR, loop);
+        var sameName = new WaviPersonHandles.Person("emp-other", WaviEvaluationWorld.COLLEAGUE.name());
+        List<WaviPersonHandles.Person> scope = new ArrayList<>(people(WaviEvaluationWorld.EMPLOYEE));
+        scope.add(sameName);
+        run(world, loop, "show the timesheets", () -> scope);
+        String shown = shownResults(model);
+        assertThat(shown).contains("[P1]").contains(WaviPersonHandles.OUTSIDER)
+                .doesNotContain("Ravi", "Teja", "emp-a2", "emp-other");
+        // Only the one in-scope owner (Asha) has a handle: the same-named account was never attached to a record.
+        assertThat(WaviPersonHandles.handlesIn(shown)).containsExactly("P1");
+    }
+
+    @Test
+    void twoAccountsWithOneNameKeepTheirOwnRecordsApart() {
+        Script model = new Script(call -> call == 1 ? use(WaviRecordTools.GET_TIMESHEETS, Map.of()) : say("Done."));
+        var loop = WaviAgentLoop.withRecordTools(CompliantModel.cite(model), ALLOW, DEFAULTS, Clock.systemUTC());
+        var world = world(WaviEvaluationWorld.HR, loop);
+        // The real owner second, so a first-match-by-name would pick the wrong account.
+        List<WaviPersonHandles.Person> scope = new ArrayList<>(List.of(
+                new WaviPersonHandles.Person("emp-other", WaviEvaluationWorld.COLLEAGUE.name())));
+        scope.addAll(people(WaviEvaluationWorld.EMPLOYEE, WaviEvaluationWorld.COLLEAGUE));
+        run(world, loop, "show the timesheets", () -> scope);
+        String shown = shownResults(model);
+        assertThat(shown).doesNotContain("Ravi", "Teja", "emp-a2", "emp-other");
+        // Every listed record of Ravi's account carries one handle, and the same-named account appears nowhere.
+        List<String> owners = new ArrayList<>();
+        for (String line : shown.split("\n")) {
+            if (line.startsWith("- [P") && line.contains("2026-10-19 to 2026-10-25")) owners.addAll(WaviPersonHandles.handlesIn(line));
+        }
+        assertThat(owners).isNotEmpty();
+        assertThat(java.util.Set.copyOf(owners)).hasSize(1);
+        assertThat(WaviPersonHandles.handlesIn(shown)).hasSize(2);
+    }
+
+    @Test
+    void anAccountReferenceNeverLeavesUnresolved() {
+        String marked = "- " + WaviDataMinimizer.person("emp-a2", "Ravi Teja") + " | SUBMITTED | 40 h";
+        assertThat(WaviDataMinimizer.minimize(marked)).isEqualTo("- " + WaviPersonHandles.OUTSIDER + " | SUBMITTED | 40 h");
+        assertThat(WaviDataMinimizer.unmark(marked)).isEqualTo("- Ravi Teja | SUBMITTED | 40 h");
+    }
+
     // --- One bounded correction ----------------------------------------------------------------------------------------------
 
     @Test
@@ -125,7 +190,7 @@ class WaviAgentGroundingFlowTest {
         var world = world(WaviEvaluationWorld.HR, loop);
         String answer = ask(world, "how big is my backlog?");
         // One answering system: no Java-written text replaces the model's answer; the user is told no verified answer exists.
-        assertThat(answer).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+        assertThat(answer).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
         // A bounded loop: the tool round, the answer, ONE correction. No further model call.
         assertThat(model.calls).hasValue(3);
         assertThat(answer).doesNotContain("7", "9", "unavailable", "understand");
@@ -154,7 +219,7 @@ class WaviAgentGroundingFlowTest {
             };
         };
         var world = world(WaviEvaluationWorld.HR, loop(flaky));
-        assertThat(ask(world, "backlog size?")).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY).doesNotContain("7");
+        assertThat(ask(world, "backlog size?")).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO).doesNotContain("7");
     }
 
     @Test
@@ -207,7 +272,7 @@ class WaviAgentGroundingFlowTest {
                     ? use(WaviTools.GET_MY_PROFILE_FIELD, Map.of("field", "JOB_TITLE"))
                     : say("Your title is " + forged + "."));
             var world = world(WaviEvaluationWorld.EMPLOYEE, loop(model));
-            assertThat(ask(world, "what is my title?")).as(forged).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+            assertThat(ask(world, "what is my title?")).as(forged).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
         }
     }
 
@@ -242,7 +307,7 @@ class WaviAgentGroundingFlowTest {
         loop.observeRejections(rejected::add);
         var world = world(WaviEvaluationWorld.HR, loop);
         String answer = ask(world, "who is waiting on me?");
-        assertThat(answer).isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+        assertThat(answer).startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
         assertThat(rejected).isNotEmpty();
         assertThat(rejected.getFirst().problems()).extracting(WaviAnswerVerifier.Problem::token).contains("[P9]");
     }
@@ -321,7 +386,7 @@ class WaviAgentGroundingFlowTest {
             Script bad = new Script(call -> call == 1
                     ? use(WaviTools.GET_REVIEW_QUEUE, Map.of("queue", "TIMESHEETS", "detail", "COUNT")) : say(pair[1]));
             assertThat(ask(world(WaviEvaluationWorld.HR, loop(bad)), "how many?")).as(pair[1])
-                    .isEqualTo(WaviAgentLoop.UNVERIFIED_REPLY);
+                    .startsWith(WaviAgentLoop.RECORDS_FALLBACK_INTRO);
         }
     }
 

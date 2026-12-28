@@ -203,20 +203,21 @@ class WaviEnterpriseAuditTest {
         assertThat(chat(ADMIN).ask("how many employees do we have")).startsWith("There are 3 people in your organization");
         assertThat(chat(ADMIN).ask("who are the HR users in my organization")).isEqualTo("1 HR user in your organization:\n- Hari Kumar (HR Business Partner)");
         assertThat(chat(HR).ask("list document requests assigned to me and their types"))
-                .contains("2 document requests from 2 people are waiting for your review", "Employment verification letter");
+                .contains("2 document requests from 2 people are waiting for your action", "Employment verification letter");
         for (String question : List.of("what did Asha request to change?", "show me Asha Rao's address change request details")) {
             assertThat(chat(HR).ask(question)).as(question).contains("1 profile change request from Asha Rao is waiting for your review",
                     "address change").doesNotContain(WaviEvaluationWorld.REQUESTED_VALUE_SENTINEL);
         }
         Chat admin = chat(ADMIN);
         // These requests are still PENDING: none awaits Company Admin approval. The one addressed to the Admin is the
-        // Admin's own to prepare (DocumentRequestWorkflow); the two HR prepares are said, not listed as the Admin's work.
+        // Admin's own to prepare; the two HR prepares are on the Admin's "Needs action" page and said to be HR's.
         assertThat(admin.ask("show pending document requests")).contains(
-                "1 document request from 1 person is waiting for you (0 awaiting Company Admin approval in your "
-                        + "organization; 1 assigned to you to act on):",
+                "3 document requests from 2 people are waiting for action in your organization (0 awaiting Company Admin "
+                        + "approval in your organization; 1 assigned to you to act on; 2 assigned to others, which you can "
+                        + "also handle as Company Admin):",
                 "Ravi Teja - Employment verification letter", "(for you to prepare)",
-                "In all, 3 document requests are open in your organization; the other 2 aren't waiting for you",
-                "2 awaiting preparation");
+                "awaiting preparation by Hari Kumar; you can also handle it as Company Admin",
+                "Requiring your own action (the current step is yours): 1");
         // An employee ID outside the scope.
         assertThat(chat(HR).ask("timesheets of employee WPT-9999")).isEqualTo(MyHrChatService.PERSON_NOT_IN_SCOPE_HR);
         // A policy question that mentions employees is not a people question.

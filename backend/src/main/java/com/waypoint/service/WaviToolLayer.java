@@ -41,6 +41,7 @@ class WaviToolLayer {
 
     private final WaviToolRegistry registry;
     private final WaviRouterPolicyGate gate;
+    private final java.util.function.Function<VerifiedMyHrActor, java.util.Set<OrganizationAccessService.Permission>> capabilitiesProvider;
     /** Tests only: sees each outcome. */
     private volatile Consumer<Outcome> observer;
     /** Tests only: sees each decision (with its source) together with its outcome. */
@@ -50,12 +51,35 @@ class WaviToolLayer {
     record Decided(WaviRouterDecision decision, Outcome outcome) { }
 
     WaviToolLayer(WaviToolRegistry registry) {
+        this(registry, actor -> java.util.Set.of());
+    }
+
+    WaviToolLayer(WaviToolRegistry registry,
+                  java.util.function.Function<VerifiedMyHrActor, java.util.Set<OrganizationAccessService.Permission>> capabilitiesProvider) {
         this.registry = registry;
         this.gate = new WaviRouterPolicyGate(registry);
+        this.capabilitiesProvider = capabilitiesProvider == null ? actor -> java.util.Set.of() : capabilitiesProvider;
     }
 
     WaviToolRegistry registry() {
         return registry;
+    }
+
+    java.util.Set<OrganizationAccessService.Permission> capabilitiesOf(VerifiedMyHrActor actor) {
+        if (actor == null) return java.util.Set.of();
+        try {
+            var caps = capabilitiesProvider.apply(actor);
+            return caps == null ? java.util.Set.of() : caps;
+        } catch (RuntimeException ex) {
+            return java.util.Set.of();
+        }
+    }
+
+    /** Tools currently available to this actor, combining primary role and live delegated organization access. */
+    List<WaviTool> availableTo(VerifiedMyHrActor actor) {
+        if (actor == null) return List.of();
+        var capabilities = capabilitiesOf(actor);
+        return registry.all().stream().filter(tool -> tool.availableFor(actor.role(), capabilities)).toList();
     }
 
     /** Tests only. */
@@ -84,21 +108,22 @@ class WaviToolLayer {
         }
         long started = System.nanoTime();
         WaviTool.Context context = new WaviTool.Context(today, message, person);
-        WaviRouterPolicyGate.Verdict verdict = gate.check(decision, actor.role(), context);
+        var capabilities = capabilitiesOf(actor);
+        WaviRouterPolicyGate.Verdict verdict = gate.check(decision, actor.role(), capabilities, context);
         Outcome outcome;
         if (verdict instanceof WaviRouterPolicyGate.Execute execute) {
             WaviToolResult result = execute.tool().execute(actor, execute.arguments(), context);
             if (result == null || (!isHandoff(result) && result.text() == null)) {
                 result = WaviToolResult.notAvailable("NO_ANSWER", WaviRouterPolicyGate.CANNOT_HELP_REPLY, List.of());
             }
-            outcome = new Outcome(execute.tool().name(), bounded(result, actor, replyLimit(execute.tool().name())), true,
+            outcome = new Outcome(execute.tool().name(), bounded(result, actor, capabilities, replyLimit(execute.tool().name())), true,
                     execute.tool().externallyShareable(), execute.arguments().routingValues());
         } else {
             WaviRouterPolicyGate.Answer answer = (WaviRouterPolicyGate.Answer) verdict;
             WaviTool tool = answer.tool();
             boolean shareable = tool != null && tool.externallyShareable()
                     && answer.result().kind() == WaviToolResult.Kind.NOT_AVAILABLE;
-            outcome = new Outcome(tool == null ? null : tool.name(), bounded(answer.result(), actor,
+            outcome = new Outcome(tool == null ? null : tool.name(), bounded(answer.result(), actor, capabilities,
                     replyLimit(tool == null ? null : tool.name())), false, shareable);
         }
         // Codes only: never the question, arguments' values or the reply.
@@ -136,13 +161,14 @@ class WaviToolLayer {
     /**
      * The longest reply a tool may return. The record tools answer only the agent, whose own room for one result is
      * larger ({@link WaviAgentLoop#MAX_TOOL_RESULT_CHARS}), so an organization-sized list arrives in one read instead of
-     * in pages; every other reply may be shown to the user as written and keeps {@link #MAX_REPLY_CHARS}.
+     * in pages; so does the agent's review queue list (MyHrChatService#MAX_AGENT_LISTED_REVIEW_ITEMS); every other reply may be shown to the user as written and keeps {@link #MAX_REPLY_CHARS}.
      */
     static int replyLimit(String tool) {
-        return tool != null && WaviRecordTools.NAMES.contains(tool) ? WaviAgentLoop.MAX_TOOL_RESULT_CHARS : MAX_REPLY_CHARS;
+        return tool != null && (WaviRecordTools.NAMES.contains(tool) || WaviTools.GET_REVIEW_QUEUE.equals(tool)) ? WaviAgentLoop.MAX_TOOL_RESULT_CHARS : MAX_REPLY_CHARS;
     }
 
-    private static WaviToolResult bounded(WaviToolResult result, VerifiedMyHrActor actor, int limit) {
+    private static WaviToolResult bounded(WaviToolResult result, VerifiedMyHrActor actor,
+                                          java.util.Set<OrganizationAccessService.Permission> capabilities, int limit) {
         String text = result.text();
         boolean truncated = false;
         if (text != null && text.length() > limit) {
@@ -158,8 +184,11 @@ class WaviToolLayer {
             pages = new ArrayList<>();
             for (String key : result.pageKeys()) {
                 MyHrConversationIntents.Page page = page(key);
-                // Never a button for a page the verified role does not have.
-                if (page != null && page.availableTo(actor.role()) && !pages.contains(key) && pages.size() < MAX_PAGE_KEYS) {
+                boolean delegatedOk = page != MyHrConversationIntents.Page.DELEGATED_ACCESS
+                        || (capabilities != null && !capabilities.isEmpty());
+                // Never a button for a page the verified user does not currently have.
+                if (page != null && page.availableTo(actor.role(), capabilities) && delegatedOk
+                        && !pages.contains(key) && pages.size() < MAX_PAGE_KEYS) {
                     pages.add(key);
                 }
             }

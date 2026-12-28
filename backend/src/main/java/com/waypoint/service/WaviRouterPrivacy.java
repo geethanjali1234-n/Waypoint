@@ -65,7 +65,9 @@ final class WaviRouterPrivacy {
         if (looksLikeSecret(core)) return SECRET;
         if (isDate(core) || isMonthYear(core)) return token;
         // Names of standard HR forms are words, not identifiers.
-        if (HR_FORMS.contains(core.toLowerCase(java.util.Locale.ROOT))) return token;
+        if (HR_FORMS.contains(core.toLowerCase(java.util.Locale.ROOT)) || WaviDataMinimizer.publicDesignator(core)) {
+            return token;
+        }
         int digits = 0;
         int letters = 0;
         for (char c : core.toCharArray()) {

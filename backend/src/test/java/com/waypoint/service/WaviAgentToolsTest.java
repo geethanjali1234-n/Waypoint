@@ -87,7 +87,9 @@ class WaviAgentToolsTest {
                 WaviRecordTools.GET_PROFILE_CHANGE_REQUESTS, WaviRecordTools.GET_DOCUMENT_REQUESTS, WaviRecordTools.GET_PAYROLL,
                 WaviRecordTools.GET_AUDIT_HISTORY, WaviRecordTools.GET_NOTIFICATIONS, WaviRecordTools.GET_I983_WORKFLOWS,
                 WaviRecordTools.GET_WORKFORCE_REPORT, WaviRecordTools.GET_TIMESHEET_REPORT,
-                WaviRecordTools.GET_TIMESHEET_COVERAGE);
+                WaviRecordTools.GET_TIMESHEET_COVERAGE, WaviRecordTools.GET_ORGANIZATION_ACCESS,
+                WaviRecordTools.GET_ORGANIZATION_SETTINGS, WaviRecordTools.GET_COMPENSATION,
+                WaviRecordTools.GET_EMPLOYEE_HOURS_REPORT);
         // The router's tool list is the registry without them (the router prompt and its spend ceiling are unchanged).
         List<WaviTool> routerTools = with.service.toolLayer().registry().all().stream()
                 .filter(tool -> !(tool instanceof WaviTool.AgentOnly)).toList();
