@@ -13,7 +13,11 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 
+import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -108,6 +112,29 @@ public class ClaudeDocumentExtractionService {
         }
     }
 
+    /** Extracts spreadsheet cells to text before asking Claude; Claude does not receive raw XLSX bytes. */
+    public Optional<ParsedTimesheetResponse> extractSpreadsheet(byte[] bytes, String fileName, String documentId, String dateOrder) {
+        if (!isConfigured() || bytes == null || bytes.length == 0) return Optional.empty();
+        try (Workbook workbook = WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
+            DataFormatter formatter = new DataFormatter();
+            StringBuilder text = new StringBuilder();
+            for (var sheet : workbook) {
+                text.append("SHEET: ").append(sheet.getSheetName()).append('\n');
+                for (var row : sheet) {
+                    List<String> cells = new ArrayList<>();
+                    row.forEach(cell -> cells.add(formatter.formatCellValue(cell)));
+                    if (cells.stream().anyMatch(value -> !value.isBlank())) text.append(String.join(" | ", cells)).append('\n');
+                }
+            }
+            if (text.isEmpty()) return Optional.empty();
+            String reply = requestTextExtraction(text.toString(), dateOrder);
+            return reply == null ? Optional.empty() : toResponse(reply, fileName, documentId);
+        } catch (Exception exception) {
+            log.warn("Claude spreadsheet extraction failed for {}", fileName, exception);
+            return Optional.empty();
+        }
+    }
+
     private String mediaTypeFor(String fileName) {
         String lower = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".pdf")) return "application/pdf";
@@ -188,6 +215,29 @@ public class ClaudeDocumentExtractionService {
             if ("text".equals(block.path("type").asString())) return block.path("text").asString();
         }
         return null;
+    }
+
+    private String requestTextExtraction(String spreadsheetText, String dateOrder) {
+        String prompt = prompt(dateOrder) + "\nThe following text was extracted from an Excel workbook. Interpret dates and hours from its rows:\n" + spreadsheetText;
+        var body = JSON.createObjectNode();
+        body.put("model", model);
+        body.put("max_tokens", MAX_TOKENS);
+        var messages = body.putArray("messages");
+        var message = messages.addObject();
+        message.put("role", "user");
+        var content = message.putArray("content");
+        content.addObject().put("type", "text").put("text", prompt);
+        try {
+            JsonNode response = restClient.post().uri(apiUrl).header("x-api-key", apiKey)
+                    .header("anthropic-version", ANTHROPIC_VERSION).contentType(MediaType.APPLICATION_JSON)
+                    .body(body).retrieve().body(JsonNode.class);
+            if (response == null || !response.path("content").isArray()) return null;
+            for (JsonNode block : response.path("content")) if ("text".equals(block.path("type").asText())) return block.path("text").asText();
+            return null;
+        } catch (RestClientException exception) {
+            log.warn("Claude spreadsheet request failed", exception);
+            return null;
+        }
     }
 
     private String prompt(String dateOrder) {
