@@ -84,7 +84,11 @@ public class TimesheetDocumentParserService {
         ParsedTimesheetResponse weekly = parseWeeklyTable(text, fileName, documentId, dateOrder);
         if (weekly != null) return weekly;
         ParsedTimesheetResponse calendar = parseCalendarFormat(text, fileName, documentId, dateOrder);
-        if (calendar != null) return calendar;
+        // A spreadsheet titled "Timesheet - December 2026" looks like a calendar but usually lists one dated row
+        // per day, so an unreadable calendar grid there still gets the row reader below before giving up.
+        boolean tryRows = calendar != null && "FALLBACK".equals(calendar.extractionStatus())
+                && fileName.toLowerCase(Locale.ROOT).matches(".*\\.(?:xlsx|xls|csv|tsv)");
+        if (calendar != null && !tryRows) return calendar;
         TreeMap<LocalDate, Day> days = new TreeMap<>();
         Set<LocalDate> invalidDays = new HashSet<>();
         List<String> headers = null;
@@ -141,7 +145,7 @@ public class TimesheetDocumentParserService {
             }
             days.put(day.date, day);
         }
-        if (days.isEmpty()) return fallback(documentId, fileName,
+        if (days.isEmpty()) return calendar != null ? calendar : fallback(documentId, fileName,
                 "Dates and hours could not be automatically detected reliably. Check the selected date order and enter hours manually.");
         LocalDate start = days.keySet().iterator().next();
         LocalDate end = days.lastKey();
@@ -429,7 +433,7 @@ public class TimesheetDocumentParserService {
             String h = headers.get(i);
             if (dateHeader(h)) dateIndex = i;
             if (Set.of("description", "task", "notes", "project", "activity").contains(h)) descriptionIndex = i;
-            if (Set.of("hours", "hours worked", "total hours", "daily total", "duration", "total", "worked hours").contains(h)) totalIndex = i;
+            if (Set.of("hours", "hours worked", "total hours", "daily total", "duration", "total", "worked hours", "hrs", "worked hrs", "total hrs").contains(h)) totalIndex = i;
             else if (hourHeader(h)) hourIndices.add(i);
         }
         if (dateIndex < 0 || dateIndex >= cells.size()) return null;
@@ -453,7 +457,7 @@ public class TimesheetDocumentParserService {
 
     private String header(String value) { return value.toLowerCase(Locale.ROOT).replace('_', ' ').replaceAll("\\s+", " ").trim(); }
     private boolean dateHeader(String h) { return Set.of("date", "work date", "day", "entry date").contains(h); }
-    private boolean hourHeader(String h) { return Set.of("hours", "hours worked", "worked hours", "total hours", "daily total", "duration", "total", "regular", "regular hours", "overtime", "overtime hours", "ot", "billable hours", "non billable hours", "assigned hours", "unassigned hours").contains(h); }
+    private boolean hourHeader(String h) { return Set.of("hours", "hours worked", "worked hours", "total hours", "daily total", "duration", "total", "regular", "regular hours", "overtime", "overtime hours", "ot", "billable hours", "non billable hours", "assigned hours", "unassigned hours", "hrs", "worked hrs", "total hrs", "assigned hrs", "unassigned hrs").contains(h); }
 
     private BigDecimal hours(String raw) {
         String value = raw.trim();
