@@ -1,6 +1,7 @@
 import apiClient from './apiClient';
 
 const myHrReportApi = {
+  getTimesheetDetail: (timesheetId) => apiClient.get(`/myhr/reports/timesheets/${timesheetId}`),
   getWorkforceReport: (periodDays) =>
     apiClient.get('/myhr/reports/workforce', { params: { periodDays } }),
   getEmployeeHoursReport: (employeeId, startDate, endDate) =>

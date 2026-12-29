@@ -496,8 +496,8 @@ export default function ReportsPage({ role }) {
     setReviewRecord(row);
     setReviewLoading(true);
     setReviewError(null);
-    timesheetApi
-      .get(row.id)
+    myHrReportApi
+      .getTimesheetDetail(row.id)
       .then((response) => setReviewRecord(response.data.data))
       .catch((fetchError) => setReviewError(fetchError?.response?.data?.message || 'Unable to load timesheet details.'))
       .finally(() => setReviewLoading(false));

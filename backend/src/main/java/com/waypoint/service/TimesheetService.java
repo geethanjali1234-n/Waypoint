@@ -269,6 +269,15 @@ public class TimesheetService {
                 .toList();
     }
 
+    public TimesheetResponse getForReviewer(String actorUserId, String timesheetId) {
+        var actor = requireActor(actorUserId);
+        Timesheet timesheet = findTimesheet(timesheetId);
+        if (!canReview(actor, timesheet)) {
+            throw new ForbiddenException("You are not allowed to review this employee's timesheet");
+        }
+        return toResponse(timesheet);
+    }
+
     public TimesheetResponse create(String actorUserId, TimesheetUpsertRequest request) {
         return save(actorUserId, null, request);
     }
