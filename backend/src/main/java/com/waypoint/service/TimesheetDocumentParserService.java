@@ -62,10 +62,6 @@ public class TimesheetDocumentParserService {
         // the vision model. Only keep a local result without AI when it contains actual entries.
         boolean needsAiFallback = "FALLBACK".equals(local.extractionStatus()) || local.entries() == null || local.entries().isEmpty();
         if (!needsAiFallback || claudeDocumentExtractionService == null) return local;
-        String lowerName = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls")) {
-            return claudeDocumentExtractionService.extractSpreadsheet(bytes, name, documentId, dateOrder).orElse(local);
-        }
         return claudeDocumentExtractionService.extract(bytes, name, documentId, dateOrder).orElse(local);
     }
 
