@@ -458,7 +458,7 @@ public class TimesheetDocumentParserService {
 
     private String header(String value) { return value.toLowerCase(Locale.ROOT).replace('_', ' ').replaceAll("\\s+", " ").trim(); }
     private boolean dateHeader(String h) { return Set.of("date", "work date", "day", "entry date").contains(h); }
-    private boolean hourHeader(String h) { return Set.of("hours", "hours worked", "worked hours", "total hours", "daily total", "duration", "total", "regular", "regular hours", "overtime", "overtime hours", "ot", "billable hours", "non billable hours").contains(h); }
+    private boolean hourHeader(String h) { return Set.of("hours", "hours worked", "worked hours", "total hours", "daily total", "duration", "total", "regular", "regular hours", "overtime", "overtime hours", "ot", "billable hours", "non billable hours", "assigned hours", "unassigned hours").contains(h); }
 
     private BigDecimal hours(String raw) {
         String value = raw.trim();
