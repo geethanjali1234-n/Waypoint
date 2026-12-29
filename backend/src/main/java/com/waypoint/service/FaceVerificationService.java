@@ -1,0 +1,1 @@
+package com.waypoint.service; import com.waypoint.dto.myhr.FaceVerificationDtos.*; public interface FaceVerificationService { EligibilityResponse checkEligibility(String actor,String employee,String vendor,String campus); AttemptResponse start(String actor,AttemptRequest request); AttemptResponse status(String actor,String id); AttemptResponse cancel(String actor,String id); }

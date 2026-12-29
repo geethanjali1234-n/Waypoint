@@ -1,0 +1,3 @@
+package com.waypoint.dto.myhr;
+import java.time.LocalDateTime;
+public record EmployeeBiometricEnrollmentResponse(String id,String employeeUserId,String enrollmentStatus,String consentStatus,String consentPolicyVersion,LocalDateTime consentTimestamp,String consentRecordedBy,String enrollmentRequestedBy,String enrollmentApprovedBy,LocalDateTime enrollmentCreatedAt,LocalDateTime enrollmentUpdatedAt,LocalDateTime revokedAt,String retentionPolicyReference,LocalDateTime createdAt,LocalDateTime updatedAt) {}

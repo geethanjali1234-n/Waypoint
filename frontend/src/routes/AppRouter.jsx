@@ -59,6 +59,7 @@ import AuditHistoryPage from "../pages/myhr/features/admin/AuditHistoryPage";
 import OrganizationSettingsPage from "../pages/myhr/features/admin/OrganizationSettingsPage";
 import AttendancePage from "../pages/myhr/features/attendance/AttendancePage";
 import AttendanceVendorPage from "../pages/myhr/features/attendance/AttendanceVendorPage";
+import AttendanceInsightPage from "../pages/myhr/features/attendance/AttendanceInsightPage";
 import RoleProtectedRoute from "./RoleProtectedRoute";
 import WaypointAdminProtectedRoute from "./WaypointAdminProtectedRoute";
 import WaypointAdminDashboardPage from "../pages/waypointAdmin/WaypointAdminDashboardPage";
@@ -449,6 +450,14 @@ const router = createBrowserRouter([
         <MyHrRoleLandingPage role="EMPLOYEE" />
       </MyHrProtectedRoute>
     ),
+  },
+  {
+    path: "/myhr/employee/attendance",
+    element: <MyHrProtectedRoute allowedRoles={["EMPLOYEE"]}><AttendancePage role="EMPLOYEE" /></MyHrProtectedRoute>,
+  },
+  {
+    path: "/myhr/employee/attendance/vendor/:vendor",
+    element: <MyHrProtectedRoute allowedRoles={["EMPLOYEE"]}><AttendanceInsightPage /></MyHrProtectedRoute>,
   },
   {
     path: "/myhr/employee/profile",

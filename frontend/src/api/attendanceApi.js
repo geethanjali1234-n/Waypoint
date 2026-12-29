@@ -16,7 +16,19 @@ const attendanceApi = {
   tapOut: (eventId) => unwrap(apiClient.post(`/myhr/attendance/events/${eventId}/tap-out`)),
   manualTapOut: (eventId, payload) => unwrap(apiClient.post(`/myhr/attendance/events/${eventId}/manual-tap-out`, payload)),
   listEvents: (params) => unwrap(apiClient.get('/myhr/attendance/events', { params })),
+  openSessions: () => unwrap(apiClient.get('/myhr/attendance/events/open')),
+  insightEvents: (params) => unwrap(apiClient.get('/myhr/attendance/insights/events', { params })),
+  grantInsightPermission: (payload) => unwrap(apiClient.post('/myhr/attendance/insights/permissions', payload)),
+  listInsightPermissions: () => unwrap(apiClient.get('/myhr/attendance/insights/permissions')),
+  revokeInsightPermission: (id) => unwrap(apiClient.delete(`/myhr/attendance/insights/permissions/${id}`)),
   summary: (params) => unwrap(apiClient.get('/myhr/attendance/summary', { params })),
+  listEnrollments: () => unwrap(apiClient.get('/myhr/attendance/enrollments')),
+  myEnrollments: () => unwrap(apiClient.get('/myhr/attendance/enrollments/me')),
+  startEnrollment: (payload) => unwrap(apiClient.post('/myhr/attendance/enrollments', payload)),
+  recordEnrollmentConsent: (payload) => unwrap(apiClient.post('/myhr/attendance/enrollments/consent', payload)),
+  revokeEnrollment: (id) => unwrap(apiClient.delete(`/myhr/attendance/enrollments/${id}`)),
+  withdrawEnrollmentConsent: (id) => unwrap(apiClient.post(`/myhr/attendance/enrollments/${id}/withdraw`)),
+  faceEligibility: (params) => unwrap(apiClient.get('/myhr/attendance/face-verification/eligibility', { params })),
 };
 
 export default attendanceApi;

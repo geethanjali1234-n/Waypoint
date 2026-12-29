@@ -45,6 +45,14 @@ public class AttendanceSessionController {
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
         return new ApiResponse<>(true, "Attendance events", service.list(user(request), startDate, endDate, vendor, campus, employee, status, page, size));
     }
+    @GetMapping("/events/open")
+    public ApiResponse<List<AttendanceSessionResponse>> openEvents(HttpServletRequest request) {
+        return new ApiResponse<>(true, "Open attendance events", service.openSessions(user(request)));
+    }
+    @GetMapping("/insights/events")
+    public ApiResponse<AttendanceSessionPageResponse> insights(HttpServletRequest request, @RequestParam LocalDate startDate, @RequestParam LocalDate endDate, @RequestParam String vendor, @RequestParam String campus) {
+        return new ApiResponse<>(true, "Attendance insights", service.insights(user(request), startDate, endDate, vendor, campus));
+    }
     @GetMapping("/summary")
     public ApiResponse<AttendanceSummaryResponse> summary(HttpServletRequest request,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,

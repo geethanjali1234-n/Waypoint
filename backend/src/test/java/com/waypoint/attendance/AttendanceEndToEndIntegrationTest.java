@@ -73,6 +73,9 @@ class AttendanceEndToEndIntegrationTest { // Real MongoDB-backed Spring integrat
     @Autowired AttendanceRepresentativeAssignmentRepository assignments;
     @Autowired AttendanceSessionRepository sessions;
     @Autowired AttendanceCorrectionAuditRepository corrections;
+    @Autowired EmployeeBiometricEnrollmentRepository enrollments;
+    @Autowired EmployeeBiometricEnrollmentAuditRepository enrollmentAudit;
+    @Autowired FaceVerificationAttemptRepository faceAttempts;
     @Autowired AttendanceIndexConfig attendanceIndexConfig;
 
     private String org1;
@@ -165,6 +168,43 @@ class AttendanceEndToEndIntegrationTest { // Real MongoDB-backed Spring integrat
         assertThat(statuses).contains(201); assertThat(statuses.stream().filter(s -> s == 400).count()).isEqualTo(1);
         assertThat(sessions.findByOrganizationIdAndEmployeeUserIdAndStatus(org1, employee.getId(), AttendanceSessionStatus.OPEN)).isPresent();
     }
+
+    @Test @Order(5)
+    void authenticatedEnrollmentConsentWithdrawalPersistsImmutableAuditHistory() throws Exception {
+        String start = "{\"employeeUserId\":\"" + employee.getId() + "\",\"consentPolicyVersion\":\"policy-v1\",\"retentionPolicyReference\":\"retention-v1\"}";
+        post("/api/myhr/attendance/enrollments", adminToken(), start).andExpect(status().isOk());
+        var enrollment = enrollments.findByOrganizationIdAndEmployeeUserIdOrderByCreatedAtDesc(org1, employee.getId()).get(0);
+        assertThat(enrollment.getEnrollmentStatus()).isEqualTo("PENDING_CONSENT");
+        assertThat(enrollmentAudit.findByOrganizationIdAndEmployeeUserIdOrderByTimestampDesc(org1, employee.getId())).hasSize(1);
+
+        post("/api/myhr/attendance/enrollments/consent", employeeToken(), "{\"enrollmentId\":\"" + enrollment.getId() + "\",\"action\":\"ACCEPT\",\"policyVersion\":\"policy-v1\"}").andExpect(status().isOk());
+        enrollment = enrollments.findById(enrollment.getId()).orElseThrow();
+        assertThat(enrollment.getEnrollmentStatus()).isEqualTo("READY_FOR_CAPTURE");
+        assertThat(enrollment.getConsentStatus()).isEqualTo("CONSENTED");
+
+        post("/api/myhr/attendance/enrollments/" + enrollment.getId() + "/withdraw", employeeToken(), null).andExpect(status().isOk());
+        enrollment = enrollments.findById(enrollment.getId()).orElseThrow();
+        assertThat(enrollment.getEnrollmentStatus()).isEqualTo("REVOKED");
+        assertThat(enrollment.getConsentStatus()).isEqualTo("WITHDRAWN");
+        assertThat(enrollmentAudit.findByOrganizationIdAndEmployeeUserIdOrderByTimestampDesc(org1, employee.getId())).hasSize(3);
+
+        post("/api/myhr/attendance/enrollments", employeeToken(), start).andExpect(status().isForbidden());
+        post("/api/myhr/attendance/enrollments", adminToken(), "{\"employeeUserId\":\"" + otherOrgEmployee.getId() + "\",\"consentPolicyVersion\":\"policy-v1\",\"retentionPolicyReference\":\"retention-v1\"}").andExpect(status().isForbidden());
+        post("/api/myhr/attendance/enrollments/consent", adminToken(), "{\"enrollmentId\":\"" + enrollment.getId() + "\",\"action\":\"ACCEPT\",\"policyVersion\":\"policy-v1\"}").andExpect(status().isForbidden());
+    }
+
+    @Test @Order(6)
+    void concurrentCancellationAllowsOnlyOneTerminalTransition() throws Exception {
+        Instant now = Instant.now();
+        FaceVerificationAttempt attempt = faceAttempts.save(FaceVerificationAttempt.builder().organizationId(org1).representativeUserId(representative.getId()).employeeUserId(employee.getId()).vendorName("TCS").campusName("Austin").status("PENDING").reasonCode("PROVIDER_NOT_CONFIGURED").createdAt(now).updatedAt(now).expiresAt(now.plusSeconds(60)).build());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        List<Future<Integer>> results = pool.invokeAll(List.of(() -> cancelStatus(attempt.getId()), () -> cancelStatus(attempt.getId())));
+        pool.shutdown();
+        assertThat(results.stream().map(f -> { try { return f.get(); } catch (Exception e) { throw new RuntimeException(e); } }).toList()).allMatch(s -> s == 200);
+        assertThat(faceAttempts.findById(attempt.getId()).orElseThrow().getStatus()).isEqualTo("CANCELLED");
+    }
+
+    private int cancelStatus(String id) throws Exception { return post("/api/myhr/attendance/face-verification/attempts/" + id + "/cancel", representativeToken(), null).andReturn().getResponse().getStatus(); }
 
     private int tapInStatus() throws Exception { return post("/api/myhr/attendance/events/tap-in", representativeToken(), "{\"employeeUserId\":\"" + employee.getId() + "\",\"vendorName\":\"TCS\",\"campusName\":\"Austin\"}").andReturn().getResponse().getStatus(); }
     private String createCampus(String token) throws Exception { post("/api/myhr/attendance/campuses", token, "{\"name\":\"Austin\",\"timezone\":\"America/Chicago\"}").andExpect(status().isCreated()); return campuses.findByOrganizationIdAndNameIgnoreCase(org1, "Austin").orElseThrow().getId(); }

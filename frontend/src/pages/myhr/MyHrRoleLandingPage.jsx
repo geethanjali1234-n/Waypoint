@@ -4,6 +4,7 @@ import { getMyHrSession } from '../../auth/myHrSession';
 import MyHrShell from './MyHrShell';
 import WorkspaceDashboard from './components/WorkspaceDashboard';
 import EmployeeTodayPanel from './components/EmployeeTodayPanel';
+import attendanceApi from '../../api/attendanceApi';
 
 const ROLE_PATHS = { COMPANY_ADMIN: '/myhr/admin', HR: '/myhr/hr', EMPLOYEE: '/myhr/employee' };
 
@@ -12,6 +13,7 @@ export default function MyHrRoleLandingPage({ role }) {
   const basePath = ROLE_PATHS[role];
   const loginId = session?.loginId || 'there';
   const [welcomeName, setWelcomeName] = useState(null);
+  const [attendanceAssignments, setAttendanceAssignments] = useState([]);
 
   useEffect(() => {
     let active = true;
@@ -23,9 +25,18 @@ export default function MyHrRoleLandingPage({ role }) {
     return () => { active = false; };
   }, [loginId, role]);
 
+  useEffect(() => {
+    if (role !== 'EMPLOYEE') return undefined;
+    let active = true;
+    attendanceApi.myAssignments()
+      .then((assignments) => { if (active) setAttendanceAssignments(Array.isArray(assignments) ? assignments : []); })
+      .catch(() => { if (active) setAttendanceAssignments([]); });
+    return () => { active = false; };
+  }, [role]);
+
   return <MyHrShell>
     {role === 'EMPLOYEE'
-      ? <EmployeeTodayPanel name={welcomeName} basePath={basePath} />
+      ? <EmployeeTodayPanel name={welcomeName} basePath={basePath} attendanceAssignments={attendanceAssignments} />
       : <WorkspaceDashboard role={role} name={welcomeName} basePath={basePath} />}
   </MyHrShell>;
 }

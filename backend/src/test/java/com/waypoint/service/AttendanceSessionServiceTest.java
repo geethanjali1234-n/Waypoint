@@ -22,10 +22,11 @@ import static org.mockito.Mockito.*;
 class AttendanceSessionServiceTest {
     @Mock AttendanceSessionRepository sessions; @Mock AttendanceCorrectionAuditRepository audits;
     @Mock AttendanceRepresentativeAssignmentService assignments; @Mock AttendanceCampusRepository campuses;
+    @Mock AttendanceInsightPermissionService insightPermissions;
     @Mock EmployeeProfileRepository profiles; @Mock UserRepository users; @Mock MyHrAuthenticatedUserService auth;
     @Mock org.springframework.data.mongodb.core.MongoTemplate mongo;
     AttendanceSessionService service;
-    @BeforeEach void setUp(){ service=new AttendanceSessionService(sessions,audits,assignments,campuses,profiles,users,auth,mongo); }
+    @BeforeEach void setUp(){ service=new AttendanceSessionService(sessions,audits,assignments,insightPermissions,campuses,profiles,users,auth,mongo); }
 
     @Test void tapInRequiresRepresentativeAssignment(){
         when(auth.require(eq("rep"), anySet(), eq(false))).thenReturn(actor("rep", UserRole.EMPLOYEE));
@@ -47,7 +48,7 @@ class AttendanceSessionServiceTest {
     @Test void manualTapOutPersistsCorrectionAudit(){
         when(auth.require(eq("hr"), anySet(), eq(false))).thenReturn(actor("hr", UserRole.HR));
         Instant in=Instant.parse("2026-12-07T14:00:00Z"); AttendanceSession s=AttendanceSession.builder().id("s1").organizationId("org").employeeUserId("emp").tapInAt(in).status(AttendanceSessionStatus.OPEN).build();
-        when(sessions.findByIdAndOrganizationId("s1","org")).thenReturn(Optional.of(s)); when(sessions.save(s)).thenReturn(s);
+        when(sessions.findByIdAndOrganizationId("s1","org")).thenReturn(Optional.of(s)); when(mongo.findAndModify(any(), any(), eq(AttendanceSession.class))).thenReturn(s);
         service.tapOut("hr","s1",true,new AttendanceManualTapOutRequest(Instant.parse("2026-12-07T15:00:00Z"),"Forgot to tap out"));
         verify(audits).save(any(AttendanceCorrectionAudit.class));
     }

@@ -108,9 +108,28 @@ public class AttendanceRepresentativeAssignmentService {
                 actorUserId, java.util.Set.of(UserRole.EMPLOYEE, UserRole.HR, UserRole.COMPANY_ADMIN), false).organizationId())) {
             throw new BusinessException("Representative assignment is not available for this organization");
         }
-        return assignmentRepository.findByRepresentativeUserIdAndOrganizationIdAndActiveTrue(actorUserId, organizationId)
-                .stream().filter(this::isCurrentlyEffective).findFirst()
+        return activeAssignments(actorUserId, organizationId).stream().findFirst()
                 .orElseThrow(() -> new BusinessException("You are not assigned as an active attendance representative"));
+    }
+
+    public AttendanceRepresentativeAssignment requireActiveAssignment(String actorUserId, String organizationId, String vendorName, String campusName) {
+        if (!organizationId.equals(authenticatedUserService.require(actorUserId,
+                java.util.Set.of(UserRole.EMPLOYEE, UserRole.HR, UserRole.COMPANY_ADMIN), false).organizationId())) {
+            throw new BusinessException("Representative assignment is not available for this organization");
+        }
+        return activeAssignments(actorUserId, organizationId).stream()
+                .filter(a -> a.getVendorName().equalsIgnoreCase(vendorName == null ? "" : vendorName.trim())
+                        && a.getCampusName().equalsIgnoreCase(campusName == null ? "" : campusName.trim()))
+                .findFirst().orElseThrow(() -> new com.waypoint.exception.ForbiddenException("Representative is not authorized for this vendor and campus"));
+    }
+
+    public List<AttendanceRepresentativeAssignment> mineEntities(String actorUserId, String organizationId) {
+        return activeAssignments(actorUserId, organizationId);
+    }
+
+    private List<AttendanceRepresentativeAssignment> activeAssignments(String actorUserId, String organizationId) {
+        return assignmentRepository.findByRepresentativeUserIdAndOrganizationIdAndActiveTrue(actorUserId, organizationId)
+                .stream().filter(this::isCurrentlyEffective).toList();
     }
 
     public String organizationIdFor(String actorUserId) {
