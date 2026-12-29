@@ -4,11 +4,13 @@ import com.waypoint.common.ApiResponse;
 import com.waypoint.dto.myhr.MyHrEmployeeHoursReportResponse;
 import com.waypoint.dto.myhr.MyHrReportSearchResult;
 import com.waypoint.dto.myhr.MyHrTimesheetReportResponse;
+import com.waypoint.dto.myhr.TimesheetResponse;
 import com.waypoint.dto.myhr.MyHrWorkforceReportResponse;
 import com.waypoint.enums.UserRole;
 import com.waypoint.security.CurrentUserResolver;
 import com.waypoint.security.MyHrAuthenticatedUserService;
 import com.waypoint.service.MyHrReportService;
+import com.waypoint.service.TimesheetService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -33,6 +35,14 @@ public class MyHrReportController {
     private final CurrentUserResolver currentUserResolver;
     private final MyHrAuthenticatedUserService authenticatedUserService;
     private final MyHrReportService myHrReportService;
+    private final TimesheetService timesheetService;
+
+    @GetMapping("/timesheets/{timesheetId}")
+    public ApiResponse<TimesheetResponse> timesheetDetail(
+            HttpServletRequest request, @org.springframework.web.bind.annotation.PathVariable String timesheetId) {
+        String userId = currentUserResolver.resolveUserId(request);
+        return new ApiResponse<>(true, "Timesheet details", timesheetService.getForReviewer(userId, timesheetId));
+    }
 
     @GetMapping("/workforce")
     public ApiResponse<MyHrWorkforceReportResponse> workforceReport(
