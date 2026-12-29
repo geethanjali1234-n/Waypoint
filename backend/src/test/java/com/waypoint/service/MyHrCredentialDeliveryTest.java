@@ -54,7 +54,7 @@ class MyHrCredentialDeliveryTest {
 
     @Test
     void hrEmailGoesToTheGivenAddressWithHrWordingLoginIdLinkAndInstructions() {
-        assertThat(delivery.deliver("hr@tardus.test", UserRole.HR, "Tardus Health", "TD001", "Temporary9!", null)).isTrue();
+        assertThat(delivery.deliver("hr@tardus.test", UserRole.HR, "Tardus Health", "TD001", "Temporary9!", null)).isEqualTo(MyHrCredentialDelivery.Outcome.SENT);
 
         ArgumentCaptor<String> html = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
@@ -69,7 +69,7 @@ class MyHrCredentialDeliveryTest {
 
     @Test
     void employeeEmailUsesEmployeeWording() {
-        assertThat(delivery.deliver("emp@tardus.test", UserRole.EMPLOYEE, "Tardus Health", "TD002", "Temporary9!", null)).isTrue();
+        assertThat(delivery.deliver("emp@tardus.test", UserRole.EMPLOYEE, "Tardus Health", "TD002", "Temporary9!", null)).isEqualTo(MyHrCredentialDelivery.Outcome.SENT);
 
         ArgumentCaptor<String> html = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
@@ -83,7 +83,7 @@ class MyHrCredentialDeliveryTest {
         doThrow(new IllegalStateException("smtp down Temporary9!"))
                 .when(emailService).sendHtmlEmail(anyString(), anyString(), anyString(), anyString(), org.mockito.ArgumentMatchers.<EmailSenderIdentity>any());
 
-        assertThat(delivery.deliver("hr@tardus.test", UserRole.HR, "Tardus Health", "TD001", "Temporary9!", null)).isFalse();
+        assertThat(delivery.deliver("hr@tardus.test", UserRole.HR, "Tardus Health", "TD001", "Temporary9!", null).result()).isEqualTo(com.waypoint.enums.LoginEmailResult.FAILED);
 
         assertThat(appender.list).hasSize(1);
         assertThat(appender.list.get(0).getFormattedMessage()).contains("TD001").doesNotContain("Temporary9!");
@@ -94,7 +94,7 @@ class MyHrCredentialDeliveryTest {
     void disabledMailIsReportedAsNotDeliveredInsteadOfSilentlySkipped() {
         ReflectionTestUtils.setField(delivery, "mailEnabled", false);
 
-        assertThat(delivery.deliver("hr@tardus.test", UserRole.HR, "Tardus Health", "TD001", "Temporary9!", null)).isFalse();
+        assertThat(delivery.deliver("hr@tardus.test", UserRole.HR, "Tardus Health", "TD001", "Temporary9!", null).result()).isEqualTo(com.waypoint.enums.LoginEmailResult.FAILED);
 
         verifyNoInteractions(emailService);
     }
@@ -114,7 +114,7 @@ class MyHrCredentialDeliveryTest {
         ReflectionTestUtils.setField(wired, "mailEnabled", true);
         ReflectionTestUtils.setField(wired, "frontendBaseUrl", "http://localhost:5173");
 
-        assertThat(wired.deliver("emp@tardus.test", UserRole.EMPLOYEE, "Tardus Health", "TD002", "Temporary9!", null)).isTrue();
+        assertThat(wired.deliver("emp@tardus.test", UserRole.EMPLOYEE, "Tardus Health", "TD002", "Temporary9!", null)).isEqualTo(MyHrCredentialDelivery.Outcome.SENT);
 
         message.saveChanges();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -123,5 +123,26 @@ class MyHrCredentialDeliveryTest {
         assertThat(message.getAllRecipients()[0].toString()).isEqualTo("emp@tardus.test");
         assertThat(raw).contains("multipart/alternative", "text/plain", "text/html");
         verify(sender).send(message);
+    }
+
+    @Test
+    void aSendThatWasNeverConfirmedIsNotReportedAsFailed() {
+        var lost = new jakarta.mail.MessagingException("Exception reading response",
+                new java.net.SocketTimeoutException("Read timed out"));
+        assertThat(MyHrCredentialDelivery.classify(new org.springframework.mail.MailSendException(java.util.Map.of("m", lost))))
+                .isEqualTo(MyHrCredentialDelivery.Outcome.UNCONFIRMED);
+
+        var unreachable = new jakarta.mail.MessagingException("connect", new java.net.SocketTimeoutException("Connect timed out"));
+        assertThat(MyHrCredentialDelivery.classify(new org.springframework.mail.MailSendException(
+                "Mail server connection failed", unreachable, java.util.Map.of("m", unreachable))).failureReason())
+                .contains("could not be reached");
+    }
+
+    @Test
+    void aRefusedAddressIsReportedAsSuch() throws Exception {
+        var refused = new jakarta.mail.SendFailedException("Invalid Addresses", null, null, null,
+                new jakarta.mail.Address[] {new jakarta.mail.internet.InternetAddress("typo@tardus.test")});
+        assertThat(MyHrCredentialDelivery.classify(new org.springframework.mail.MailSendException(java.util.Map.of("m", refused))))
+                .isEqualTo(MyHrCredentialDelivery.Outcome.failed("The mail server refused this email address."));
     }
 }

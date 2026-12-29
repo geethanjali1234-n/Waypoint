@@ -11,6 +11,7 @@ import com.waypoint.entity.ReportingAssignment;
 import com.waypoint.entity.User;
 import com.waypoint.enums.AccountStatus;
 import com.waypoint.enums.AuditActionType;
+import com.waypoint.enums.LoginEmailResult;
 import com.waypoint.enums.NotificationType;
 import com.waypoint.enums.RelationshipType;
 import com.waypoint.enums.UserRole;
@@ -38,6 +39,8 @@ import java.util.Set;
 public class MyHrAccountService {
 
     private static final Logger log = LoggerFactory.getLogger(MyHrAccountService.class);
+    private static final MyHrCredentialDelivery.Outcome NOT_ATTEMPTED =
+            MyHrCredentialDelivery.Outcome.failed("The profile could not be updated, so no email was sent.");
 
     private final UserRepository userRepository;
     private final OrganizationRepository organizationRepository;
@@ -97,11 +100,12 @@ public class MyHrAccountService {
                 .orElseThrow(() -> new BusinessException("Organization not found"));
         String password = temporaryPasswordGenerator.generate();
         LocalDateTime now = LocalDateTime.now();
+        String passwordHash = passwordEncoder.encode(password);
         String version = java.util.UUID.randomUUID().toString();
         // A stale dialog must never replace a password after first-login setup.
         try {
             if (userRepository.replaceWelcomeCredentials(userId, actor.organizationId(), user.getRole(),
-                    previousEmail, user.getPasswordHash(), email, passwordEncoder.encode(password), version, now) != 1) {
+                    previousEmail, user.getPasswordHash(), email, passwordHash, version, now) != 1) {
                 throw new BusinessException("Account changed. Reopen the employee record and try again.");
             }
         } catch (org.springframework.dao.DuplicateKeyException conflict) {
@@ -116,16 +120,29 @@ public class MyHrAccountService {
             try {
                 if (employeeProfileRepository.correctPersonalEmail(userId, actor.organizationId(),
                         profile.getPersonalEmail(), email, now) != 1) {
+                    recordLoginEmail(userId, passwordHash, NOT_ATTEMPTED);
                     throw new BusinessException("Profile changed. Reopen the employee record and retry sending.");
                 }
             } catch (org.springframework.dao.DataAccessException failure) {
+                recordLoginEmail(userId, passwordHash, NOT_ATTEMPTED);
                 throw new BusinessException("Account email saved. Reopen the employee record and retry to sync the profile and send.");
             }
         }
-        boolean delivered = credentialDelivery.deliver(email, user.getRole(), org.getOrganizationName(),
+        MyHrCredentialDelivery.Outcome outcome = credentialDelivery.deliver(email, user.getRole(), org.getOrganizationName(),
                 user.getLoginId(), password, actor.organizationId());
+        recordLoginEmail(userId, passwordHash, outcome);
         return new CreatedAccountResult(userId, profile.getId(), user.getLoginId(), profile.getEmployeeId(),
-                email, user.getRole(), actor.organizationId(), true, delivered);
+                email, user.getRole(), actor.organizationId(), true, outcome.result());
+    }
+
+    /** The email has already been attempted, so a failure to store its result must not look like a failed request. */
+    private void recordLoginEmail(String userId, String passwordHash, MyHrCredentialDelivery.Outcome outcome) {
+        try {
+            userRepository.recordLoginEmail(userId, passwordHash, outcome.result(), outcome.failureReason());
+        } catch (RuntimeException failure) {
+            log.warn("Login email result could not be saved [userId={}, result={}, exceptionType={}]",
+                    userId, outcome.result(), failure.getClass().getSimpleName());
+        }
     }
 
     public List<ReportingManagerOption> getEligibleReportingManagers(String actorUserId) {
@@ -174,6 +191,10 @@ public class MyHrAccountService {
                 .mustChangePassword(true)
                 .isEmailVerified(true)
                 .accountStatus(AccountStatus.ACTIVE)
+                // Stays UNCONFIRMED only if the send below is interrupted before its result is saved.
+                .loginEmailResult(LoginEmailResult.UNCONFIRMED)
+                .loginEmailAt(now)
+                .loginEmailRecipient(email)
                 .createdAt(now)
                 .updatedAt(now)
                 .build());
@@ -212,12 +233,13 @@ public class MyHrAccountService {
 
         // Sent only now that everything is saved, to the validated address stored on the new account.
         // A creation request that repeats an email is rejected above, so no second email can be sent.
-        boolean emailDelivered = credentialDelivery.deliver(
+        MyHrCredentialDelivery.Outcome outcome = credentialDelivery.deliver(
                 user.getEmail(), role, organization.getOrganizationName(), loginId, temporaryPassword, organization.getId());
         temporaryPassword = null;
+        recordLoginEmail(user.getId(), user.getPasswordHash(), outcome);
 
         return new CreatedAccountResult(user.getId(), profile.getId(), loginId, profile.getEmployeeId(), email,
-                role, actor.organizationId(), true, emailDelivered);
+                role, actor.organizationId(), true, outcome.result());
     }
 
     private void recordAccountCreated(

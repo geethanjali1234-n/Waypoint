@@ -2,6 +2,7 @@ package com.waypoint.repository;
 
 import com.waypoint.entity.User;
 import com.waypoint.enums.AccountStatus;
+import com.waypoint.enums.LoginEmailResult;
 import com.waypoint.enums.UserRole;
 import org.springframework.data.mongodb.repository.MongoRepository;
 import org.springframework.data.mongodb.repository.Query;
@@ -24,9 +25,16 @@ public interface UserRepository extends MongoRepository<User, String> {
 
     @Query("{ '_id': ?0, 'organizationId': ?1, 'role': ?2, 'accountStatus': 'ACTIVE', "
             + "'mustChangePassword': true, 'email': ?3, 'passwordHash': ?4 }")
-    @Update("{ '$set': { 'email': ?5, 'passwordHash': ?6, 'welcomeVersion': ?7, 'updatedAt': ?8 } }")
+    @Update("{ '$set': { 'email': ?5, 'passwordHash': ?6, 'welcomeVersion': ?7, 'updatedAt': ?8, "
+            + "'loginEmailResult': 'UNCONFIRMED', 'loginEmailAt': ?8, 'loginEmailRecipient': ?5 }, "
+            + "'$unset': { 'loginEmailFailure': '' } }")
     long replaceWelcomeCredentials(String id, String organizationId, UserRole role, String previousEmail,
             String previousHash, String email, String hash, String version, LocalDateTime now);
+
+    /** Matches the password the email carried, so a slower earlier send cannot overwrite the result of a newer one. */
+    @Query("{ '_id': ?0, 'passwordHash': ?1 }")
+    @Update("{ '$set': { 'loginEmailResult': ?2, 'loginEmailFailure': ?3 } }")
+    long recordLoginEmail(String id, String passwordHash, LoginEmailResult result, String failure);
 
     @Query("{ '_id': ?0, 'passwordHash': ?1, 'mustChangePassword': true, 'accountStatus': 'ACTIVE' }")
     @Update("{ '$set': { 'passwordHash': ?2, 'mustChangePassword': ?3, 'updatedAt': ?4 } }")

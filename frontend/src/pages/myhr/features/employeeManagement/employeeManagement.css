@@ -51,6 +51,9 @@
 .employee-management__summary-grid dl div,.employee-management__account-review dl div,.employee-management__account-success dl div { display:grid; gap:8px; }
 .employee-management__summary-grid dt,.employee-management__account-review dt,.employee-management__account-success dt { font-size:.875rem; color:var(--wp-color-text-muted); }
 .employee-management__summary-grid dd,.employee-management__account-review dd,.employee-management__account-success dd { margin:0; overflow-wrap:anywhere; }
+.employee-management__login-email { display:inline-flex; flex-direction:column; align-items:flex-start; gap:4px; }
+.employee-management__login-email small,.employee-management__login-email-hint { color:var(--wp-color-text-muted); font-size:.8125rem; }
+.employee-management__login-email-hint { margin:16px 0 0; }
 .employee-management__summary-grid .wp-route-line { margin-bottom:24px; }
 .employee-management__steps { display:flex; gap:8px; margin-bottom:24px; }
 .employee-management__steps span { padding:8px 16px; border:1px solid var(--wp-color-border); border-radius:var(--wp-radius-pill); color:var(--wp-color-text-muted); }

@@ -50,7 +50,9 @@ public class MyHrAccountController {
             @Valid @RequestBody ResendWelcomeRequest request) {
         var result = myHrAccountService.resendWelcome(currentUserResolver.resolveUserId(servletRequest),
                 userId, request.previousEmail(), request.email());
-        return new ApiResponse<>(true, result.emailDelivered() ? "Sign-in details sent" : "Email saved, delivery failed", result);
+        return new ApiResponse<>(true, result.emailDelivered() ? "Sign-in details sent"
+                : result.loginEmailResult() == com.waypoint.enums.LoginEmailResult.UNCONFIRMED ? "Email saved, delivery not confirmed"
+                : "Email saved, delivery failed", result);
     }
 
     @PostMapping("/hr")

@@ -119,7 +119,7 @@ class TardusMyHrDevelopmentAccountsProvisioningTest {
                 employeeProfileRepository.findByUserId(existing.getId())
                 .map(profile -> profile.getEmployeeId()).orElse(null), existing.getEmail(),
                 existing.getRole(), existing.getOrganizationId(),
-                Boolean.TRUE.equals(existing.getMustChangePassword()), false);
+                Boolean.TRUE.equals(existing.getMustChangePassword()), existing.getLoginEmailResult());
     }
 
     private EmployeeProfileFields profile(String name, String email, String designation) {

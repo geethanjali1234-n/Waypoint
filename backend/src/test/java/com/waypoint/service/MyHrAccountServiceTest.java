@@ -65,7 +65,7 @@ class MyHrAccountServiceTest {
                 authenticatedUserService, credentialDelivery, auditService, inAppNotificationService);
         lenient().when(organizationRepository.findById("org-1"))
                 .thenReturn(java.util.Optional.of(Organization.builder().id("org-1").organizationName("Tardus Health").build()));
-        lenient().when(credentialDelivery.deliver(anyString(), any(), anyString(), anyString(), anyString(), any())).thenReturn(true);
+        lenient().when(credentialDelivery.deliver(anyString(), any(), anyString(), anyString(), anyString(), any())).thenReturn(MyHrCredentialDelivery.Outcome.SENT);
         lenient().when(passwordGenerator.generate()).thenReturn("Temporary9!");
         lenient().when(passwordEncoder.encode("Temporary9!")).thenReturn("bcrypt-hash");
         lenient().when(userRepository.save(any(User.class))).thenAnswer(invocation -> {
@@ -196,7 +196,7 @@ class MyHrAccountServiceTest {
         allowActor(UserRole.HR);
         when(employeeIdService.generateNextLoginId("org-1", UserRole.EMPLOYEE)).thenReturn("TD002");
         when(reportingAssignmentService.createActiveAssignment(any())).thenAnswer(i -> i.getArgument(0));
-        when(credentialDelivery.deliver(anyString(), any(), anyString(), anyString(), anyString(), any())).thenReturn(false);
+        when(credentialDelivery.deliver(anyString(), any(), anyString(), anyString(), anyString(), any())).thenReturn(MyHrCredentialDelivery.Outcome.failed("refused"));
         CreateEmployeeAccountRequest request = new CreateEmployeeAccountRequest();
         request.setProfile(profile("employee@tardus.test"));
         request.setReportingManagerUserId("manager-1");
@@ -204,6 +204,7 @@ class MyHrAccountServiceTest {
         var result = service.createEmployee("hr-1", request);
 
         assertThat(result.emailDelivered()).isFalse();
+        verify(userRepository).recordLoginEmail("new-user", "bcrypt-hash", com.waypoint.enums.LoginEmailResult.FAILED, "refused");
         assertThat(result.loginId()).isEqualTo("TD002");
         verify(userRepository).save(any(User.class));
         verify(userRepository, org.mockito.Mockito.never()).deleteById(anyString());
@@ -393,6 +394,7 @@ class MyHrAccountServiceTest {
         assertThat(result.loginId()).isEqualTo("TD001");
         verify(credentialDelivery).deliver("right@example.com", UserRole.EMPLOYEE, "Tardus Health",
                 "TD001", "Temporary9!", "org-1");
+        verify(userRepository).recordLoginEmail("employee", "bcrypt-hash", com.waypoint.enums.LoginEmailResult.SENT, null);
     }
 
     @Test

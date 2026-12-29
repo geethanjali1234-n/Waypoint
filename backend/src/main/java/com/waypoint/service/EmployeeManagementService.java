@@ -5,6 +5,7 @@ import com.waypoint.dto.myhr.EligibleReportingManagerResponse;
 import com.waypoint.dto.myhr.EmployeeDetailResponse;
 import com.waypoint.dto.myhr.EmployeeDirectReportItem;
 import com.waypoint.dto.myhr.EmployeeSummaryResponse;
+import com.waypoint.dto.myhr.LoginEmailStatus;
 import com.waypoint.dto.myhr.MyHrOwnProfileResponse;
 import com.waypoint.dto.myhr.ReportingAssignmentHistoryItem;
 import com.waypoint.dto.myhr.ReportingManagerRef;
@@ -141,7 +142,8 @@ public class EmployeeManagementService {
                             profile == null ? null : profile.getEmploymentType(),
                             profile == null ? null : profile.getStartDate(),
                             managerName,
-                            user.getAccountStatus());
+                            user.getAccountStatus(),
+                            LoginEmailStatus.of(user));
                 })
                 .sorted(Comparator.comparing(
                         EmployeeSummaryResponse::name, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
@@ -803,7 +805,8 @@ public class EmployeeManagementService {
                 managerRef,
                 historyItems,
                 directReports,
-                MyHrAccountService.canResend(actor, target, profile) ? target.getEmail() : null);
+                MyHrAccountService.canResend(actor, target, profile) ? target.getEmail() : null,
+                LoginEmailStatus.of(target));
     }
 
     private List<EmployeeDirectReportItem> directReportsOf(User manager) {

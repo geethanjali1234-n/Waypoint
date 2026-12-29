@@ -1,5 +1,5 @@
 import StateInput from './StateInput';
-import { businessDay, formatDateOnly } from '../../../../utils/dateFormat';
+import { businessDay, formatDateOnly, formatDateTime } from '../../../../utils/dateFormat';
 import { formatReportingManager } from '../../../../utils/reportingManagerLabel';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, DataTable, DetailPanel, FilterPills, RouteLine, StatusBadge, DatePicker, Dropdown, EmailInput, EmptyState, Loader, Modal, PhoneInput, SearchInput, TextArea, TextInput, ValidationMessage } from '../../../../components';
@@ -62,6 +62,27 @@ function formatDate(value) {
 
 function personLabel(value) {
   return value === 'HR' ? 'HR' : 'Employee';
+}
+
+// The latest sign-in details email. "Sent" means the mail server accepted it, not that it reached the inbox.
+const LOGIN_EMAIL_STATES = {
+  SIGNED_IN: { label: 'Signed in', badge: 'active', hint: 'They have signed in and set their own password.' },
+  SENT: { label: 'Sent, not signed in', badge: 'pending', hint: 'The email was sent, but they have not completed their first sign-in. Ask them to check spam, confirm the address, then resend.' },
+  FAILED: { label: 'Failed', badge: 'rejected', hint: 'The email was not sent.' },
+  UNCONFIRMED: { label: 'Unconfirmed', badge: 'pending', hint: 'The mail server did not confirm the email. Ask them to check for it before resending.' },
+  NOT_TRACKED: { label: 'Not tracked', badge: 'neutral', hint: 'This account was created before email results were recorded.' },
+};
+
+function loginEmailState(loginEmail) {
+  return LOGIN_EMAIL_STATES[loginEmail?.state] || LOGIN_EMAIL_STATES.NOT_TRACKED;
+}
+
+function LoginEmailCell({ loginEmail }) {
+  const state = loginEmailState(loginEmail);
+  return <span className="employee-management__login-email" title={loginEmail?.failureReason || state.hint}>
+    <StatusBadge status={state.badge} label={state.label} />
+    {loginEmail?.sentAt && loginEmail.state !== 'SIGNED_IN' && <small>{formatDate(loginEmail.sentAt)}</small>}
+  </span>;
 }
 
 function initials(detail) {
@@ -135,6 +156,7 @@ function accountSummary(account) {
     organizationId: account.organizationId,
     mustChangePassword: account.mustChangePassword,
     emailDelivered: account.emailDelivered === true,
+    emailUnconfirmed: account.loginEmailResult === 'UNCONFIRMED',
   };
 }
 
@@ -281,7 +303,9 @@ export default function EmployeeManagementPage({ role }) {
       loadList();
       if (!account.emailDelivered) {
         setWelcome({ ...welcome, previousEmail: email, email, confirmation: '' });
-        setActionError('Email saved. The old password is invalid, but delivery failed. Try sending again.');
+        setActionError(account.emailUnconfirmed
+          ? 'Email saved. The mail server did not confirm the email, so it may still arrive. Ask them to check for it before sending again, because each email replaces the previous password.'
+          : 'Email saved. The old password is invalid, but delivery failed. Try sending again.');
         return;
       }
       if (!createdAccount) setNotice('New sign-in details were emailed to ' + email + '.');
@@ -748,6 +772,10 @@ export default function EmployeeManagementPage({ role }) {
                       <span className="employee-management__card-label">Manager</span>
                       <span>{person.reportingManagerName || '—'}</span>
                     </div>
+                    <div className="employee-management__card-row">
+                      <span className="employee-management__card-label">Login Email</span>
+                      <LoginEmailCell loginEmail={person.loginEmail} />
+                    </div>
                   </div>
                   <div className="employee-management__card-footer">
                     <Button type="button" variant="secondary" onClick={() => openEmployee(person.userId)}>
@@ -764,6 +792,7 @@ export default function EmployeeManagementPage({ role }) {
               { key: 'designation', header: 'Designation' },
               { key: 'reportingManagerName', header: 'Manager' },
               { key: 'accountStatus', header: 'Status', type: 'status' },
+              { key: 'loginEmail', header: 'Login Email', render: (value) => <LoginEmailCell loginEmail={value} /> },
             ]} rows={pageRows.map((person) => ({ ...person, id: person.userId, person: { name: person.name, id: person.employeeId } }))}
               selectedRowIds={selectedRows} onSelectionChange={setSelectedRows}
               getRowLabel={(person) => person.name || person.employeeId}
@@ -836,6 +865,16 @@ export default function EmployeeManagementPage({ role }) {
                 ['Start Date', detail.startDate ? formatDate(detail.startDate) : null],
                 ['Address', formatAddress(detail)],
               ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
+            </section>
+            <section>
+              <h3>Login Email</h3>
+              <dl>{[
+                ['Status', <StatusBadge key="status" status={loginEmailState(detail.loginEmail).badge} label={loginEmailState(detail.loginEmail).label} />],
+                ['Last Sent To', detail.loginEmail?.recipientEmail],
+                ['Last Attempt', formatDateTime(detail.loginEmail?.sentAt)],
+                ...(detail.loginEmail?.failureReason ? [['Reason', detail.loginEmail.failureReason]] : []),
+              ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
+              <p className="employee-management__login-email-hint">{loginEmailState(detail.loginEmail).hint}</p>
             </section>
             <section>
               <h3>Reports to</h3>
@@ -941,7 +980,7 @@ export default function EmployeeManagementPage({ role }) {
     {!selectedId && welcomeDialog}
     <Modal className="employee-management__account-modal" isOpen={dialog === 'add'} title={createdAccount ? 'Account Created Successfully' : step === 1 ? 'Create Account' : 'Account Setup / Review'} onClose={closeDialog} footer={createdAccount ? <><Button type="button" variant="secondary" onClick={closeDialog}>Done</Button><Button type="button" variant="primary" onClick={resetAccountFlow}>Create Another Account</Button></> : <><Button type="button" variant="secondary" onClick={closeDialog}>Cancel</Button>{step === 1 ? <Button type="button" variant="primary" onClick={continueToReview}>Continue</Button> : <><Button type="button" variant="secondary" onClick={() => setStep(1)}>Back</Button><Button type="button" variant="primary" loading={submitting} onClick={createAccount}>Create Account</Button></>}</>}>
       {formError && <ValidationMessage message={formError} variant="error" />}
-      {createdAccount ? <div className="employee-management__account-success"><dl><div><dt>Name</dt><dd>{createdName}</dd></div><div><dt>Role</dt><dd>{createdAccount.role === 'HR' ? 'HR' : 'Employee'}</dd></div><div><dt>User ID</dt><dd>{createdAccount.loginId}</dd></div><div><dt>Employee ID</dt><dd>{createdAccount.employeeId}</dd></div></dl>{createdAccount.emailDelivered ? <p role="status">Account created. Sign-in details were emailed to {createdAccount.email}. They will be asked to change the temporary password at first sign-in.</p> : <p role="alert" className="myhr-feature__error">Account created, but the welcome email could not be delivered. Sign-in details were not sent. Check {createdAccount.email} and resend the email.</p>}
+      {createdAccount ? <div className="employee-management__account-success"><dl><div><dt>Name</dt><dd>{createdName}</dd></div><div><dt>Role</dt><dd>{createdAccount.role === 'HR' ? 'HR' : 'Employee'}</dd></div><div><dt>User ID</dt><dd>{createdAccount.loginId}</dd></div><div><dt>Employee ID</dt><dd>{createdAccount.employeeId}</dd></div></dl>{createdAccount.emailDelivered ? <p role="status">Account created. Sign-in details were emailed to {createdAccount.email}. They will be asked to change the temporary password at first sign-in.</p> : createdAccount.emailUnconfirmed ? <p role="alert" className="myhr-feature__error">Account created, but the mail server did not confirm the welcome email to {createdAccount.email}. It may still arrive. Ask them to check for it before resending.</p> : <p role="alert" className="myhr-feature__error">Account created, but the welcome email could not be delivered. Sign-in details were not sent. Check {createdAccount.email} and resend the email.</p>}
         {createdAccount.userId && <Button type="button" variant="secondary"
           onClick={() => openWelcome(createdAccount.userId, createdName, createdAccount.email)}>
           Edit email &amp; resend

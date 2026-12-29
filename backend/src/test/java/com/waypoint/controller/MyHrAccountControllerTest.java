@@ -32,7 +32,7 @@ class MyHrAccountControllerTest {
         when(currentUserResolver.resolveUserId(any())).thenReturn("admin-1");
         when(accountService.createHr(any(), any())).thenReturn(new CreatedAccountResult(
                 "hr-1", "profile-1", "LOGIN-001", "EMP-001", "hr@tardus.test", UserRole.HR,
-                "org-1", true, true));
+                "org-1", true, com.waypoint.enums.LoginEmailResult.SENT));
 
         mockMvc.perform(post("/api/myhr/accounts/hr")
                         .header("Authorization", "Bearer token")

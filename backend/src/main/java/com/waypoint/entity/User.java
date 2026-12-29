@@ -1,6 +1,7 @@
 package com.waypoint.entity;
 
 import com.waypoint.enums.AccountStatus;
+import com.waypoint.enums.LoginEmailResult;
 import com.waypoint.enums.UserRole;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -45,6 +46,15 @@ public class User {
 
     // Rotated when a replacement welcome email invalidates earlier sessions.
     private String welcomeVersion;
+
+    // The latest sign-in details email. All null for accounts created before this was recorded.
+    private LoginEmailResult loginEmailResult;
+
+    private LocalDateTime loginEmailAt;
+
+    private String loginEmailRecipient;
+
+    private String loginEmailFailure;
 
     private LocalDateTime createdAt;
 
