@@ -621,14 +621,6 @@ class TimesheetServiceTest {
                 actor.userId(), RelationshipType.PRIMARY_REPORTING_MANAGER)).thenReturn(Optional.of(assignment));
         when(timesheetRepository.findByOrganizationIdAndUserIdOrderBySubmittedAtDesc(
                 actor.organizationId(), actor.userId())).thenReturn(List.of(submittedWeekly));
-        when(timesheetRepository.save(any(Timesheet.class))).thenAnswer(invocation -> {
-            Timesheet saved = invocation.getArgument(0);
-            if (saved.getId() == null) saved.setId("timesheet-new");
-            return saved;
-        });
-        when(employeeProfileRepository.findByUserId(anyString())).thenReturn(Optional.empty());
-        when(userRepository.findById(anyString())).thenReturn(Optional.empty());
-
         TimesheetUpsertRequest newSubmission = new TimesheetUpsertRequest(
                 LocalDate.of(2026, 9, 7),
                 LocalDate.of(2026, 9, 10),
@@ -639,11 +631,9 @@ class TimesheetServiceTest {
                 null,
                 null);
 
-        TimesheetResponse response = service.create(actor.userId(), newSubmission);
-
-        // A fresh submission is its own record; the already-filed week is left untouched.
-        assertThat(response.id()).isEqualTo("timesheet-new");
-        assertThat(response.status()).isEqualTo(TimesheetStatus.SUBMITTED);
+        assertThatThrownBy(() -> service.create(actor.userId(), newSubmission))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("already covers these dates");
     }
 
     @Test
