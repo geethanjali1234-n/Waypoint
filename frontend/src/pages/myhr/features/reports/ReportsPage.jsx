@@ -861,18 +861,20 @@ export default function ReportsPage({ role }) {
                     <h4>Approval Information</h4>
                     <p>{reviewRecord.reviewComment || reviewRecord.changeReason || 'No review note recorded.'}</p>
 
-                    <div className="reports__drawer-actions">
-                      <Button
-                        type="button"
-                        variant="primary"
-                        onClick={() => {
-                          const targetPath = role === 'COMPANY_ADMIN' ? '/myhr/admin/timesheets' : '/myhr/hr/timesheets';
-                          navigate(`${targetPath}?employeeId=${reviewRecord.employeeId || ''}`);
-                        }}
-                      >
-                        Manage in Timesheets Workspace →
-                      </Button>
-                    </div>
+                    {['SUBMITTED', 'REJECTED'].includes(reviewRecord.status) && (
+                      <div className="reports__drawer-actions">
+                        <Button
+                          type="button"
+                          variant="primary"
+                          onClick={() => {
+                            const targetPath = role === 'COMPANY_ADMIN' ? '/myhr/admin/timesheets' : '/myhr/hr/timesheets';
+                            navigate(`${targetPath}?employeeId=${reviewRecord.employeeId || ''}`);
+                          }}
+                        >
+                          Manage in Timesheets Workspace →
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
             </>}
