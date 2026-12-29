@@ -625,6 +625,26 @@ class PayrollReadinessServiceTest {
 
 
     @Test
+    void payrollSearchMatchesLoginOrNameAndKeepsSelectedEmployeesDistinct() {
+        seedAdminScope(List.of(profile("one", "TD1", "Jane Doe"), profile("two", "TD10", "Jane Doe")));
+        User first = activeUser("one", UserRole.EMPLOYEE);
+        first.setLoginId("West.JDoe");
+        when(userRepository.findByIdIn(anyCollection())).thenReturn(List.of(first, activeUser("two", UserRole.EMPLOYEE)));
+
+        assertThat(service.searchEmployees(ADMIN_ID, "  jDo  "))
+                .extracting(PayrollReadinessService.EmployeeSuggestion::loginId).containsExactly("West.JDoe");
+        assertThat(service.searchEmployees(ADMIN_ID, "jane")).hasSize(2);
+        LocalDate month = LocalDate.of(2026, 9, 1);
+        var report = service.getReadiness(ADMIN_ID, month, " WEST. ", "ALL", "ALL", null, null, "EMPLOYEE_ASC", 0, 25);
+        assertThat(report.content()).extracting(PayrollReadinessRowResponse::employeeUserId).containsExactly("one");
+        assertThat(report.summary().totalEmployees()).isEqualTo(1);
+        var selected = service.getReadiness(ADMIN_ID, month, null, "ALL", "ALL", null, null, "EMPLOYEE_ASC", 0, 25, "two");
+        assertThat(selected.content()).extracting(PayrollReadinessRowResponse::employeeUserId).containsExactly("two");
+        assertThat(service.getReadiness(ADMIN_ID, month, null, "ALL", "ALL", null, null, "EMPLOYEE_ASC", 0, 25, "outside")
+                .content()).isEmpty();
+    }
+
+    @Test
     void supportsPaginationSearchReadinessAndManagerFiltersForAdminScope() {
         EmployeeProfile alpha = profile("alpha", "TD100", "Alpha Employee");
         EmployeeProfile beta = profile("beta", "TD101", "Beta Employee");

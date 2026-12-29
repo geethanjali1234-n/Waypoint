@@ -92,13 +92,21 @@ public class PayrollReadinessService {
             String sort,
             int page,
             int size) {
+        return getReadiness(actorUserId, payrollMonthDate, search, readiness, responsibility, managerId,
+                clientId, sort, page, size, null);
+    }
+
+    public PayrollReadinessResponse getReadiness(
+            String actorUserId, LocalDate payrollMonthDate, String search, String readiness, String responsibility,
+            String managerId, String clientId, String sort, int page, int size, String employeeUserId) {
         AuthenticatedMyHrUser actor = requireActor(actorUserId, OrganizationAccessService.Permission.PAYROLL_READINESS_VIEW);
         Period period = resolvePeriod(payrollMonthDate);
         validateQuery(readiness, responsibility, sort, clientId);
-        List<EmployeeContext> scopedEmployees = applyManagerFilter(scopedEmployees(actor), managerId);
-        List<PayrollReadinessRowResponse> overviewRows = buildRows(actor, period, scopedEmployees).stream()
-                .filter(row -> matchesSearch(row, search))
+        List<EmployeeContext> employees = applyManagerFilter(scopedEmployees(actor), managerId).stream()
+                .filter(employee -> !StringUtils.hasText(employeeUserId) || employeeUserId.equals(employee.user().getId()))
+                .filter(employee -> matchesSearch(employee, search))
                 .toList();
+        List<PayrollReadinessRowResponse> overviewRows = buildRows(actor, period, employees);
         PayrollReadinessSummaryResponse summary = summarize(overviewRows);
         List<PayrollReadinessRowResponse> allRows = overviewRows.stream()
                 .filter(row -> matchesReadiness(row, readiness))
@@ -141,10 +149,10 @@ public class PayrollReadinessService {
                 .filter(StringUtils::hasText)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
-        List<EmployeeContext> scoped = applyManagerFilter(scopedEmployees(actor), filters == null ? null : filters.managerId());
+        List<EmployeeContext> scoped = applyManagerFilter(scopedEmployees(actor), filters == null ? null : filters.managerId())
+                .stream().filter(employee -> filters == null || matchesSearch(employee, filters.search())).toList();
         List<PayrollReadinessRowResponse> candidateRows = buildRows(actor, period, scoped).stream()
                 .filter(row -> requested.isEmpty() || requested.contains(row.employeeUserId()))
-                .filter(row -> filters == null || matchesSearch(row, filters.search()))
                 .filter(row -> filters == null || matchesReadiness(row, filters.readiness()))
                 .filter(row -> filters == null || matchesResponsibility(row, filters.responsibility()))
                 .sorted(rowComparator(filters == null ? null : filters.sort()))
@@ -766,10 +774,30 @@ public class PayrollReadinessService {
         };
     }
 
-    private boolean matchesSearch(PayrollReadinessRowResponse row, String search) {
+    public record EmployeeSuggestion(String userId, String employeeId, String name, String loginId,
+                                     UserRole role, String designation, String reportingManagerName) {}
+
+    public List<EmployeeSuggestion> searchEmployees(String actorUserId, String query) {
+        var actor = requireActor(actorUserId, OrganizationAccessService.Permission.PAYROLL_READINESS_VIEW);
+        if (query == null || query.trim().length() < 2) return List.of();
+        return scopedEmployees(actor).stream()
+                .filter(employee -> matchesSearch(employee, query))
+                .sorted(Comparator.comparing(employee -> employee.profile().getName(),
+                        Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
+                .limit(12)
+                .map(employee -> new EmployeeSuggestion(employee.user().getId(), employee.profile().getEmployeeId(),
+                        employee.profile().getName(), employee.user().getLoginId(), employee.user().getRole(),
+                        employee.profile().getDesignation(), employee.manager() == null ? null : employee.manager().name()))
+                .toList();
+    }
+
+    private boolean matchesSearch(EmployeeContext employee, String search) {
         if (!StringUtils.hasText(search)) return true;
         String q = search.trim().toLowerCase(Locale.US);
-        return contains(row.employeeName(), q) || contains(row.employeeId(), q);
+        var profile = employee.profile();
+        return contains(profile.getName(), q) || contains(profile.getFirstName(), q)
+                || contains(profile.getLastName(), q) || contains(profile.getEmployeeId(), q)
+                || contains(employee.user().getLoginId(), q);
     }
 
     private boolean matchesReadiness(PayrollReadinessRowResponse row, String readiness) {

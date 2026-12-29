@@ -136,11 +136,16 @@ function EmployeeTypeahead({ label, value, onChange, onQueryChange, queryValue, 
   useEffect(() => { if (queryValue !== undefined) setQuery(queryValue); }, [queryValue]);
 
   useEffect(() => {
-    if (value || query.trim().length < 2) { setResults([]); setOpen(false); return undefined; }
+    setOpen(false);
+    setLoading(false);
+    if (value || query.trim().length < 2) { setResults([]); return undefined; }
     let active = true;
     const timer = window.setTimeout(() => {
       setLoading(true);
-      myHrReportApi.searchEmployees(query, { managerOnly, limit: 12 })
+      const suggestions = managerOnly
+        ? myHrReportApi.searchEmployees(query, { managerOnly, limit: 12 })
+        : payrollReadinessApi.searchEmployees(query.trim());
+      suggestions
         .then((response) => {
           if (!active) return;
           setResults(response.data?.data || []);
@@ -158,9 +163,9 @@ function EmployeeTypeahead({ label, value, onChange, onQueryChange, queryValue, 
     <TextInput
       name={`${label.replace(/\s+/g, '-')}-search`}
       label={label}
-      value={value ? `${value.name || 'Unnamed'} - ${value.employeeId || value.userId}` : query}
+      value={value ? `${value.name || 'Unnamed'} - ${value.loginId || value.employeeId || value.userId}` : query}
       onChange={(event) => { onChange(null); setQuery(event.target.value); onQueryChange?.(event.target.value); }}
-      placeholder={managerOnly ? 'Search manager name or ID' : 'Search employee name or ID'}
+      placeholder={managerOnly ? 'Search manager name or ID' : 'Name, login ID or employee ID'}
       hint={value ? `${value.role || 'Employee'}${value.designation ? ` - ${value.designation}` : ''}` : 'Type at least 2 characters'}
     />
     {(value || query) && <button type="button" className="payroll-readiness__clear-inline" onClick={() => { onChange(null); setQuery(''); onQueryChange?.(''); setOpen(false); }}>Clear</button>}
@@ -168,6 +173,7 @@ function EmployeeTypeahead({ label, value, onChange, onQueryChange, queryValue, 
     {open && !loading && <div className="payroll-readiness__search-results" role="listbox" aria-label={`${label} suggestions`}>
       {results.length === 0 ? <p>No employees found.</p> : results.map((emp) => <button type="button" role="option" key={emp.userId} onClick={() => { onChange(emp); setQuery(''); setOpen(false); }}>
         <strong>{emp.name || 'Unnamed employee'}</strong>
+        {emp.loginId && <span>Login ID: {emp.loginId}</span>}
         <span>{emp.employeeId || 'No employee ID'} - {emp.role || 'Employee'}</span>
         {emp.reportingManagerName && <small>Manager: {emp.reportingManagerName}</small>}
       </button>)}
@@ -216,7 +222,8 @@ export function PayrollReadinessWorkspace() {
   const hasLoadedInitialReport = useRef(false);
 
   const years = useMemo(() => yearsAroundCurrent(), []);
-  const search = employee ? employee.employeeId || employee.name || '' : searchText;
+  const search = searchText.trim();
+  const employeeUserId = employee?.userId;
 
   const load = useCallback((nextPage = page, nextSize = size, overrides = {}) => {
     setLoading(true);
@@ -225,6 +232,7 @@ export function PayrollReadinessWorkspace() {
       payrollYear: overrides.payrollYear ?? payrollYear,
       payrollMonthNumber: overrides.payrollMonth ?? payrollMonth,
       search: overrides.search ?? search,
+      employeeUserId: overrides.employeeUserId ?? employeeUserId,
       status: overrides.status ?? status,
       managerId: (Object.hasOwn(overrides, 'manager') ? overrides.manager : manager)?.userId || '',
       sort: overrides.sort ?? sort,
@@ -242,7 +250,7 @@ export function PayrollReadinessWorkspace() {
         setError(fetchError?.response?.data?.message || 'Unable to load payroll readiness.');
       })
       .finally(() => setLoading(false));
-  }, [manager, page, payrollMonth, payrollYear, search, size, sort, status]);
+  }, [employeeUserId, manager, page, payrollMonth, payrollYear, search, size, sort, status]);
 
   useEffect(() => {
     if (hasLoadedInitialReport.current) return;
@@ -284,7 +292,7 @@ export function PayrollReadinessWorkspace() {
     setSort('EMPLOYEE_ASC');
     setPage(0);
     setSelectedIds(new Set());
-    load(0, size, { payrollYear: current.year, payrollMonth: current.month, search: '', status: 'ALL', manager: null, sort: 'EMPLOYEE_ASC' });
+    load(0, size, { payrollYear: current.year, payrollMonth: current.month, search: '', employeeUserId: '', status: 'ALL', manager: null, sort: 'EMPLOYEE_ASC' });
   }
 
   function toggleRow(row) {
@@ -334,7 +342,7 @@ export function PayrollReadinessWorkspace() {
     setReminderBusy('bulk');
     const payload = bulkMode === 'selected'
       ? { employeeUserIds: selectedEligibleRows.map((row) => row.employeeUserId) }
-      : { employeeUserIds: [], search, readiness: status, responsibility: 'ALL', managerId: manager?.userId || '', sort };
+      : { employeeUserIds: employeeUserId ? [employeeUserId] : [], search, readiness: status, responsibility: 'ALL', managerId: manager?.userId || '', sort };
     payrollReadinessApi.sendBulkReminders(payload, payrollMonthParam(payrollYear, payrollMonth))
       .then((response) => {
         const result = response.data?.data;
@@ -409,7 +417,7 @@ export function PayrollReadinessWorkspace() {
         <div><dt>Timesheet Period</dt><dd>{period ? formatPeriod(period.requiredPeriodStart, period.requiredPeriodEnd) : '-'}</dd></div>
         <div><dt>Cutoff</dt><dd>{period ? formatFriendlyDate(period.payrollCutoffDate) : '-'}</dd></div>
       </dl>
-      <ReadinessFilterPopover active={status !== 'ALL' || Boolean(search || manager) || sort !== 'EMPLOYEE_ASC'}>
+      <ReadinessFilterPopover active={status !== 'ALL' || Boolean(search || employeeUserId || manager) || sort !== 'EMPLOYEE_ASC'}>
     <section className="payroll-readiness__filters" aria-label="Payroll readiness filters">
       <div className="wp-field payroll-readiness__month-field">
         <FormLabel htmlFor="payrollReadinessMonth">Payroll Month</FormLabel><small className="payroll-readiness__applied-month">{period?.payrollMonthLabel}</small>

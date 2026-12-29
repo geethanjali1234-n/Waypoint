@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/myhr/payroll-readiness")
@@ -27,6 +28,13 @@ import java.time.YearMonth;
 public class PayrollReadinessController {
     private final CurrentUserResolver currentUserResolver;
     private final PayrollReadinessService payrollReadinessService;
+
+    @GetMapping("/employees")
+    public ApiResponse<List<PayrollReadinessService.EmployeeSuggestion>> searchEmployees(
+            HttpServletRequest request, @RequestParam("q") String query) {
+        return new ApiResponse<>(true, "Payroll employees loaded",
+                payrollReadinessService.searchEmployees(currentUserResolver.resolveUserId(request), query));
+    }
 
     @GetMapping
     public ApiResponse<PayrollReadinessResponse> getReadiness(
@@ -43,12 +51,13 @@ public class PayrollReadinessController {
             @RequestParam(name = "clientId", required = false) String clientId,
             @RequestParam(name = "sort", defaultValue = "EMPLOYEE_ASC") String sort,
             @RequestParam(name = "page", defaultValue = "0") int page,
-            @RequestParam(name = "size", defaultValue = "50") int size) {
+            @RequestParam(name = "size", defaultValue = "50") int size,
+            @RequestParam(name = "employeeUserId", required = false) String employeeUserId) {
         String actorUserId = currentUserResolver.resolveUserId(request);
         LocalDate resolvedPayrollMonth = resolvePayrollMonth(payrollMonth, payrollYear, payrollMonthNumber);
         PayrollReadinessResponse response = payrollReadinessService.getReadiness(
                 actorUserId, resolvedPayrollMonth, search, status != null ? status : readiness, responsibility,
-                managerId, clientId, sort, page, size);
+                managerId, clientId, sort, page, size, employeeUserId);
         return new ApiResponse<>(true, "Payroll readiness loaded", response);
     }
 

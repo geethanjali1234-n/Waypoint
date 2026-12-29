@@ -14,6 +14,7 @@ vi.mock('../../../api/myHrReportApi', () => ({
 vi.mock('../../../api/payrollReadinessApi', () => ({
   default: {
     getReadiness: vi.fn(),
+    searchEmployees: vi.fn(),
     sendReminder: vi.fn(),
     sendBulkReminders: vi.fn(),
   },
@@ -147,6 +148,9 @@ describe('PayrollReadinessPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockReadiness();
+    payrollReadinessApi.searchEmployees.mockResolvedValue({ data: { data: [
+      { userId: 'employee-1', employeeId: 'TD001', loginId: 'west.jdoe', name: 'John Doe', role: 'EMPLOYEE' },
+    ] } });
     myHrReportApi.searchEmployees.mockResolvedValue({ data: { data: [
       { userId: 'employee-1', employeeId: 'TD001', name: 'John Doe', role: 'EMPLOYEE' },
       { userId: 'manager-1', employeeId: 'TD010', name: 'Sarah Manager', role: 'HR' },
@@ -273,12 +277,25 @@ describe('PayrollReadinessPage', () => {
 
     await openPayrollFilters();
     await user.type(screen.getByLabelText(/^employee$/i), 'Joh');
-    await waitFor(() => expect(myHrReportApi.searchEmployees).toHaveBeenCalledWith('Joh', expect.objectContaining({ managerOnly: false })));
-    await user.click(await screen.findByRole('option', { name: /john doe/i }));
+    await waitFor(() => expect(payrollReadinessApi.searchEmployees).toHaveBeenCalledWith('Joh'));
+    await user.click(await screen.findByRole('option', { name: /john doe.*west\.jdoe/i }));
     await openPayrollFilters();
     await user.click(screen.getByRole('button', { name: /generate/i }));
 
-    await waitFor(() => expect(payrollReadinessApi.getReadiness).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'TD001' })));
+    await waitFor(() => expect(payrollReadinessApi.getReadiness).toHaveBeenLastCalledWith(expect.objectContaining({ employeeUserId: 'employee-1' })));
+    await openPayrollFilters();
+    await user.click(screen.getByRole('button', { name: /clear filters/i }));
+    expect(payrollReadinessApi.getReadiness).toHaveBeenLastCalledWith(expect.objectContaining({ employeeUserId: '', search: '' }));
+  });
+
+  it('generates a report from typed login ID text without selecting a suggestion', async () => {
+    const user = userEvent.setup();
+    renderPage('COMPANY_ADMIN');
+    await screen.findByText('John Doe');
+    await openPayrollFilters();
+    await user.type(screen.getByPlaceholderText('Name, login ID or employee ID'), ' WEST.jdoe ');
+    await user.click(screen.getByRole('button', { name: /generate/i }));
+    expect(payrollReadinessApi.getReadiness).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'WEST.jdoe', page: 0 }));
   });
 
   it('applies reporting manager filter using backend typeahead', async () => {

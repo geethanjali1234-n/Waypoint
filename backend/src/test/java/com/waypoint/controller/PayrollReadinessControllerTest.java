@@ -46,22 +46,22 @@ class PayrollReadinessControllerTest {
         PayrollReadinessResponse response = response();
         when(payrollReadinessService.getReadiness(
                 eq("admin-1"), eq(LocalDate.of(2026, 9, 1)), eq("Sarah"), eq("READY"), eq("ALL"),
-                eq("manager-1"), eq(null), eq("EMPLOYEE_ASC"), eq(0), eq(25)))
+                eq("manager-1"), eq(null), eq("EMPLOYEE_ASC"), eq(0), eq(25), eq("employee-1")))
                 .thenReturn(response);
 
         var apiResponse = controller.getReadiness(request, null, 2026, 9, "Sarah", "READY", null,
-                "ALL", "manager-1", null, "EMPLOYEE_ASC", 0, 25);
+                "ALL", "manager-1", null, "EMPLOYEE_ASC", 0, 25, "employee-1");
 
         assertThat(apiResponse.isSuccess()).isTrue();
         assertThat(apiResponse.getData()).isSameAs(response);
         verify(payrollReadinessService).getReadiness("admin-1", LocalDate.of(2026, 9, 1), "Sarah", "READY", "ALL",
-                "manager-1", null, "EMPLOYEE_ASC", 0, 25);
+                "manager-1", null, "EMPLOYEE_ASC", 0, 25, "employee-1");
     }
 
     @Test
     void rejectsInvalidPayrollMonthNumber() {
         assertThatThrownBy(() -> controller.getReadiness(request, null, 2026, 13, null, null, null,
-                "ALL", null, null, "EMPLOYEE_ASC", 0, 25))
+                "ALL", null, null, "EMPLOYEE_ASC", 0, 25, null))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("payrollMonthNumber must be between 1 and 12");
     }
