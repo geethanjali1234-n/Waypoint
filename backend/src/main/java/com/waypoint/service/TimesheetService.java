@@ -405,6 +405,11 @@ public class TimesheetService {
                 .orElseThrow(() -> new BusinessException(
                         "An active reporting manager must be assigned before saving a timesheet"));
 
+        if (timesheetId == null && request.status() == TimesheetStatus.SUBMITTED
+                && overlapsExistingSubmitted(actor, request)) {
+            throw new BusinessException("A submitted timesheet already covers these dates. Re-edit the existing timesheet instead of creating a duplicate submission.");
+        }
+
         var submittedDates = request.entries().stream().map(TimesheetEntryRequest::workDate)
                 .collect(java.util.stream.Collectors.toSet());
         boolean overlapsAnotherApproved = timesheetRepository
@@ -631,6 +636,26 @@ public class TimesheetService {
                     return periodOverlap || entryOverlap;
                 })
                 .findFirst();
+    }
+
+    private boolean overlapsExistingSubmitted(
+            MyHrAuthenticatedUserService.AuthenticatedMyHrUser actor,
+            TimesheetUpsertRequest request) {
+        return timesheetRepository.findByOrganizationIdAndUserIdOrderBySubmittedAtDesc(
+                        actor.organizationId(), actor.userId())
+                .stream()
+                .filter(timesheet -> timesheet.getStatus() == TimesheetStatus.SUBMITTED)
+                .anyMatch(timesheet -> {
+                    boolean periodOverlap = timesheet.getPeriodStartDate() != null
+                            && timesheet.getPeriodEndDate() != null
+                            && !request.periodStartDate().isAfter(timesheet.getPeriodEndDate())
+                            && !request.periodEndDate().isBefore(timesheet.getPeriodStartDate());
+                    boolean entryOverlap = timesheet.getEntries() != null && timesheet.getEntries().stream()
+                            .anyMatch(entry -> entry.getWorkDate() != null
+                                    && request.entries().stream().anyMatch(candidate ->
+                                    entry.getWorkDate().equals(candidate.workDate())));
+                    return periodOverlap || entryOverlap;
+                });
     }
 
     private MyHrAuthenticatedUserService.AuthenticatedMyHrUser requireActor(String actorUserId) {
