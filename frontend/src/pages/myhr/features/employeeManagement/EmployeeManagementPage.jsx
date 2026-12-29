@@ -81,7 +81,6 @@ function LoginEmailCell({ loginEmail }) {
   const state = loginEmailState(loginEmail);
   return <span className="employee-management__login-email" title={loginEmail?.failureReason || state.hint}>
     <StatusBadge status={state.badge} label={state.label} />
-    {loginEmail?.sentAt && loginEmail.state !== 'SIGNED_IN' && <small>{formatDate(loginEmail.sentAt)}</small>}
   </span>;
 }
 
