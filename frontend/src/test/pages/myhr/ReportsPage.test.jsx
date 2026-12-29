@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import ReportsPage from '../../../pages/myhr/features/reports/ReportsPage';
 import myHrReportApi from '../../../api/myHrReportApi';
-import timesheetApi from '../../../api/timesheetApi';
 import * as reportExport from '../../../pages/myhr/features/reports/reportExport';
 
 vi.mock('../../../api/myHrReportApi', () => ({
@@ -13,11 +12,8 @@ vi.mock('../../../api/myHrReportApi', () => ({
     getEmployeeHoursReport: vi.fn(),
     searchEmployees: vi.fn(),
     getTimesheetReport: vi.fn(),
+    getTimesheetDetail: vi.fn(),
   },
-}));
-
-vi.mock('../../../api/timesheetApi', () => ({
-  default: { get: vi.fn() },
 }));
 
 vi.mock('../../../pages/myhr/features/reports/reportExport', () => ({
@@ -79,7 +75,7 @@ describe('ReportsPage', () => {
     vi.clearAllMocks();
     myHrReportApi.getWorkforceReport.mockResolvedValue({ data: { data: mockWorkforceOrg } });
     myHrReportApi.getTimesheetReport.mockResolvedValue({ data: { data: mockTimesheetReport } });
-    timesheetApi.get.mockResolvedValue({ data: { data: { ...mockTimesheetReport.content[0], entries: [{ workDate: '2026-09-01', dayOfWeek: 'Tuesday', hoursWorked: 8 }] } } });
+    myHrReportApi.getTimesheetDetail.mockResolvedValue({ data: { data: { ...mockTimesheetReport.content[0], entries: [{ workDate: '2026-09-01', dayOfWeek: 'Tuesday', hoursWorked: 8 }] } } });
   });
 
   afterEach(() => {
@@ -133,7 +129,7 @@ describe('ReportsPage', () => {
     expect(screen.getByText('HR')).toBeInTheDocument();
     expect(screen.getAllByText('Pending approval > 3 days').length).toBeGreaterThanOrEqual(1);
     await user.click(screen.getAllByRole('button', { name: /review/i }).at(-1));
-    await waitFor(() => expect(timesheetApi.get).toHaveBeenCalledWith('ts-1'));
+    await waitFor(() => expect(myHrReportApi.getTimesheetDetail).toHaveBeenCalledWith('ts-1'));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText('Tuesday')).toBeInTheDocument();
   });
