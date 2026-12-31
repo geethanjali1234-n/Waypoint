@@ -12,7 +12,7 @@ const SECTIONS = [
   ['People', ['employees', 'profile', 'profile-change-requests']],
   ['Delegated work', ['delegated-access']],
   ['Time & Payroll', ['timesheets', 'payroll-readiness']],
-  ['Documents', ['document-requests', 'offer-letter-approvals']],
+  ['Documents', ['document-requests', 'offer-letter-approvals', 'knowledge-base']],
   ['Insights', ['reports', 'audit']],
   ['Settings', ['organization']],
 ];
